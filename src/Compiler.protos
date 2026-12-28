@@ -166,7 +166,40 @@ compileOperation: (node, operation) => {
     }
 }
 
+isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0)
+
+// Whether `node` is an `if` with its branches written in place.
+isConditional: (node) => {
+    count: node.arguments.size()
+    (((node.name == "ifTrue") && (count == 1)) || ((node.name == "ifTrueIfFalse") && (count == 2))) &&
+        Arrays.all(node.arguments, isBlock)
+}
+
+// A Boolean runs its branch directly. Other values receive the message.
+compileConditional: (node) => {
+    name: node.name
+    condition: compile(node.receiver)
+    branches: Arrays.map(node.arguments, (branch) => compileCode(branch))
+    whenTrue: branches[0]
+    whenFalse: null
+    if(branches.size() == 2) { whenFalse = branches[1] }
+    (activation) => {
+        value: condition(activation)
+        if(value === true) {
+            Calls.runBlock(whenTrue, activation)
+        } else {
+            if(value === false) {
+                if(whenFalse === null) { null } else { Calls.runBlock(whenFalse, activation) }
+            } else {
+                closures: Arrays.map(branches, (branch) => newClosure(branch, activation))
+                Calls.send(value, name, Calls.newPacket(closures, null))
+            }
+        }
+    }
+}
+
 rules["Send"] = (node) => {
+    if(isConditional(node)) { return compileConditional(node) }
     name: node.name
     operation: Standard.integerOperation(name)
     if((operation !== null) && (node.arguments.size() == 1) && isPositional(node.arguments[0])) {
@@ -308,18 +341,25 @@ compileParameter: (parameter) => {
     }
 }
 
-rules["Closure"] = (node) => {
+// The code of a Closure, as `Calls.activate` runs it.
+compileCode: (node) => {
     formals: Arrays.map(node.parameters, (parameter) => compileParameter(parameter))
     compiled: compile(node.body)
-    closureCode: {
+    {
         parameters: formals
         body: compiled
         native: null
     }
-    (activation) => Objects.create(Objects.root, Objects.newFunction(
-        closureCode, activation.captured, activation.receiver,
-        activation.methodHome, activation.slotValue("home")
-    ))
+}
+
+newClosure: (closureCode, activation) => Objects.create(Objects.root, Objects.newFunction(
+    closureCode, activation.captured, activation.receiver,
+    activation.methodHome, activation.slotValue("home")
+))
+
+rules["Closure"] = (node) => {
+    closureCode: compileCode(node)
+    (activation) => newClosure(closureCode, activation)
 }
 
 rules["Return"] = (node) => {

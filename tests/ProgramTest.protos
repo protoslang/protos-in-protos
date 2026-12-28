@@ -145,6 +145,10 @@ tests: [
         expect("true.ifFalse(() => 1)", null)
         expect("true.ifTrue({ call: () => 3 })", 3)
         expect("f: (n) => { if(n < 0) { ^0 }; n }; f(-1) + f(4)", 4)
+        expect("x: 1; if(true) { x: 2 }; x", 1)
+        fails(SlotNotFound, "if(true) { x: 2 }; x")
+        expect("o: { ifTrue: (action) => action() + 1 }; if(o) { 2 }", 3)
+        expect("o: { n: 4; f: () => { if(true) { this.n + n } } }; o.f()", 8)
         fails(Error, "if(1) { 2 }")
     }),
     Test("null control", () => {
