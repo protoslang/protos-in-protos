@@ -56,7 +56,7 @@ lookup: (receiver, name) => {
 }
 
 /// Binds `value` to `receiver` when it is a Closure, as a member read does.
-/// The bound Closure has no captured return home, so calling it creates one.
+/// The bound Closure keeps the return home it captured, if any.
 bind: (value, receiver) => {
     if(isClosure(value)) {
         original: value.function
@@ -64,7 +64,7 @@ bind: (value, receiver) => {
             code: original.code
             scope: original.scope
             receiver: receiver
-            home: null
+            home: original.slotValue("home")
         })
     } else {
         value

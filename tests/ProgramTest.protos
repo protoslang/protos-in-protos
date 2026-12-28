@@ -82,6 +82,10 @@ tests: Array(
         fails(InvalidReturn, "make: () => { () => { ^42 } }; f: make(); f()")
         fails(InvalidReturn, "^1")
     }),
+    Test("a method call owns its return and an extracted closure keeps its own", () => {
+        expect("f: () => { o: { leave: (v) => { ^v } }; o.leave(1); 2 }; f()", 2)
+        expect("f: () => { o: { leave: (v) => { ^v } }; leave: o.leave; leave(1); 2 }; f()", 1)
+    }),
     Test("unsupported syntax names the node and its position", () => {
         error: fails(Canonicalizer.UnsupportedSyntax, "x: 1\nx - 1")
         Assertions.require(error.node == "Binary")
