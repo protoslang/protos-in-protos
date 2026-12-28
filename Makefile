@@ -23,7 +23,7 @@ LIBRARY ?=
 # `protos/tests/conformance`, and the areas to run.
 CONFORMANCE ?=
 AREAS ?= boolean/ bytes/ call/ collections/ control/ core-surface/ encoding/ equality/ error/ \
-	execution-context/ float/ integer/ matching/ modules/ number/ numeric-conversion/ \
+	execution-context/ float/ future/ integer/ matching/ modules/ number/ numeric-conversion/ \
 	numeric-equality/ object/ object-structural/ reflection/ $(REGRESSIONS) string/ surface-sugar/
 
 # Without `deep-recursive-closure-call-stack-capacity`, which overflows the stack of

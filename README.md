@@ -8,7 +8,7 @@ the compiler and the programs it compiles run on an existing Protos
 implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
-> modules of the Standard Library. Futures, Actors and input and output other
+> modules of the Standard Library. `parallel`, Actors and input and output other
 > than `print` are missing. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
 
@@ -64,7 +64,7 @@ with itself.
 runs the tests of the language in a copy of
 [protoslang/protos](https://github.com/protoslang/protos) with this compiler, and
 shows those that fail. `AREAS="library/json/ string/"` chooses others. Most failures
-need Futures. `Vector`, `Matrix` and the properties of Unicode for regular
+need `parallel`. `Vector`, `Matrix` and the properties of Unicode for regular
 expressions, which Protos itself provides to its Standard Library, are missing too.
 
 Issues are tracked in
