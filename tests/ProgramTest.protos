@@ -1,0 +1,93 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+// Each case runs a complete program. Expected values follow the Protos
+// specification.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Compiler: import("../src/Compiler.protos")
+Canonicalizer: import("../src/Canonicalizer.protos")
+
+expect: (source, expected) => {
+    Assertions.require(Compiler.run(source) === expected)
+}
+
+fails: (errorPrototype, source) => Assertions.signals(errorPrototype, () => Compiler.run(source))
+
+tests: Array(
+    Test("numbers and addition", () => {
+        expect("42", 42)
+        expect("1 + 2", 3)
+        expect("1 + (2 + 3)", 6)
+        expect("", null)
+    }),
+    Test("slots of the context", () => {
+        expect("x: 7", 7)
+        expect("x: 1; x = x + 4; x", 5)
+        fails(Error, "x: 1; x: 2")
+        fails(SlotNotFound, "x")
+        fails(SlotNotFound, "x = 1")
+    }),
+    Test("slots of an object", () => {
+        expect("p: { x: 1; y: x + 1 }; p.x = 5; p.z: 3; p.x + p.y + p.z", 10)
+        fails(SlotNotFound, "p: { x: 1 }; p.y")
+        fails(Error, "p: { x: 1 }; p.x: 2")
+    }),
+    Test("reads delegate and writes do not", () => {
+        expect("a: { x: 1 }; b: a {}; b.x", 1)
+        expect("a: { x: 1 }; b: a {}; b.x: 2; a.x", 1)
+        fails(Error, "a: { x: 1 }; b: a {}; b.x = 2")
+    }),
+    Test("a method finds its slots through the receiver", () => {
+        expect("animal: { legs: 4; count: () => legs + 1 }; dog: animal { legs: 3 }; dog.count()", 4)
+        expect("o: { n: 1; next: () => { n = n + 1 } }; o.next(); o.next(); o.n", 3)
+    }),
+    Test("this is the receiver, also after extraction", () => {
+        expect("a: { get: () => this.x }; b: a { x: 6 }; b.get()", 6)
+        expect("o: { x: 1; get: () => this.x }; g: o.get; g()", 1)
+    }),
+    Test("an object under construction is not a lexical scope", () => {
+        fails(SlotNotFound, "o: { x: 1; inner: { y: x } }")
+        expect("x: 9; o: { x: 1; get: () => x }; o.get()", 9)
+    }),
+    Test("closures capture by reference", () => {
+        expect("n: 1; add: (x) => x + n; n = 10; add(5)", 15)
+        expect("adder: (a) => ((b) => a + b); adder(2)(3)", 5)
+    }),
+    Test("missing arguments are null and excess ones are ignored", () => {
+        expect("f: (a) => a; f()", null)
+        expect("f: (a) => a; f(1, 2)", 1)
+        expect("f: () => {}; f()", null)
+    }),
+    Test("an object with a call slot can be called", () => {
+        expect("o: { step: 2; call: (x) => x + step }; o(3)", 5)
+    }),
+    Test("a return leaves the function that owns it", () => {
+        expect("f: () => { ^1; 2 }; f()", 1)
+        expect("f: () => { g: () => { ^1 }; g(); 2 }; f()", 1)
+        fails(InvalidReturn, "make: () => { () => { ^42 } }; f: make(); f()")
+        fails(InvalidReturn, "^1")
+    }),
+    Test("unsupported syntax names the node and its position", () => {
+        error: fails(Canonicalizer.UnsupportedSyntax, "x: 1\nx - 1")
+        Assertions.require(error.node == "Binary")
+        Assertions.require(error.start == 5)
+        Assertions.require(error.end == 10)
+        fails(Canonicalizer.UnsupportedSyntax, "1.5")
+    })
+)
+tests.freeze()

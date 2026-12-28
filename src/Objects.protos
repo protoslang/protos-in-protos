@@ -1,0 +1,88 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+//! The objects of the executed program.
+//!
+//! Every object is a record `{ slots, parent, function }`. `slots` is a Map,
+//! `parent` is null only for the root, and `function` is null unless the
+//! object is a Closure. Integers and `null` are host values.
+
+create: (parentValue, functionValue) => ({
+    slots: Map()
+    parent: parentValue
+    function: functionValue
+})
+
+/// The root `Object` of the executed program.
+root: create(null, null)
+
+isObject: (value) => !(Integer.recognizes(value) || (value === null))
+
+isClosure: (value) => isObject(value) && (value.function !== null)
+
+// Operations of host Integers, by message name.
+integerPrimitives: Map()
+integerPrimitives["+"] = (receiver, argument) => receiver + argument
+
+signalMissing: () => {
+    occurrence: SlotNotFound {}
+    occurrence.signal()
+}
+
+hasLocal: (value, name) => isObject(value) && value.slots.containsKey(name)
+
+/// Answers the exact value of slot `name`, searching `receiver` and then its
+/// delegation parents. It does not bind a Closure.
+lookup: (receiver, name) => {
+    owner: receiver
+    while(isObject(owner) && !owner.slots.containsKey(name)) {
+        owner = owner.parent
+    }
+    isObject(owner).ifFalse(() => { signalMissing() })
+    owner.slots[name]
+}
+
+/// Binds `value` to `receiver` when it is a Closure, as a member read does.
+/// The bound Closure has no captured return home, so calling it creates one.
+bind: (value, receiver) => {
+    if(isClosure(value)) {
+        original: value.function
+        create(root, {
+            code: original.code
+            scope: original.scope
+            receiver: receiver
+            home: null
+        })
+    } else {
+        value
+    }
+}
+
+read: (receiver, name) => bind(lookup(receiver, name), receiver)
+
+createSlot: (target, name, value) => {
+    (isObject(target) && !target.slots.containsKey(name)).ifFalse(() => {
+        Error().signal()
+    })
+    target.slots[name] = value
+    value
+}
+
+assignSlot: (target, name, value) => {
+    hasLocal(target, name).ifFalse(() => { signalMissing() })
+    target.slots[name] = value
+    value
+}

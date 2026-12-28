@@ -1,0 +1,256 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+//! Compiles a canonical tree to Protos closures and runs it.
+//!
+//! Each node becomes a closure that receives the activation, a record:
+//!
+//!     scope     current context: `{ object, outer }`, linked to its lexical parent
+//!     captured  scope captured by Closures created here
+//!     receiver  the value of `this`
+//!     home      closure that performs `^`, or null outside a call
+//!
+//! `home` is always read with `slotValue`. An ordinary member read would bind
+//! it to the record, and it must keep the return home it was created with.
+
+Arrays: import("std:collections/array")
+Parser: import("std:source/parser")
+Canonicalizer: import("./Canonicalizer.protos")
+Objects: import("./Objects.protos")
+
+/// Compiles and runs `source`. Answers the value of its last expression: a
+/// host Integer, `null` or an object of `Objects.protos`.
+run: (source) => {
+    program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
+    module: Objects.create(Objects.root, null)
+    scope: newScope(module, null)
+    program(newActivation(scope, scope, module, null))
+}
+
+newScope: (contextObject, outerScope) => ({
+    object: contextObject
+    outer: outerScope
+})
+
+newActivation: (currentScope, capturedScope, receiverValue, homeValue) => ({
+    scope: currentScope
+    captured: capturedScope
+    receiver: receiverValue
+    home: homeValue
+})
+
+compile: (node) => {
+    rule: rules[node.kind]
+    rule(node)
+}
+
+compileAll: (nodes) => Arrays.map(nodes, (node) => compile(node))
+
+evaluateAll: (steps, activation) => Arrays.map(steps, (step) => step(activation))
+
+// ---- Calls ---------------------------------------------------------------
+
+// The context of a call. A missing argument is null; excess ones are ignored.
+bindParameters: (names, supplied) => {
+    local: Objects.create(Objects.root, null)
+    index: 0
+    for(name in names) {
+        value: null
+        if(index < supplied.size()) { value = supplied[index] }
+        Objects.createSlot(local, name, value)
+        index = index + 1
+    }
+    local
+}
+
+// Runs a Closure. Without a `home`, this call becomes the target of its `^`.
+activate: (function, receiver, supplied, home) => {
+    code: function.code
+    scope: newScope(bindParameters(code.parameters, supplied), function.scope)
+    if(home === null) {
+        runWithHome(code, scope, receiver)
+    } else {
+        code.body(newActivation(scope, scope, receiver, home))
+    }
+}
+
+runWithHome: (code, scope, receiver) => {
+    home: (value) => { ^value }
+    code.body(newActivation(scope, scope, receiver, home))
+}
+
+// Activates the Closure found in a slot of `receiver` as its method.
+invokeMethod: (selected, receiver, supplied) => {
+    Objects.isClosure(selected).ifFalse(() => { Error().signal() })
+    activate(selected.function, receiver, supplied, null)
+}
+
+send: (receiver, name, supplied) => {
+    if(Integer.recognizes(receiver) && Objects.integerPrimitives.containsKey(name)) {
+        primitive: Objects.integerPrimitives[name]
+        primitive(receiver, ...supplied)
+    } else {
+        invokeMethod(Objects.lookup(receiver, name), receiver, supplied)
+    }
+}
+
+call: (target, supplied) => {
+    if(Objects.isClosure(target)) {
+        function: target.function
+        activate(function, function.receiver, supplied, function.slotValue("home"))
+    } else {
+        invokeMethod(Objects.lookup(target, "call"), target, supplied)
+    }
+}
+
+// ---- Names ---------------------------------------------------------------
+
+// The nearest lexical context with a slot `name`, or null.
+lexicalOwner: (activation, name) => {
+    scope: activation.scope
+    while((scope !== null) && !Objects.hasLocal(scope.object, name)) {
+        scope = scope.outer
+    }
+    if(scope === null) { null } else { scope.object }
+}
+
+readName: (activation, name) => {
+    owner: lexicalOwner(activation, name)
+    if(owner === null) {
+        Objects.read(activation.receiver, name)
+    } else {
+        owner.slots[name]
+    }
+}
+
+// The object whose slot a bare `name = value` changes.
+assignmentTarget: (activation, name) => {
+    owner: lexicalOwner(activation, name)
+    if(owner === null) {
+        owner = activation.receiver
+        Objects.hasLocal(owner, name).ifFalse(() => { Objects.signalMissing() })
+    }
+    owner
+}
+
+// ---- Nodes ---------------------------------------------------------------
+
+rules: Map()
+
+rules["Literal"] = (node) => {
+    value: node.value
+    (activation) => value
+}
+
+rules["Lookup"] = (node) => {
+    name: node.name
+    (activation) => readName(activation, name)
+}
+
+rules["This"] = (node) => ((activation) => activation.receiver)
+
+rules["Member"] = (node) => {
+    name: node.name
+    receiver: compile(node.receiver)
+    (activation) => Objects.read(receiver(activation), name)
+}
+
+rules["Send"] = (node) => {
+    name: node.name
+    receiver: compile(node.receiver)
+    values: compileAll(node.arguments)
+    (activation) => send(receiver(activation), name, evaluateAll(values, activation))
+}
+
+rules["Call"] = (node) => {
+    target: compile(node.target)
+    values: compileAll(node.arguments)
+    (activation) => call(target(activation), evaluateAll(values, activation))
+}
+
+rules["Create"] = (node) => {
+    name: node.name
+    value: compile(node.value)
+    if(node.receiver === null) {
+        (activation) => Objects.createSlot(activation.scope.object, name, value(activation))
+    } else {
+        receiver: compile(node.receiver)
+        (activation) => Objects.createSlot(receiver(activation), name, value(activation))
+    }
+}
+
+// The target is always chosen before the value is evaluated.
+rules["Assign"] = (node) => {
+    name: node.name
+    value: compile(node.value)
+    if(node.receiver === null) {
+        (activation) => Objects.assignSlot(assignmentTarget(activation, name), name, value(activation))
+    } else {
+        receiver: compile(node.receiver)
+        (activation) => Objects.assignSlot(receiver(activation), name, value(activation))
+    }
+}
+
+// The new object is the current context and `this` of its body, but Closures
+// created there capture the enclosing scope instead.
+rules["Object"] = (node) => {
+    parent: (activation) => Objects.root
+    if(node.parent !== null) { parent = compile(node.parent) }
+    body: compile(node.body)
+    (activation) => {
+        object: Objects.create(parent(activation), null)
+        outer: activation.captured
+        body(newActivation(newScope(object, outer), outer, object, activation.slotValue("home")))
+        object
+    }
+}
+
+rules["Closure"] = (node) => {
+    names: node.parameters
+    compiled: compile(node.body)
+    closureCode: {
+        parameters: names
+        body: compiled
+    }
+    (activation) => Objects.create(Objects.root, {
+        code: closureCode
+        scope: activation.captured
+        receiver: activation.receiver
+        home: activation.slotValue("home")
+    })
+}
+
+rules["Return"] = (node) => {
+    expression: compile(node.expression)
+    (activation) => {
+        value: expression(activation)
+        home: activation.slotValue("home")
+        if(home === null) {
+            occurrence: InvalidReturn {}
+            occurrence.signal()
+        }
+        home(value)
+    }
+}
+
+rules["Sequence"] = (node) => {
+    steps: compileAll(node.expressions)
+    (activation) => {
+        result: null
+        for(step in steps) { result = step(activation) }
+        result
+    }
+}

@@ -1,0 +1,4 @@
+test-manifest-version = 1
+
+[groups]
+default = ["tests/ProgramTest.protos"]

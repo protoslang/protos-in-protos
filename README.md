@@ -7,20 +7,31 @@ The backend of `protos` is Truffle. The backend of `protos-in-protos` is Protos:
 the compiler and the programs it compiles run on an existing Protos
 implementation.
 
-> **Status:** design. This repository contains no implementation yet. To use
-> Protos, go to [protoslang/protos](https://github.com/protoslang/protos).
+> **Status:** first steps. It runs small programs with integers, `+`, slots,
+> objects, delegation and closures. To use Protos, go to
+> [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
 
-[PLAT091](https://github.com/protoslang/protos/issues/1888) will choose what the
-compiler produces and how it represents the objects of the programs it runs.
-Nothing is approved yet.
+```text
+source -> std:source/parser -> canonicalize -> compile -> Protos closures
+```
 
+- [Canonicalizer](src/Canonicalizer.protos) simplifies the written tree.
+- [Compiler](src/Compiler.protos) turns each node into a closure and runs it.
+- [Objects](src/Objects.protos) implements the objects of the executed program.
+
+[PLAT091](https://github.com/protoslang/protos/issues/1888) records why.
 The idea comes from [INC005](https://github.com/protoslang/protos/issues/1031)
 and [INC010](https://github.com/protoslang/protos/issues/1865).
 
 The [Protos specification](https://github.com/protoslang/protos/tree/main/spec)
 defines the language. This repository has no specification of its own.
+
+## Development
+
+`make test` runs the tests. It needs `protos` on the PATH; use
+`make test PROTOS=/path/to/protos` for another one.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

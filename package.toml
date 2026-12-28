@@ -1,0 +1,5 @@
+manifest-version = 1
+
+[package]
+id = "protos-in-protos"
+version = "0.1.0"
