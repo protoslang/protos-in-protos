@@ -246,13 +246,18 @@ execute: (closure, packet) => {
     activate(function, function.receiver, function.methodHome, function.slotValue("home"), packet)
 }
 
-/// Calls a value, as `target(...)` does.
+/// Calls a value, as `target(...)` does. The prototype of the Arrays is frozen, so
+/// calling it always creates an Array: `packet.positional` must be a new one.
 call: (target, packet) => {
     // A shortcut for the standard `Object.call`, which a Closure inherits.
     if(Objects.isClosure(target) && !target.slots.containsKey("call")) {
         execute(target, packet)
     } else {
-        send(target, "call", packet)
+        if((target === Objects.arrays) && (packet.named === null)) {
+            Objects.newArray(target, packet.positional)
+        } else {
+            send(target, "call", packet)
+        }
     }
 }
 
@@ -264,7 +269,11 @@ callArray: (target, values, module) => {
             function, function.receiver, function.methodHome, function.slotValue("home"), values, module
         )
     } else {
-        sendArray(target, "call", values, module)
+        if(target === Objects.arrays) {
+            Objects.newArray(target, values)
+        } else {
+            sendArray(target, "call", values, module)
+        }
     }
 }
 
