@@ -16,6 +16,8 @@
 //! The standard behavior and the prelude.
 
 Arrays: import("std:collections/array")
+Math: import("std:math/math")
+Runtime: import("std:runtime")
 Text: import("std:text")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
@@ -282,21 +284,32 @@ octets("each", 1, (receiver, action) => {
     receiver
 })
 
-utf8: Objects.create(Objects.encodings, null)
-utf8.state = "frozen"
-Objects.createSlot(Objects.encodings, "UTF8", utf8)
+// From an encoding of the program to the one of the host.
+hostEncodings: IdentityMap()
+
+defineEncoding: (name, hostEncoding) => {
+    descriptor: Objects.create(Objects.encodings, null)
+    descriptor.state = "frozen"
+    hostEncodings[descriptor] = hostEncoding
+    Objects.createSlot(Objects.encodings, name, descriptor)
+}
+
+defineEncoding("UTF8", Encoding.UTF8)
+defineEncoding("UTF16LE", Encoding.UTF16LE)
+defineEncoding("UTF16BE", Encoding.UTF16BE)
+defineEncoding("Latin1", Encoding.Latin1)
 
 encoding: (name, behavior) => {
-    define(Objects.encodings, (receiver) => receiver === utf8, name, 1, behavior)
+    define(Objects.encodings, (receiver) => hostEncodings.containsKey(receiver), name, 1, behavior)
 }
 
 encoding("encode", (receiver, text) => {
     Objects.require(String.recognizes(text))
-    Objects.newBytes(Objects.bytes, Encoding.UTF8.encode(text))
+    Objects.newBytes(Objects.bytes, hostEncodings[receiver].encode(text))
 })
 encoding("decode", (receiver, bytes) => {
     Objects.require(Objects.isBytes(bytes))
-    Encoding.UTF8.decode(bytes.octets)
+    hostEncodings[receiver].decode(bytes.octets)
 })
 
 // ---- Maps ----------------------------------------------------------------
@@ -431,10 +444,67 @@ Objects.createSlot(Objects.strings, "concat", Objects.forwarding((receiver, pack
     receiver.concat(...packet.positional)
 }))
 
-/// What the body of `std:text` finds as `_textRangeFacility`, and removes.
-textRanges: Objects.create(Objects.root, null)
-define(textRanges, always, "between", 3, (receiver, text, start, end) => Text.slice(text, start, end))
+// ---- Facilities ----------------------------------------------------------
+
+/// What the bodies of some modules of the Standard Library find, and remove: a
+/// Map from the path of each one to a Map from names to objects.
+facilities: %{}
+
+// Answers a new object for the module in `path`, and a closure that defines its
+// messages.
+provide: (path, name) => {
+    provided: Objects.create(Objects.root, null)
+    if(!facilities.containsKey(path)) { facilities[path] = %{} }
+    facilities[path][name] = provided
+    [provided, (message, count, behavior) => { define(provided, always, message, count, behavior) }]
+}
+
+(textRanges, textRange): provide("text/module.protos", "_textRangeFacility")
+textRange("between", 3, (receiver, text, start, end) => Text.slice(text, start, end))
+textRange("scalars", 1, (receiver, text) => Objects.newArray(Objects.arrays, Text.scalars(text)))
 textRanges.state = "frozen"
+
+(squareRoots, squareRoot): provide("math/math/module.protos", "_mathSqrtFacility")
+squareRoot("sqrt", 1, (receiver, value) => Math.sqrt(value))
+squareRoots.state = "frozen"
+
+(runtimeMetadata, metadata): provide("runtime/module.protos", "_runtimeMetadataFacility")
+metadata("info", 0, (receiver) => {
+    hostInfo: Runtime.info()
+    info: Objects.create(Objects.root, null)
+    for(name in hostInfo.slotNames()) { Objects.createSlot(info, name, hostInfo.slotValue(name)) }
+    info.state = "frozen"
+    info
+})
+runtimeMetadata.state = "frozen"
+
+// A family of frozen objects that only their module creates. Each one has its
+// family and its private state in `sealed`.
+provideFamily: (path, name) => {
+    (family, message): provide(path, name)
+    recognizes: (value) => Objects.isObject(value) && value.hasSlot("sealed") && (value.sealed[0] === family)
+    message("seal", 2, (receiver, template, privateState) => {
+        Objects.require(Objects.isObject(template) && (template.state == "open"))
+        Objects.require(isString(privateState) || (Objects.isArray(privateState) && (privateState.state == "frozen")))
+        value: Objects.create(template.parent, null)
+        Objects.compose(value, template, [])
+        value.state = "frozen"
+        value.sealed: [family, privateState]
+        value
+    })
+    message("recognizes", 1, (receiver, value) => recognizes(value))
+    message("state", 1, (receiver, value) => {
+        Objects.require(recognizes(value))
+        value.sealed[1]
+    })
+    family.state = "frozen"
+    family
+}
+
+facilities["text/ansi/module.protos"] = %{
+    "_styleFacility": provideFamily("text/style/module.protos", "_styleFacility")
+    "_styledTextFacility": provideFamily("text/styled_text/module.protos", "_styledTextFacility")
+}
 
 // ---- Recognition ---------------------------------------------------------
 
@@ -561,12 +631,31 @@ prelude.slots["Fraction"] = Objects.fractions
 prelude.slots["Float"] = Objects.floats
 prelude.slots["Complex"] = Objects.complexes
 prelude.slots["Error"] = Objects.errors
-for(name in [
-    "SlotNotFound", "InvalidSuper", "InvalidReturn",
-    "InvalidPredicateResult", "InvalidComparatorResult", "InvalidComparatorOrder"
-]) {
-    prelude.slots[name] = Objects.create(Objects.errors, null)
+
+defineError: (name, parent, hostError) => {
+    prelude.slots[name] = Objects.create(parent, null)
+    Errors.pair(prelude.slots[name], hostError)
 }
+
+defineError("SlotNotFound", Objects.errors, SlotNotFound)
+defineError("InvalidSuper", Objects.errors, InvalidSuper)
+defineError("InvalidReturn", Objects.errors, InvalidReturn)
+defineError("InvalidPredicateResult", Objects.errors, InvalidPredicateResult)
+defineError("InvalidComparatorResult", Objects.errors, InvalidComparatorResult)
+defineError("InvalidComparatorOrder", Objects.errors, InvalidComparatorOrder)
+defineError("Cancelled", Objects.errors, Cancelled)
+defineError("FutureResolutionCycle", Objects.errors, FutureResolutionCycle)
+defineError("RequestOutcomeUncertain", Objects.errors, RequestOutcomeUncertain)
+defineError("NonTransferableValue", Objects.errors, NonTransferableValue)
+defineError("NonParallelValue", Objects.errors, NonParallelValue)
+defineError("DeadlineExceeded", Objects.errors, DeadlineExceeded)
+defineError("ForeignError", Objects.errors, ForeignError)
+defineError("IOError", Objects.errors, IOError)
+defineError("InvalidIOArgument", prelude.slots["IOError"], InvalidIOArgument)
+defineError("IOLifecycleError", prelude.slots["IOError"], IOLifecycleError)
+defineError("IOCapacityExhausted", prelude.slots["IOError"], IOCapacityExhausted)
+defineError("EncodingError", prelude.slots["IOError"], EncodingError)
+defineError("LineTooLong", prelude.slots["IOError"], LineTooLong)
 prelude.slots["fail"] = Objects.forwarding((receiver, packet) => Errors.signal(Objects.create(Objects.errors, null)))
 prelude.slots["Any"] = any
 prelude.slots["Capture"] = capture

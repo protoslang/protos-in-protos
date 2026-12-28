@@ -59,6 +59,13 @@ Library and one file. `make test-parser LIBRARY=...` compares the trees of all t
 sources, and takes longer. `make benchmark-self LIBRARY=...` runs the compiler
 with itself.
 
+`make test-conformance LIBRARY=... CONFORMANCE=/path/to/protos/tests/conformance`
+runs the tests of the language in a copy of
+[protoslang/protos](https://github.com/protoslang/protos) with this compiler, and
+shows those that fail. `AREAS="library/json/ string/"` chooses others. Most failures
+need Futures. `Vector`, `Matrix` and the properties of Unicode for regular
+expressions, which Protos itself provides to its Standard Library, are missing too.
+
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).
 

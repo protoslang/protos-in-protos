@@ -122,9 +122,23 @@ native: (count, behavior) => forwarding((receiver, packet) => {
     behavior(receiver, ...packet.positional)
 })
 
+/// What the `parent` field of an object that delegates to `value` contains. For a
+/// host value it is a record without slots that has it in `value`, so lookup
+/// continues through its family.
+parentRecord: (delegate) => {
+    if(isObject(delegate)) { return delegate }
+    record: create(parentOf(delegate), null)
+    record.value: delegate
+    record
+}
+
 /// The delegation parent of any value, or null for the root.
 parentOf: (value) => {
-    if(isObject(value)) { return value.parent }
+    if(isObject(value)) {
+        parent: value.parent
+        if((parent !== null) && parent.hasSlot("value")) { return parent.value }
+        return parent
+    }
     if(SmallInteger.recognizes(value)) { return smallIntegers }
     if(BigInteger.recognizes(value)) { return bigIntegers }
     if(String.recognizes(value)) { return strings }

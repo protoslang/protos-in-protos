@@ -19,7 +19,18 @@ PROTOS ?= protos
 # The Standard Library of a distribution, its directory `protos/lib`.
 LIBRARY ?=
 
-.PHONY: test test-library test-parser benchmark benchmark-parser benchmark-self
+# The conformance tests of a copy of protoslang/protos, its directory
+# `protos/tests/conformance`, and the areas to run.
+CONFORMANCE ?=
+AREAS ?= boolean/ bytes/ call/ collections/ control/ core-surface/ encoding/ equality/ error/ \
+	execution-context/ float/ integer/ matching/ modules/ number/ numeric-conversion/ \
+	numeric-equality/ object/ object-structural/ reflection/ $(REGRESSIONS) string/ surface-sugar/
+
+# Without `deep-recursive-closure-call-stack-capacity`, which overflows the stack of
+# the host and ends the whole run.
+REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
+
+.PHONY: test test-library test-parser test-conformance benchmark benchmark-parser benchmark-self
 
 test:
 	$(PROTOS) test --project .
@@ -28,6 +39,9 @@ test:
 test-library:
 	$(PROTOS) tests/Library.protos
 	$(PROTOS) src/Main.protos tests/Library.protos "$(LIBRARY)"
+
+test-conformance:
+	$(PROTOS) run tests/conformance "$(LIBRARY)" "$(CONFORMANCE)" $(AREAS)
 
 benchmark:
 	$(PROTOS) run benchmarks

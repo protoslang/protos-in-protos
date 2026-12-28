@@ -842,6 +842,71 @@ tests: [
         importFails(Error, "import.x: 2", none)
         fails(Error, "import(\"./S.protos\")")
     }),
+    Test("a specifier leaves a directory after entering it", () => {
+        imports("import(\"./a/../S.protos\") === import(\"./S.protos\")", %{ "program:S.protos": "1" }, true)
+        importFails(Error, "import(\"./a/../../S.protos\")", %{ "program:S.protos": "1" })
+    }),
+    Test("resolved references to modules", () => {
+        sources: %{ "program:S.protos": "x: 5"; "program:Bad.protos": "y" }
+        imports("r: import.resolve(\"./S.protos\"); import(r) === import(\"./S.protos\")", sources, true)
+        imports("r: import.resolve(\"./S.protos\"); r.slotNames().size()", sources, 0)
+        imports("import.isReference(import.resolve(\"./Bad.protos\"))", sources, true)
+        imports("import.isReference((import.resolve(\"./S.protos\")) {})", sources, false)
+        imports("import.isReference(1)", sources, false)
+        importFails(SlotNotFound, "import(import.resolve(\"./Bad.protos\"))", sources)
+        importFails(Error, "import((import.resolve(\"./S.protos\")) {})", sources)
+        importFails(Error, "import.resolve(\"./S.protos\").x: 1", sources)
+        importFails(Error, "import.resolve(1)", sources)
+    }),
+    Test("objects that delegate to host values", () => {
+        expect("((7) {}).parent()", 7)
+        expect("((7) { x: 2 }).x", 2)
+        expect("((null) {}).ifNull(1) === null", false)
+        expect("o: (3) {}; o.createSlot(\"a\", 1); o.a", 1)
+        expect("((\"a\") {}).parent()", "a")
+        fails(Error, "((7) {}) + 1")
+        fails(SlotNotFound, "((7) {}).missing")
+    }),
+    Test("the four encodings", () => {
+        expect("Encoding.Latin1.encode(\"\\u{e9}\")[0]", 233)
+        expect("Encoding.UTF16LE.encode(\"a\")[0]", 97)
+        expect("Encoding.UTF16BE.encode(\"a\")[1]", 97)
+        expect("Encoding.UTF16BE.decode(Encoding.UTF16BE.encode(\"\\u{1f600}\"))", "\u{1f600}")
+        fails(Error, "Encoding.Latin1.encode(\"\\u{100}\")")
+        fails(Error, "(Encoding.Latin1 {}).encode(\"a\")")
+        fails(EncodingError, "Encoding.UTF8.decode(Encoding.Latin1.encode(\"\\u{e9}\"))")
+    }),
+    Test("standard Errors", () => {
+        expect("LineTooLong.parent() === IOError", true)
+        expect("IOError.parent() === Error", true)
+        expect("DeadlineExceeded.handle(() => DeadlineExceeded().signal(), (e) => 4)", 4)
+        fails(IOLifecycleError, "IOLifecycleError().signal()")
+    }),
+    Test("what the runtime provides to std:math/math and std:runtime", () => {
+        imports("import(\"std:math/math\").f(16.0)", %{
+            "std:math/math/module.protos": "this.f: ((m) => (x) => m.sqrt(x))(_mathSqrtFacility)"
+        }, 4.0)
+        imports("import(\"std:runtime\").f().slotNames().size()", %{
+            "std:runtime/module.protos": "this.f: ((m) => () => m.info())(_runtimeMetadataFacility)"
+        }, 4)
+    }),
+    Test("families of the modules of styled text", () => {
+        sources: %{
+            "std:text/style/module.protos": "this.seal: ((m) => (t, s) => m.seal(t, s))(_styleFacility)"
+            "std:text/ansi/module.protos": """
+                this.state: ((m) => (v) => m.state(v))(_styleFacility)
+                this.recognizes: ((m) => (v) => m.recognizes(v))(_styleFacility)
+                this.other: ((m) => (v) => m.recognizes(v))(_styledTextFacility)
+                """
+        }
+        start: "S: import(\"std:text/style\"); A: import(\"std:text/ansi\"); t: { x: 3 }; v: S.seal(t, \"red\"); "
+        imports(start + "v.x", sources, 3)
+        imports(start + "A.state(v)", sources, "red")
+        imports(start + "A.recognizes(v) && !A.other(v) && !A.recognizes(t) && !A.recognizes(v {})", sources, true)
+        importFails(Error, start + "v.y: 1", sources)
+        importFails(Error, start + "A.state(t)", sources)
+        importFails(Error, start + "S.seal({}, [])", sources)
+    }),
     Test("Numbers and Strings have prototypes", () => {
         expect("3.parent() === SmallInteger", true)
         expect("\"a\".parent() === String", true)

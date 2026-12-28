@@ -76,15 +76,18 @@ relativePath: (path, specifier) => {
     names: Text.split(path, "/")
     names = Arrays.take(names, names.size() - 1)
     steps: Text.split(specifier, "/")
-    // `.` is only the first step, and `..` comes before any name.
+    // `.` is only the first step.
     if(steps[0] == ".") { steps = Arrays.drop(steps, 1) }
-    while(steps[0] == "..") {
-        Objects.require(names.size() > 0)
-        names = Arrays.take(names, names.size() - 1)
-        steps = Arrays.drop(steps, 1)
+    for(step in steps) {
+        if(step == "..") {
+            Objects.require(names.size() > 0)
+            names = Arrays.take(names, names.size() - 1)
+        } else {
+            requireName(step)
+            names = [...names, step]
+        }
     }
-    for(step in steps) { requireName(step) }
-    Text.join([...names, ...steps], "/")
+    Text.join(names, "/")
 }
 
 // Answers the owner and the path of the file that `specifier` names in `module`.
@@ -123,9 +126,8 @@ initialize: (module, body) => {
 /// Answers what `body` answers.
 start: (loader, path, body) => initialize(newModule(loader, "program", path), body)
 
-load: (module, specifier) => {
-    loader: module.loader
-    (owner, path): resolve(module, specifier)
+// Answers what `import` answers for a file.
+load: (loader, owner, path) => {
     key: owner + ":" + path
     if(!loader.modules.containsKey(key)) {
         source: loader.read(owner, path)
@@ -134,11 +136,40 @@ load: (module, specifier) => {
     loader.modules[key].instance
 }
 
+// A resolved reference is an object with its loader, owner and path in `target`.
+newReference: (loader, owner, path) => {
+    reference: Objects.create(Objects.root, null)
+    reference.state = "frozen"
+    reference.target: [loader, owner, path]
+    reference
+}
+
+isReference: (value) => Objects.isObject(value) && value.hasSlot("target")
+
 /// The object `import` of the prelude.
 importer: Objects.create(Objects.root, null)
-Objects.createSlot(importer, "call", Objects.forwarding((receiver, packet) => {
-    Objects.require((packet.named === null) && (packet.positional.size() > 0) && (packet.module !== null))
-    specifier: packet.positional[0]
+
+// Defines a message that receives its first argument and the importing module.
+importing: (name, behavior) => {
+    Objects.createSlot(importer, name, Objects.forwarding((receiver, packet) => {
+        Objects.require((packet.named === null) && (packet.positional.size() > 0) && (packet.module !== null))
+        behavior(packet.positional[0], packet.module)
+    }))
+}
+
+importing("call", (target, module) => {
+    if(isReference(target)) {
+        (loader, owner, path): target.target
+        Objects.require(loader === module.loader)
+        return load(loader, owner, path)
+    }
+    Objects.require(String.recognizes(target))
+    (owner, path): resolve(module, target)
+    load(module.loader, owner, path)
+})
+importing("resolve", (specifier, module) => {
     Objects.require(String.recognizes(specifier))
-    load(packet.module, specifier)
-}))
+    (owner, path): resolve(module, specifier)
+    newReference(module.loader, owner, path)
+})
+importing("isReference", (value, module) => isReference(value))
