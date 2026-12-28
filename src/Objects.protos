@@ -105,6 +105,7 @@ isBytes: (value) => isObject(value) && (value.octets !== null)
 forwarding: (behavior) => {
     code: {
         native: behavior
+        arity: null
         direct: null
     }
     create(root, newFunction(code, null, null, null, null))

@@ -236,7 +236,7 @@ array("atPut", 2, (receiver, index, value) => {
 array("size", 0, (receiver) => receiver.elements.size())
 array("each", 1, (receiver, action) => {
     Objects.require(Calls.isCallable(action))
-    run: Calls.invoker(action)
+    run: (value) => Calls.callArray(action, [value], null)
     for(element in receiver.elements) { run(element) }
     receiver
 })
@@ -275,7 +275,7 @@ octets("removeAt", 1, (receiver, index) => {
 })
 octets("each", 1, (receiver, action) => {
     Objects.require(Calls.isCallable(action))
-    run: Calls.invoker(action)
+    run: (value) => Calls.callArray(action, [value], null)
     for(octet in receiver.octets) { run(octet) }
     receiver
 })
@@ -408,7 +408,7 @@ string("size", 0, (receiver) => receiver.size())
 string("hash", 0, (receiver) => receiver.hash())
 string("each", 1, (receiver, action) => {
     Objects.require(Calls.isCallable(action))
-    run: Calls.invoker(action)
+    run: (value) => Calls.callArray(action, [value], null)
     for(scalar in receiver) { run(scalar) }
     receiver
 })

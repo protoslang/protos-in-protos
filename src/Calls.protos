@@ -153,6 +153,25 @@ runWithHome: (code, scope, receiver, methodHome, packet) => {
     runCode(code, newActivation(scope, scope, receiver, methodHome, home), packet)
 }
 
+// As `activate`, with positional arguments. A function whose parameters are only
+// names, called with one argument for each, does not need a packet: `values`
+// becomes the start of its variables, so it must be a new Array.
+activateValues: (function, receiver, methodHome, home, values, module) => {
+    code: function.code
+    if((code.arity !== values.size()) || ((home === null) && code.needsHome)) {
+        return activate(function, receiver, methodHome, home, newPacket(values, null, module))
+    }
+    scope: function.scope
+    if(code.hasScope) {
+        if(code.locals === null) {
+            scope = newScope(null, values, scope)
+        } else {
+            scope = newScope(null, [...values, ...code.locals], scope)
+        }
+    }
+    code.body(newActivation(scope, scope, receiver, methodHome, home))
+}
+
 runCode: (code, activation, packet) => {
     if(code.onlyNames && (packet.named === null)) {
         bindNames(code.parameters, packet.positional, activation.scope)
@@ -182,12 +201,17 @@ runBlock: (code, activation) => {
     }
 }
 
-// Activates the slot `name` of `owner` as a method of `receiver`.
-invokeMethod: (owner, receiver, name, packet) => {
+// The function of the method `name` of `owner`.
+methodOf: (owner, name) => {
     if(owner === null) { Objects.signalMissing() }
     selected: owner.slots[name]
     Objects.require(Objects.isClosure(selected))
-    activate(selected.function, receiver, owner, null, packet)
+    selected.function
+}
+
+// Activates the slot `name` of `owner` as a method of `receiver`.
+invokeMethod: (owner, receiver, name, packet) => {
+    activate(methodOf(owner, name), receiver, owner, null, packet)
 }
 
 /// Sends the message `name`.
@@ -206,8 +230,15 @@ sendSuper: (activation, name, packet) => {
     invokeMethod(Objects.ownerFrom(methodHome.parent, name), activation.receiver, name, packet)
 }
 
+/// Sends a message with positional arguments. `values` is a new Array, and
+/// `module` is where the message is written, or null.
+sendArray: (receiver, name, values, module) => {
+    owner: Objects.ownerFor(receiver, name)
+    activateValues(methodOf(owner, name), receiver, owner, null, values, module)
+}
+
 /// Sends a message with positional arguments.
-sendValues: (receiver, name, ...values) => send(receiver, name, newPacket(values, null))
+sendValues: (receiver, name, ...values) => sendArray(receiver, name, [...values], null)
 
 /// Runs a Closure with everything it captured.
 execute: (closure, packet) => {
@@ -225,32 +256,20 @@ call: (target, packet) => {
     }
 }
 
-/// Calls a value with positional arguments.
-invoke: (target, ...values) => call(target, newPacket(values, null))
-
-/// Answers a host closure that calls `action` with one value, for loops. A Closure
-/// with one plain parameter runs without a packet.
-invoker: (action) => {
-    if(!Objects.isClosure(action)) { return (value) => invoke(action, value) }
-    function: action.function
-    code: function.code
-    home: function.slotValue("home")
-    if((code.native !== null) || !code.onlyNames || (code.parameters.size() != 1) ||
-        (code.needsHome && (home === null))) {
-        return (value) => invoke(action, value)
-    }
-    name: code.parameters[0].name
-    (value) => {
-        // The program can give the Closure its own `call` during the loop.
-        if(action.slots.containsKey("call")) {
-            invoke(action, value)
-        } else {
-            scope: enterScope(code, function.scope)
-            createVariable(scope, name, 0, value)
-            code.body(newActivation(scope, scope, function.receiver, function.methodHome, home))
-        }
+/// Calls a value with positional arguments, as `sendArray`.
+callArray: (target, values, module) => {
+    if(Objects.isClosure(target) && !target.slots.containsKey("call")) {
+        function: target.function
+        activateValues(
+            function, function.receiver, function.methodHome, function.slotValue("home"), values, module
+        )
+    } else {
+        sendArray(target, "call", values, module)
     }
 }
+
+/// Calls a value with positional arguments.
+invoke: (target, ...values) => callArray(target, [...values], null)
 
 isCallable: (value) => {
     owner: Objects.ownerFor(value, "call")

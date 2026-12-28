@@ -84,7 +84,7 @@ compileAll: (nodes) => Arrays.map(nodes, (node) => compile(node))
 
 isPositional: (node) => (node.kind != "Spread") && (node.kind != "Named")
 
-// Answers a closure that evaluates `nodes` from left to right to a host Array.
+// Answers a closure that evaluates `nodes` from left to right to a new host Array.
 compileValues: (nodes) => {
     steps: compileAll(nodes)
     if(steps.size() == 0) { return (activation) => [] }
@@ -370,6 +370,11 @@ rules["SuperSend"] = (node) => {
 
 rules["Call"] = (node) => {
     target: compile(node.target)
+    if(Arrays.all(node.arguments, isPositional)) {
+        values: compileValues(node.arguments)
+        module: compiling
+        return (activation) => Calls.callArray(target(activation), values(activation), module)
+    }
     packet: compileArguments(node.arguments)
     (activation) => Calls.call(target(activation), packet(activation))
 }
@@ -529,9 +534,18 @@ compileCode: (node) => {
     captured = outerCaptured
     homeNeeded: usesHome
     usesHome = outerUsesHome || homeNeeded
+    plain: Arrays.all(formals, (parameter) => !parameter.rest && (parameter.default === null))
+    count: null
+    others: null
+    if(plain && !variables.usesContext) {
+        count = formals.size()
+        if(names.size() > count) { others = Arrays.drop(initial, count) }
+    }
     {
         parameters: formals
-        onlyNames: Arrays.all(formals, (parameter) => !parameter.rest && (parameter.default === null))
+        onlyNames: plain
+        arity: count
+        locals: others
         body: compiled
         hasScope: scoped
         template: initial

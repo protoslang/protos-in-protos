@@ -84,10 +84,10 @@ select: (site, receiver) => {
     null
 }
 
-/// Sends the message of `site`. `arguments` is a host Array, and `module` is
+/// Sends the message of `site`. `arguments` is a new host Array, and `module` is
 /// where the message is written.
 send: (site, receiver, arguments, module) => {
-    Calls.send(receiver, site.name, Calls.newPacket(arguments, null, module))
+    Calls.sendArray(receiver, site.name, arguments, module)
 }
 
 /// Runs the message of `site` directly, or sends it.

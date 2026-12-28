@@ -474,6 +474,17 @@ tests: [
         expect("o: { x: 1; set: (v) => { x = v; x } }; o.set(4) * 10 + o.x", 44)
         expect("f: (x) => { g: () => { y: 1; context.createSlot(\"x\", 5); (() => x + y)() }; g() * 10 + x }; f(2)", 62)
     }),
+    Test("each call has its own variables", () => {
+        expect("f: (a) => { a = a + 1; a }; x: 1; f(x) * 100 + f(x) * 10 + x", 221)
+        expect("f: (a, b, c) => { d: a + b; a = 5; () => a * 100 + d * 10 + c }; f(1, 2, 3)()", 533)
+        expect("f: (a) => { a = 9 }; x: [1]; f(...x); x[0]", 1)
+        expect("P: { init: (a) => { a = a + 1; this.v: a; this } }; P(1).v * 10 + P(2).v", 23)
+        expect("o: { m: (a, b) => { c: b; b = a; b * 10 + c } }; o.m(1, 2)", 12)
+        expect("o: { call: (a) => { a = a + 1; a } }; o(1)", 2)
+        expect("t: 0; [1, 2].each((x) => { y: x; x = 5; t = t * 100 + x * 10 + y }); t", 5152)
+        expect("t: 0; [1, 2].each((x, y) => { if(y === null) { t = t + x } }); t", 3)
+        expect("f: (a) => { [1].each((x) => { ^a + x }); 0 }; f(3)", 4)
+    }),
     Test("parameters and the target of `^`", () => {
         expect("f: (a, b) => b; f(1)", null)
         expect("f: (a, b) => a; f(1, 2, 3)", 1)
