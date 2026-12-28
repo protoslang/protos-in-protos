@@ -59,6 +59,11 @@ andThen: (future, transform) => {
     newFuture(future.pending.then((value) => outcomeOf(Calls.invoke(transform, programValueOf(value)))))
 }
 
+cancel: (future) => {
+    future.pending.cancel()
+    future
+}
+
 /// Answers a Future of the values of all `futures`, a host Array.
 all: (futures) => {
     for(future in futures) { Objects.require(isFuture(future)) }

@@ -41,6 +41,24 @@ importFails: (errorPrototype, source, sources) => {
     Assertions.signals(errorPrototype, () => runWith(source, sources))
 }
 
+// The start of the programs that cancel. A task of `never` waits for another one
+// that waits for it.
+cancelling: """
+    log: ""
+    pause: () => (() => 0).future().value()
+    slow: (v) => (() => { for(i, 0, 5) { pause() }; v }).future()
+    never: () => {
+        a: null
+        b: (() => a.value()).future()
+        a = (() => b.value()).future()
+        a
+    }
+    seen: (f) => Error.handle(() => f.value(), (e) => e)
+    outcome: (f) => Error.handle(() => { f.value(); "resolved" }, (e) => {
+        if(e.parent() === Cancelled) { "cancelled" } else { "failed" }
+    })
+    """ + "\n"
+
 tests: [
     Test("numbers and addition", () => {
         expect("42", 42)
@@ -970,6 +988,97 @@ tests: [
             Error.handle(() => owner.value(), (e) => null)
             saved.value()[0]
             """, 5)
+    }),
+    Test("cancel stops a task that has not finished", () => {
+        expect(cancelling + "f: never(); (f.cancel() === f) && (f.cancel() === f) && (outcome(f) == \"cancelled\")", true)
+        expect(cancelling + "f: (() => 1).future(); f.value(); f.cancel(); f.value()", 1)
+        expect(cancelling + "n: 0; f: (() => { n = 1 }).future().cancel(); outcome(f); n", 0)
+        expect(cancelling + "f: never(); f.cancel(); a: seen(f); b: seen(f); (a !== b) && (a.parent() === Cancelled)", true)
+        fails(Cancelled, cancelling + "never().cancel().value()")
+        fails(Error, "Future.cancel()")
+    }),
+    Test("cancelling who waits does not cancel what it waits for", () => {
+        expect(cancelling + "s: slow(\"5\"); f: (() => s.value()).future(); pause(); f.cancel(); outcome(f) + s.value()", "cancelled5")
+        expect(cancelling + "s: slow(\"5\"); f: Future.all(s).cancel(); outcome(f) + s.value()", "cancelled5")
+        expect(cancelling + "n: \"\"; s: slow(\"5\"); f: s.then((v) => { n = \"ran\" }).cancel(); outcome(f) + s.value() + n", "cancelled5")
+    }),
+    Test("then and Future.all take a cancellation", () => {
+        expect(cancelling + "n: \"\"; f: never().cancel().then((v) => { n = \"ran\" }); outcome(f) + n", "cancelled")
+        expect(cancelling + "outcome(Future.all(slow(1), never().cancel()))", "cancelled")
+        expect(cancelling + "outcome((() => never().cancel()).future())", "cancelled")
+    }),
+    Test("a cancelled task runs its cleanups and no handler", () => {
+        expect(cancelling + """
+            f: (() => {
+                Error.handle(() => {
+                    (() => { log = log + "a"; never().value() }).ensure(() => { pause(); pause(); log = log + "b" })
+                }, (e) => { log = log + "handled" })
+                log = log + "after"
+            }).future()
+            while(log == "") { pause() }
+            f.cancel()
+            outcome(f) + log
+            """, "cancelledab")
+        expect(cancelling + """
+            e: Error {}
+            f: (() => { (() => { log = "a"; never().value() }).ensure(() => { pause(); e.signal() }) }).future()
+            while(log == "") { pause() }
+            f.cancel()
+            seen(f) === e
+            """, true)
+    }),
+    Test("a task waits for its children", () => {
+        expect(cancelling + "f: (() => { slow(1).then((v) => { log = \"child\" }); 1 }).future(); f.value(); log", "child")
+        expect(cancelling + "f: (() => { (() => Error().signal()).future(); 1 }).future(); f.value()", 1)
+        family: """
+            e: Error {}
+            child: null
+            end: null
+            f: (() => {
+                child = (() => { (() => { log = "a"; never().value() }).ensure(() => { pause(); log = log + "b" }) }).future()
+                while(log == "") { pause() }
+                log = log + "c"
+                end()
+            }).future()
+            """ + "\n"
+        expect(cancelling + family + "end = () => e.signal(); r: seen(f); (r === e) && (log + outcome(child) == \"acbcancelled\")", true)
+        expect(cancelling + family + """
+            end = () => never().value()
+            while(log != "ac") { pause() }
+            f.cancel()
+            outcome(f) + log + outcome(child)
+            """, "cancelledacbcancelled")
+    }),
+    Test("cancelling releases what a suspended task keeps", () => {
+        expect(cancelling + """
+            stored: { hash: () => 7 }
+            key: { hash: () => 7 }
+            m: %{ (stored): 1 }
+            key.createSlot("==", (o) => { log = "a"; never().value() })
+            f: (() => m.containsKey(key)).future()
+            while(log == "") { pause() }
+            f.cancel()
+            outcome(f)
+            m[3] = 3
+            m.size()
+            """, 2)
+        imports(cancelling + """
+            state: import("./State.protos")
+            f: (() => import("./S.protos")).future()
+            while(state.runs == 0) { pause() }
+            f.cancel()
+            outcome(f)
+            state.wait = false
+            import("./S.protos").x * 10 + state.runs
+            """, %{
+            "program:State.protos": "runs: 0; wait: true"
+            "program:S.protos": """
+                s: import("./State.protos")
+                s.runs = s.runs + 1
+                if(s.wait) { a: null; b: (() => a.value()).future(); a = (() => b.value()).future(); a.value() }
+                x: 4
+                """
+        }, 42)
     }),
     Test("a suspended task keeps its variables and runs nothing twice", () => {
         expect("""

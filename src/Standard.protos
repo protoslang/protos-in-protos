@@ -226,6 +226,7 @@ define(Objects.errors, Errors.isError, "handle", 2, Errors.handle)
 define(Objects.root, Objects.isClosure, "future", 0, Futures.start)
 define(Objects.futures, Futures.isFuture, "value", 0, Futures.valueOf)
 define(Objects.futures, Futures.isFuture, "then", 1, Futures.andThen)
+define(Objects.futures, Futures.isFuture, "cancel", 0, Futures.cancel)
 Objects.createSlot(Objects.futures, "all", Objects.forwarding((receiver, packet) => {
     Objects.require((receiver === Objects.futures) && (packet.named === null))
     Futures.all(packet.positional)
