@@ -7,9 +7,9 @@ The backend of `protos` is Truffle. The backend of `protos-in-protos` is Protos:
 the compiler and the programs it compiles run on an existing Protos
 implementation.
 
-> **Status:** first steps. It runs small programs with integers, `+`, slots,
-> objects, delegation and closures. To use Protos, go to
-> [protoslang/protos](https://github.com/protoslang/protos).
+> **Status:** it runs real programs that need no imports. Fractions, floats,
+> Futures, Actors and input and output other than `print` are missing. To use
+> Protos, go to [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
 
@@ -21,9 +21,12 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Compiler](src/Compiler.protos) turns each node into a closure and runs it.
 - [Objects](src/Objects.protos) implements the objects of the executed program.
 - [Calls](src/Calls.protos) runs its closures.
-- [Printer](src/Printer.protos) shows its values.
-- [Standard](src/Standard.protos) gives it the standard behavior of the
-  language.
+- [Maps](src/Maps.protos), [Matching](src/Matching.protos) and
+  [Errors](src/Errors.protos) implement what their names say.
+- [Standard](src/Standard.protos) defines the standard behavior that needs the
+  host. [Prelude](src/Prelude.protos) has the rest, as a program that the
+  compiler itself compiles.
+- [Printer](src/Printer.protos) shows values.
 
 [PLAT091](https://github.com/protoslang/protos/issues/1888) records why.
 The idea comes from [INC005](https://github.com/protoslang/protos/issues/1031)
@@ -35,8 +38,6 @@ defines the language. This repository has no specification of its own.
 ## Use
 
     protos src/Main.protos program.protos
-
-It runs programs without imports. Much of the language is still missing.
 
 ## Development
 

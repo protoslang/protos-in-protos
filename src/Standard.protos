@@ -13,20 +13,17 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Standard behavior of `Object`, Arrays, Integers, Strings, Booleans and `null`.
+//! Standard behavior that needs the host. `Prelude.protos` has the rest.
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
+Maps: import("./Maps.protos")
+Matching: import("./Matching.protos")
+Errors: import("./Errors.protos")
 
 isBoolean: (value) => (value === true) || (value === false)
-
-/// Answers `value`, which must be `true` or `false`.
-requireBoolean: (value) => {
-    Objects.require(isBoolean(value))
-    value
-}
 
 // Defines the message `name` with `count` arguments. `behavior` receives the
 // receiver, which `accepts` must admit, and the arguments.
@@ -37,13 +34,18 @@ define: (owner, accepts, name, count, behavior) => {
     }))
 }
 
+always: (receiver) => true
+
 // ---- Object --------------------------------------------------------------
 
 object: (name, count, behavior) => {
-    define(Objects.root, (receiver) => true, name, count, behavior)
+    define(Objects.root, always, name, count, behavior)
 }
 
 object("==", 1, (receiver, other) => receiver === other)
+object("hash", 0, (receiver) => receiver.hash())
+object("match", 1, (receiver, subject) => Calls.sendValues(receiver, "==", subject))
+object("caseOf", 1, (receiver, cases) => Matching.caseOf(receiver, cases))
 object("ifNull", 1, (receiver, action) => {
     if(receiver === null) { Calls.invoke(action) } else { receiver }
 })
@@ -58,23 +60,25 @@ run: (closure) => Calls.execute(closure, Calls.newPacket([], null))
 // `body`, or `initial` when it never runs.
 repeat: (condition, body, exit, initial) => {
     result: initial
-    while(requireBoolean(run(condition)) !== exit) {
+    while(Objects.requireBoolean(run(condition)) !== exit) {
         result = run(body)
     }
     result
 }
 
-loop: (name, behavior) => {
+closure: (name, behavior) => {
     define(Objects.root, Objects.isClosure, name, 1, (receiver, argument) => {
         Objects.require(Objects.isClosure(argument))
         behavior(receiver, argument)
     })
 }
 
-loop("whileTrue", (condition, body) => repeat(condition, body, false, null))
-loop("whileFalse", (condition, body) => repeat(condition, body, true, null))
-loop("untilTrue", (body, condition) => repeat(condition, body, true, run(body)))
-loop("untilFalse", (body, condition) => repeat(condition, body, false, run(body)))
+closure("whileTrue", (condition, body) => repeat(condition, body, false, null))
+closure("whileFalse", (condition, body) => repeat(condition, body, true, null))
+closure("untilTrue", (body, condition) => repeat(condition, body, true, run(body)))
+closure("untilFalse", (body, condition) => repeat(condition, body, false, run(body)))
+
+closure("ensure", (body, cleanup) => (() => run(body)).ensure(() => run(cleanup)))
 
 // ---- Construction --------------------------------------------------------
 
@@ -102,25 +106,46 @@ structural: (name, count, behavior) => {
     define(Objects.root, Objects.isObject, name, count, behavior)
 }
 
-// A structural message whose first argument is the name of a slot.
-slotMessage: (name, count, behavior) => {
-    structural(name, count, (receiver, slot, ...arguments) => {
-        Objects.require(String.recognizes(slot))
-        behavior(receiver, slot, ...arguments)
-    })
+// Defines a message that also accepts its arguments by name.
+labeled: (name, labels, behavior) => {
+    parameters: Arrays.map(labels, (label) => ({
+        name: label
+        rest: false
+    }))
+    Objects.createSlot(Objects.root, name, Objects.forwarding((receiver, packet) => {
+        values: packet.positional
+        if(packet.named !== null) {
+            Calls.checkLabels(parameters, packet)
+            Objects.require(values.size() + packet.named.size() == labels.size())
+            for(label in Arrays.drop(labels, values.size())) { values = [...values, packet.named[label]] }
+        }
+        Objects.require(Objects.isObject(receiver) && (values.size() == labels.size()))
+        behavior(receiver, ...values)
+    }))
 }
 
 requireLocal: (receiver, slot) => {
-    Objects.hasLocal(receiver, slot).ifFalse(() => { Objects.signalMissing() })
+    Objects.require(String.recognizes(slot) && Objects.hasLocal(receiver, slot))
 }
 
-structural("parent", 0, (receiver) => {
-    Objects.require(receiver.parent !== null)
-    receiver.parent
+object("parent", 0, (receiver) => {
+    Objects.require(receiver !== Objects.root)
+    Objects.parentOf(receiver)
 })
-structural("slotNames", 0, (receiver) => {
-    Objects.newArray(Objects.arrays, Arrays.sort(Objects.slotNames(receiver), Text.precedes))
+object("slotNames", 0, (receiver) => {
+    names: []
+    if(Objects.isObject(receiver)) { names = Arrays.sort(Objects.slotNames(receiver), Text.precedes) }
+    Objects.newArray(Objects.arrays, names)
 })
+object("hasSlot", 1, (receiver, slot) => {
+    Objects.require(String.recognizes(slot))
+    Objects.hasLocal(receiver, slot)
+})
+object("slotValue", 1, (receiver, slot) => {
+    requireLocal(receiver, slot)
+    receiver.slots[slot]
+})
+
 structural("close", 0, (receiver) => {
     if(receiver.state == "open") { receiver.state = "closed" }
     receiver
@@ -129,29 +154,26 @@ structural("freeze", 0, (receiver) => {
     receiver.state = "frozen"
     receiver
 })
-
-slotMessage("hasSlot", 1, (receiver, slot) => Objects.hasLocal(receiver, slot))
-slotMessage("slotValue", 1, (receiver, slot) => {
-    requireLocal(receiver, slot)
-    receiver.slots[slot]
+labeled("createSlot", ["name", "value"], (receiver, slot, value) => {
+    Objects.require(String.recognizes(slot))
+    Objects.createSlot(receiver, slot, value)
 })
-slotMessage("createSlot", 2, (receiver, slot, value) => Objects.createSlot(receiver, slot, value))
-slotMessage("updateSlot", 2, (receiver, slot, value) => {
-    Objects.require(Objects.hasLocal(receiver, slot))
+labeled("updateSlot", ["name", "value"], (receiver, slot, value) => {
+    requireLocal(receiver, slot)
     Objects.assignSlot(receiver, slot, value)
 })
-slotMessage("removeSlot", 1, (receiver, slot) => {
+structural("removeSlot", 1, (receiver, slot) => {
     Objects.require(receiver.state == "open")
     requireLocal(receiver, slot)
     receiver.slots.remove(slot)
 })
-slotMessage("without", 1, (receiver, slot) => {
+structural("without", 1, (receiver, slot) => {
     requireLocal(receiver, slot)
     result: Objects.create(Objects.root, null)
     Objects.compose(result, receiver, [slot])
     result
 })
-slotMessage("alias", 2, (receiver, slot, aliasName) => {
+structural("alias", 2, (receiver, slot, aliasName) => {
     Objects.require(String.recognizes(aliasName))
     requireLocal(receiver, slot)
     result: Objects.create(Objects.root, null)
@@ -159,6 +181,11 @@ slotMessage("alias", 2, (receiver, slot, aliasName) => {
     Objects.createSlot(result, aliasName, receiver.slots[slot])
     result
 })
+
+// ---- Errors --------------------------------------------------------------
+
+define(Objects.errors, Errors.isError, "signal", 0, Errors.signal)
+define(Objects.errors, Errors.isError, "handle", 2, Errors.handle)
 
 // ---- Arrays --------------------------------------------------------------
 
@@ -184,10 +211,42 @@ array("each", 1, (receiver, action) => {
     receiver
 })
 
+array("match", 1, Matching.matchArray)
+
+// ---- Maps ----------------------------------------------------------------
+
+defineMap: (owner, accepts, byIdentity) => {
+    map: (name, count, behavior) => { define(owner, accepts, name, count, behavior) }
+
+    define(owner, Objects.isObject, "construct", 0, (receiver) => Maps.newMap(receiver, byIdentity))
+    map("size", 0, (receiver) => receiver.keyed.entries.size())
+    map("containsKey", 1, (receiver, key) => Maps.find(receiver, key) !== null)
+    map("at", 1, (receiver, key) => {
+        entry: Maps.find(receiver, key)
+        Objects.require(entry !== null)
+        entry.value
+    })
+    map("atIfAbsent", 2, (receiver, key, fallback) => {
+        entry: Maps.find(receiver, key)
+        if(entry === null) { Calls.invoke(fallback) } else { entry.value }
+    })
+    map("atPut", 2, Maps.put)
+    map("remove", 1, Maps.remove)
+    map("each", 1, (receiver, action) => {
+        Objects.require(Calls.isCallable(action))
+        Maps.eachEntry(receiver, (entry) => { Calls.invoke(action, entry.key, entry.value) })
+        receiver
+    })
+}
+
+defineMap(Objects.maps, Maps.isMap, false)
+defineMap(Objects.identityMaps, Maps.isIdentityMap, true)
+define(Objects.maps, Maps.isMap, "match", 1, Matching.matchMap)
+
 // ---- Booleans ------------------------------------------------------------
 
 boolean: (name, count, behavior) => {
-    define(Objects.booleans, isBoolean, name, count, behavior)
+    define(Objects.root, isBoolean, name, count, behavior)
 }
 
 boolean("not", 0, (receiver) => !receiver)
@@ -201,15 +260,19 @@ boolean("ifTrueIfFalse", 2, (receiver, whenTrue, whenFalse) => {
     if(receiver) { Calls.invoke(whenTrue) } else { Calls.invoke(whenFalse) }
 })
 boolean("and", 1, (receiver, other) => {
-    if(receiver) { requireBoolean(Calls.invoke(other)) } else { false }
+    if(receiver) { Objects.requireBoolean(Calls.invoke(other)) } else { false }
 })
 boolean("or", 1, (receiver, other) => {
-    if(receiver) { true } else { requireBoolean(Calls.invoke(other)) }
+    if(receiver) { true } else { Objects.requireBoolean(Calls.invoke(other)) }
 })
 
-// ---- Integers ------------------------------------------------------------
+// ---- Numbers -------------------------------------------------------------
 
 isInteger: (value) => Integer.recognizes(value)
+
+number: (name, count, behavior) => {
+    define(Objects.numbers, isInteger, name, count, behavior)
+}
 
 integer: (name, count, behavior) => {
     define(Objects.integers, isInteger, name, count, behavior)
@@ -223,11 +286,12 @@ integer("%", 1, (receiver, other) => receiver % other)
 integer("mod", 1, (receiver, other) => receiver.mod(other))
 integer("div", 1, (receiver, other) => receiver.div(other))
 integer("negated", 0, (receiver) => -receiver)
-integer("==", 1, (receiver, other) => receiver == other)
-integer("<", 1, (receiver, other) => receiver < other)
-integer("<=", 1, (receiver, other) => receiver <= other)
-integer(">", 1, (receiver, other) => receiver > other)
-integer(">=", 1, (receiver, other) => receiver >= other)
+number("hash", 0, (receiver) => receiver.hash())
+number("==", 1, (receiver, other) => receiver == other)
+number("<", 1, (receiver, other) => receiver < other)
+number("<=", 1, (receiver, other) => receiver <= other)
+number(">", 1, (receiver, other) => receiver > other)
+number(">=", 1, (receiver, other) => receiver >= other)
 integer("bitAnd", 1, (receiver, other) => receiver & other)
 integer("bitOr", 1, (receiver, other) => receiver | other)
 integer("bitXor", 1, (receiver, other) => receiver ~ other)
@@ -242,15 +306,57 @@ integer("/", 1, (receiver, other) => {
     quotient
 })
 
+define(Objects.integers, (receiver) => receiver === Objects.integers, "construct", 1, (receiver, value) => {
+    Objects.require(isInteger(value))
+    value
+})
+
 // ---- Strings -------------------------------------------------------------
 
-define(Objects.strings, (value) => String.recognizes(value), "+", 1, (receiver, other) => receiver + other)
+isString: (value) => String.recognizes(value)
+
+string: (name, count, behavior) => {
+    define(Objects.strings, isString, name, count, behavior)
+}
+
+string("+", 1, (receiver, other) => receiver + other)
+string("at", 1, (receiver, index) => receiver[index])
+string("size", 0, (receiver) => receiver.size())
+string("hash", 0, (receiver) => receiver.hash())
+string("each", 1, (receiver, action) => {
+    Objects.require(Calls.isCallable(action))
+    for(scalar in receiver) { Calls.invoke(action, scalar) }
+    receiver
+})
+Objects.createSlot(Objects.strings, "concat", Objects.forwarding((receiver, packet) => {
+    Objects.require(isString(receiver) && (packet.named === null))
+    receiver.concat(...packet.positional)
+}))
+
+// ---- Recognition ---------------------------------------------------------
+
+recognizer: (owner, test) => {
+    define(owner, (receiver) => receiver === owner, "recognizes", 1, (receiver, value) => test(value))
+}
+
+recognizer(Objects.strings, isString)
+recognizer(Objects.integers, isInteger)
+recognizer(Objects.smallIntegers, (value) => SmallInteger.recognizes(value))
+recognizer(Objects.bigIntegers, (value) => BigInteger.recognizes(value))
+recognizer(Objects.arrays, Objects.isArray)
 
 // ---- Prelude -------------------------------------------------------------
 
-/// The outermost context of a program. Programs share it, so it is frozen.
-prelude: Objects.create(Objects.root, null)
-Objects.createSlot(prelude, "Object", Objects.root)
-Objects.createSlot(prelude, "Array", Objects.arrays)
-
-for(shared in [Objects.root, Objects.arrays, prelude]) { shared.state = "frozen" }
+/// The outermost context of a program. `Prelude.protos` completes it.
+prelude: Objects.create(Objects.contexts, null)
+prelude.slots["Object"] = Objects.root
+prelude.slots["Context"] = Objects.contexts
+prelude.slots["Array"] = Objects.arrays
+prelude.slots["Map"] = Objects.maps
+prelude.slots["IdentityMap"] = Objects.identityMaps
+prelude.slots["String"] = Objects.strings
+prelude.slots["Number"] = Objects.numbers
+prelude.slots["Integer"] = Objects.integers
+prelude.slots["SmallInteger"] = Objects.smallIntegers
+prelude.slots["BigInteger"] = Objects.bigIntegers
+prelude.slots["Error"] = Objects.errors

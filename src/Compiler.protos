@@ -23,18 +23,25 @@ Canonicalizer: import("./Canonicalizer.protos")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
 Standard: import("./Standard.protos")
+Prelude: import("./Prelude.protos")
+Errors: import("./Errors.protos")
+Maps: import("./Maps.protos")
 Printer: import("./Printer.protos")
 
 /// Compiles and runs `source`. Answers the value of its last expression, a
 /// value of `Objects.protos`. The program finds `print` only when it is given.
 run: (source, print) => {
-    program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
-    module: Objects.create(Objects.root, null)
+    module: Objects.create(Objects.contexts, null)
     if(print !== null) {
         Objects.createSlot(module, "print", Printer.printer(print))
     }
-    scope: Calls.newScope(module, Calls.newScope(Standard.prelude, null))
-    program(Calls.newActivation(scope, scope, module, null, null))
+    runIn(Calls.newScope(module, Calls.newScope(Standard.prelude, null)), source)
+}
+
+// Runs `source` with the object of `scope` as its context.
+runIn: (scope, source) => {
+    program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
+    program(Calls.newActivation(scope, scope, scope.object, null, null))
 }
 
 compile: (node) => {
@@ -113,7 +120,7 @@ assignmentTarget: (activation, name) => {
     owner: lexicalOwner(activation, name)
     if(owner === null) {
         owner = activation.receiver
-        Objects.hasLocal(owner, name).ifFalse(() => { Objects.signalMissing() })
+        if(!Objects.hasLocal(owner, name)) { Objects.signalMissing() }
     }
     owner
 }
@@ -133,6 +140,8 @@ rules["Lookup"] = (node) => {
 }
 
 rules["This"] = (node) => ((activation) => activation.receiver)
+
+rules["Context"] = (node) => ((activation) => activation.scope.object)
 
 rules["Member"] = (node) => {
     name: node.name
@@ -168,7 +177,7 @@ rules["Identical"] = (node) => {
 rules["Test"] = (node) => {
     expected: node.expected
     expression: compile(node.expression)
-    (activation) => Standard.requireBoolean(expression(activation)) === expected
+    (activation) => Objects.requireBoolean(expression(activation)) === expected
 }
 
 rules["Create"] = (node) => {
@@ -179,6 +188,20 @@ rules["Create"] = (node) => {
     } else {
         receiver: compile(node.receiver)
         (activation) => Objects.createSlot(receiver(activation), name, value(activation))
+    }
+}
+
+rules["CreateAll"] = (node) => {
+    names: node.names
+    value: compile(node.value)
+    (activation) => {
+        array: value(activation)
+        Objects.require(Objects.isArray(array) && (array.elements.size() >= names.size()))
+        elements: [...array.elements]
+        for(index, 0, names.size()) {
+            Objects.createSlot(activation.scope.object, names[index], elements[index])
+        }
+        array
     }
 }
 
@@ -231,6 +254,29 @@ rules["Compose"] = (node) => {
     (activation) => Objects.compose(activation.scope.object, source(activation), reserved)
 }
 
+// Only a factory with the standard behavior may build a Map from entries. They
+// are defined directly, without `atPut`.
+rules["Map"] = (node) => {
+    factory: compile(node.factory)
+    entries: Arrays.map(node.entries, (entry) => ({
+        key: compile(entry.key)
+        value: compile(entry.value)
+    }))
+    (activation) => {
+        parent: factory(activation)
+        Objects.require(
+            (Objects.ownerFor(parent, "call") === Objects.root) &&
+            (Objects.ownerFor(parent, "construct") === Objects.maps)
+        )
+        map: Calls.invoke(parent)
+        for(entry in entries) {
+            key: entry.key(activation)
+            Maps.define(map, key, entry.value(activation))
+        }
+        map
+    }
+}
+
 compileParameter: (parameter) => {
     compiled: null
     if(parameter.default !== null) { compiled = compile(parameter.default) }
@@ -276,3 +322,21 @@ rules["Sequence"] = (node) => {
         result
     }
 }
+
+// ---- Prelude -------------------------------------------------------------
+
+freeze: (object) => {
+    object.state = "frozen"
+    object.slots.each((name, value) => {
+        if(Objects.isClosure(value)) { value.state = "frozen" }
+    })
+}
+
+runIn(Calls.newScope(Standard.prelude, null), Prelude.source)
+Errors.pair(Standard.prelude.slots["SlotNotFound"], SlotNotFound)
+Errors.pair(Standard.prelude.slots["InvalidSuper"], InvalidSuper)
+Errors.pair(Standard.prelude.slots["InvalidReturn"], InvalidReturn)
+
+// Programs share the prelude, so it is frozen.
+Standard.prelude.slots.each((name, value) => { freeze(value) })
+freeze(Standard.prelude)

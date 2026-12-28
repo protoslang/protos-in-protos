@@ -20,6 +20,7 @@
 //!     Literal   value
 //!     Lookup    name
 //!     This
+//!     Context
 //!     Spread    expression
 //!     Named     name, expression
 //!     Member    receiver, name
@@ -29,17 +30,19 @@
 //!     Identical left, right
 //!     Test      expression, expected
 //!     Create    receiver or null, name, value
+//!     CreateAll names, value
 //!     Assign    receiver or null, name, value
 //!     AssignAt  receiver, index, value
 //!     Object    parent or null, body
 //!     Compose   source, reserved (names)
+//!     Map       factory, entries
 //!     Closure   parameters, body
 //!     Return    expression
 //!     Sequence  expressions
 //!
 //! Spread and Named appear only among arguments, and Compose only in the body of
 //! an Object. A parameter is a record `{ name, rest, default }`, where `default`
-//! is a node or null.
+//! is a node or null, and an entry of a Map is a record `{ key, value }`.
 //!
 //! Test answers whether a Boolean is the `expected` one, and fails for any other
 //! value. Contextual forms and operators become the messages that the language
@@ -161,10 +164,7 @@ rules["Literal"] = (written) => {
 rules["Name"] = (written) => lookup(written.name)
 
 rules["Intrinsic"] = (written) => {
-    requireSupported(written.name == "this", written)
-    {
-        kind: "This"
-    }
+    if(written.name == "this") { ({ kind: "This" }) } else { ({ kind: "Context" }) }
 }
 
 rules["Member"] = (written) => {
@@ -256,13 +256,54 @@ rules["ContextualWhile"] = (written) => send(block(written.condition), "whileTru
 rules["ContextualUntil"] = (written) => send(block(written.body), "untilTrue", [block(written.condition)])
 
 rules["ContextualFor"] = (written) => {
-    requireSupported(written.form == "GENERIC", written)
-    elements: canonicalize(written.iterable)
     body: closure([parameter(written.binder, false, null)], canonicalize(written.body))
-    send(elements, "each", [body])
+    if(written.form == "GENERIC") { return send(canonicalize(written.iterable), "each", [body]) }
+    range: call(lookup("Range"), [canonicalize(written.initial), canonicalize(written.terminal)])
+    if(written.step === null) {
+        send(range, "each", [body])
+    } else {
+        send(range, "eachStep", [canonicalize(written.step), body])
+    }
+}
+
+// Each value of `table` is canonicalized by `convert`.
+mapConstruction: (table, convert) => {
+    pairs: Arrays.map(table.entries, (entry) => ({
+        key: canonicalize(entry.key)
+        value: convert(entry.value)
+    }))
+    {
+        kind: "Map"
+        factory: lookup("Map")
+        entries: pairs
+    }
+}
+
+// A Closure literal is the action itself. Any other expression is its body.
+caseAction: (written) => {
+    inner: written
+    while(inner.kind == "Group") { inner = inner.expression }
+    if(inner.kind == "Closure") { canonicalize(inner) } else { block(written) }
+}
+
+rules["MapConstruction"] = (written) => mapConstruction(written.table, canonicalize)
+rules["ContextualMatch"] = (written) => {
+    send(canonicalize(written.subject), "caseOf", [mapConstruction(written.table, caseAction)])
 }
 
 rules["SlotCreation"] = (written) => write("Create", written)
+
+rules["MultipleSlotCreation"] = (written) => {
+    created: targetNames(written)
+    source: canonicalize(written.value)
+    {
+        kind: "CreateAll"
+        names: created
+        value: source
+    }
+}
+
+targetNames: (written) => Arrays.map(written.targets, (target) => target.name)
 
 rules["Assignment"] = (written) => {
     if(written.target.kind == "Index") {
@@ -288,6 +329,7 @@ declaredNames: (items) => {
         if((written.kind == "SlotCreation") && (written.target.kind == "Name")) {
             names = [...names, written.target.name]
         }
+        if(written.kind == "MultipleSlotCreation") { names = [...names, ...targetNames(written)] }
     }
     names
 }

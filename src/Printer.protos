@@ -18,6 +18,7 @@
 Arrays: import("std:collections/array")
 Text: import("std:text")
 Objects: import("./Objects.protos")
+Maps: import("./Maps.protos")
 
 /// A `print` that gives `write` each value as it is, or as a String when it is
 /// an object.
@@ -33,7 +34,7 @@ quoted: (text) => {
     "\"" + Text.join(Text.split(escaped, "\""), "\\\"") + "\""
 }
 
-// `parents` are the Arrays that contain `value`, from the outermost.
+// `parents` are the Arrays and Maps that contain `value`, from the outermost.
 render: (value, parents) => {
     if(value === null) { return "null" }
     if(value === true) { return "true" }
@@ -42,7 +43,18 @@ render: (value, parents) => {
     if(String.recognizes(value)) { return quoted(value) }
     if(parents.size() > 7) { return "..." }
     if(Arrays.any(parents, (parent) => parent === value)) { return "<cycle>" }
-    if(value.elements === null) { return "<object>" }
     containers: [...parents, value]
-    "[" + Text.join(Arrays.map(value.elements, (element) => render(element, containers)), ", ") + "]"
+    if(Objects.isArray(value)) {
+        elements: Arrays.map(value.elements, (element) => render(element, containers))
+        return "[" + Text.join(elements, ", ") + "]"
+    }
+    if(value.keyed !== null) {
+        entries: Arrays.map(Maps.entriesOf(value), (entry) => {
+            render(entry.key, containers) + ": " + render(entry.value, containers)
+        })
+        opening: "{"
+        if(value.keyed.identity) { opening = "IdentityMap{" }
+        return opening + Text.join(entries, ", ") + "}"
+    }
+    "<object>"
 }

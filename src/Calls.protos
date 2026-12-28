@@ -94,7 +94,7 @@ activate: (function, receiver, methodHome, home, packet) => {
     code: function.code
     if(code.native === null) {
         if(packet.named !== null) { checkLabels(code.parameters, packet) }
-        scope: newScope(Objects.create(Objects.root, null), function.scope)
+        scope: newScope(Objects.create(Objects.contexts, null), function.scope)
         if(home === null) {
             runWithHome(code, scope, receiver, methodHome, packet)
         } else {
@@ -138,6 +138,9 @@ sendSuper: (activation, name, packet) => {
     }
     invokeMethod(Objects.ownerFrom(methodHome.parent, name), activation.receiver, name, packet)
 }
+
+/// Sends a message with positional arguments.
+sendValues: (receiver, name, ...values) => send(receiver, name, newPacket(values, null))
 
 /// Runs a Closure with everything it captured.
 execute: (closure, packet) => {

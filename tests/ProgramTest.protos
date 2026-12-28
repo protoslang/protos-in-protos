@@ -266,12 +266,100 @@ tests: Array(
         fails(Error, "Object.x: 1")
         fails(Error, "Object = 1")
     }),
-    Test("print shows Arrays", () => {
+    Test("Strings are sequences of scalars", () => {
+        expect("\"añ😀\".size()", 3)
+        expect("\"añ😀\"[2]", "😀")
+        expect("s: \"\"; for(c in \"abc\") { s = c + s }; s", "cba")
+        expect("\"a\".concat(\"b\", ...[\"c\"])", "abc")
+        fails(Error, "\"a\"[1]")
+        fails(Error, "\"a\".concat(1)")
+    }),
+    Test("Maps", () => {
+        expect("m: %{ 1: 2; 3: 4 }; m[1] + m[3]", 6)
+        expect("m: %{ 1: 2 }; m[1] = 5; m[7] = 6; m.size() * 100 + m[1] * 10 + m[7]", 256)
+        expect("m: %{ 1: null }; m.containsKey(1) && !m.containsKey(2)", true)
+        expect("Map().atIfAbsent(1, () => 9)", 9)
+        expect("m: %{ 1: 2; 3: 4 }; m.remove(1) * 10 + m.size()", 21)
+        expect("n: 0; m: %{ 1: 2; 3: 4 }; m.remove(1); m[1] = 5; m.each((k, v) => { n = n * 100 + k * 10 + v }); n", 3415)
+        fails(Error, "Map()[1]")
+        fails(Error, "%{ 1: 2; 1: 3 }")
+        fails(Error, "m: %{ 1: 2 }; m.close(); m[3] = 4")
+        fails(Error, "m: %{ 1: 2 }; m.freeze(); m[1] = 4")
+        fails(Error, "Map: { construct: () => 1 }; %{}")
+    }),
+    Test("Map keys use their hash and equality", () => {
+        expect("a: {}; b: {}; m: %{ (a): 1; (b): 2 }; m[a] * 10 + m[b]", 12)
+        expect("K: { hash: () => 7; same: (o) => true }; k: K {}; k.createSlot(\"==\", (o) => true); m: %{ (K {}): 1 }; m[k] = 2; m.size()", 1)
+        expect("K: { hash: () => 7 }; k: K {}; k.createSlot(\"==\", (o) => true); m: IdentityMap(); m[K {}] = 1; m[k] = 2; m.size()", 2)
+        fails(Error, "m: Map(); m[{ hash: () => null }] = 1")
+        fails(Error, "k: { hash: () => 7 }; m: %{ (k): 1 }; j: { hash: () => 7 }; j.createSlot(\"==\", (o) => { m[2] = 2; true }); m[j]")
+    }),
+    Test("Ranges", () => {
+        expect("n: 0; for(i, 0, 4) { n = n * 10 + i }; n", 123)
+        expect("n: 0; for(i, 5, 0, -2) { n = n * 10 + i }; n", 531)
+        expect("n: 0; Range(0, 3).reverse().each((i) => { n = n * 10 + i }); n", 210)
+        expect("Range(3, 1).parent() === InvertedRange", true)
+        fails(Error, "Range(1)")
+        fails(Error, "Range(0, 0).eachStep(0, (i) => i)")
+        fails(Error, "Range(0, 1).start = 2")
+    }),
+    Test("match", () => {
+        expect("match(2) { 1: 10; 2: 20; Any: 30 }", 20)
+        expect("match(5) { 1: 10; Any: 30 }", 30)
+        expect("match([1, [2, 3]]) { [Capture, [Capture, 3]]: (a, b) => a * 10 + b }", 12)
+        expect("match(%{ 1: 2; 3: 4 }) { (%{ 3: Capture }): (x) => x }", 4)
+        expect("match([1]) { [1, 1]: 10; Any: null }", null)
+        expect("f: () => 5; g: match(1) { Any: f }; g === f", true)
+        fails(Error, "match(1) { 2: 3 }")
+        fails(Error, "match(1) { ({ match: (x) => [] }): 3 }")
+    }),
+    Test("Errors and handlers", () => {
+        expect("e: Error { n: 4 }; Error.handle(() => { e.signal() }, (x) => { (x === e).ifTrue(() => x.n) })", 4)
+        expect("A: Error {}; B: A {}; A.handle(() => B().signal(), (e) => 1)", 1)
+        expect("A: Error {}; B: Error {}; A.handle(() => B.handle(() => A().signal(), (e) => 1), (e) => 2)", 2)
+        expect("SlotNotFound.handle(() => missing, (e) => e.parent() === SlotNotFound)", true)
+        expect("Error.handle(() => 1 / 0, (e) => e.parent() === Error)", true)
+        expect("Error.handle(fail, (e) => e.parent() === Error)", true)
+        expect("Error.handle(() => 3, (e) => 1)", 3)
+        expect("f: () => { Error.handle(() => { ^7 }, (e) => 1); 2 }; f()", 7)
+        fails(Error, "Error.handle(() => fail(), (e) => fail())")
+        fails(Error, "Error.handle(() => 1, 2)")
+        fails(SlotNotFound, "A: Error {}; A.handle(() => missing, (e) => 1)")
+    }),
+    Test("ensure", () => {
+        expect("n: 0; (() => 4).ensure(() => { n = 5 }) * 10 + n", 45)
+        expect("n: 0; f: () => { (() => { ^1 }).ensure(() => { n = 5 }) }; f() * 10 + n", 15)
+        expect("n: 0; Error.handle(() => { (() => fail()).ensure(() => { n = 5 }) }, (e) => n)", 5)
+        fails(Error, "(() => 1).ensure(2)")
+    }),
+    Test("a selected handler does not catch the cleanup that runs before it", () => {
+        fails(Error, """
+            A: Error {}
+            B: Error {}
+            A.handle(() => {
+                B.handle(() => (() => A().signal()).ensure(() => A().signal()), (e) => 1)
+            }, (e) => 2)
+            """)
+    }),
+    Test("context and creation of several slots", () => {
+        expect("f: (x) => context.x; f(4)", 4)
+        expect("(a, b): [1, 2, 3]; a * 10 + b", 12)
+        fails(Error, "(a, b): [1]")
+    }),
+    Test("Numbers and Strings have prototypes", () => {
+        expect("3.parent() === SmallInteger", true)
+        expect("\"a\".parent() === String", true)
+        expect("Integer.recognizes(3) && !Integer.recognizes(Integer {})", true)
+        fails(Error, "Integer {} + 1")
+    }),
+    Test("print shows Arrays and Maps", () => {
         shown: null
         Compiler.run("print([1, \"a\\\"b\", [null, true], {}])", (value) => { shown = value })
         Assertions.require(shown == "[1, \"a\\\"b\", [null, true], <object>]")
         Compiler.run("a: [1]; a[0] = a; print(a)", (value) => { shown = value })
         Assertions.require(shown == "[<cycle>]")
+        Compiler.run("print(%{ 1: \"a\"; \"b\": [2] })", (value) => { shown = value })
+        Assertions.require(shown == "{1: \"a\", \"b\": [2]}")
     }),
     Test("print receives values as they are", () => {
         printed: []

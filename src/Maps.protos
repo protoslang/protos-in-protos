@@ -1,0 +1,152 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The entries of Maps and IdentityMaps.
+//!
+//! The `keyed` field of a Map is a record:
+//!
+//!     entries    host Map from a growing number to an entry, in insertion order
+//!     buckets    host Map from a hash to the host Array of its entries
+//!     next       number of the next entry
+//!     comparing  how many key comparisons of this Map are running
+//!     identity   whether keys are compared by identity
+//!
+//! An entry is a record `{ number, key, hash, value }`.
+
+Arrays: import("std:collections/array")
+Objects: import("./Objects.protos")
+Calls: import("./Calls.protos")
+
+newMap: (parent, byIdentity) => {
+    map: Objects.create(parent, null)
+    map.keyed = {
+        entries: Map()
+        buckets: Map()
+        next: 0
+        comparing: 0
+        identity: byIdentity
+    }
+    map
+}
+
+isMap: (value) => Objects.isObject(value) && (value.keyed !== null) && !value.keyed.identity
+
+isIdentityMap: (value) => Objects.isObject(value) && (value.keyed !== null) && value.keyed.identity
+
+// The host hash of a record of `Objects.protos` is that of its identity.
+hashOf: (keyed, key) => {
+    if(keyed.identity || !Objects.isObject(key)) { return key.hash() }
+    hash: Calls.sendValues(key, "hash")
+    Objects.require(Integer.recognizes(hash))
+    hash
+}
+
+/// Compares two keys as a Map does.
+equal: (key, stored) => {
+    if(Objects.isObject(key)) {
+        Objects.requireBoolean(Calls.sendValues(key, "==", stored))
+    } else {
+        key == stored
+    }
+}
+
+// While a key is compared, `requireChangeable` rejects changes to its Map.
+matches: (keyed, key, stored) => {
+    if(keyed.identity) { return key === stored }
+    if(!Objects.isObject(key)) { return key == stored }
+    keyed.comparing = keyed.comparing + 1
+    (() => equal(key, stored)).ensure(() => { keyed.comparing = keyed.comparing - 1 })
+}
+
+requireChangeable: (map, states) => {
+    Objects.require((map.keyed.comparing == 0) && Arrays.contains(states, map.state))
+}
+
+findHashed: (keyed, key, hash) => {
+    if(!keyed.buckets.containsKey(hash)) { return null }
+    Arrays.find(keyed.buckets[hash], (entry) => matches(keyed, key, entry.key))
+}
+
+/// Answers the entry of `key`, or null.
+find: (map, key) => findHashed(map.keyed, key, hashOf(map.keyed, key))
+
+append: (map, newKey, newHash, newValue) => {
+    requireChangeable(map, ["open"])
+    keyed: map.keyed
+    entry: {
+        number: keyed.next
+        key: newKey
+        hash: newHash
+        value: newValue
+    }
+    keyed.entries[entry.number] = entry
+    bucket: []
+    if(keyed.buckets.containsKey(newHash)) { bucket = keyed.buckets[newHash] }
+    keyed.buckets[newHash] = [...bucket, entry]
+    keyed.next = keyed.next + 1
+}
+
+/// Adds an entry of a Map construction, whose keys must be different.
+define: (map, key, value) => {
+    hash: hashOf(map.keyed, key)
+    Objects.require(findHashed(map.keyed, key, hash) === null)
+    append(map, key, hash, value)
+}
+
+put: (map, key, value) => {
+    Objects.require(map.state != "frozen")
+    hash: hashOf(map.keyed, key)
+    entry: findHashed(map.keyed, key, hash)
+    if(entry === null) {
+        append(map, key, hash, value)
+    } else {
+        requireChangeable(map, ["open", "closed"])
+        entry.value = value
+    }
+    value
+}
+
+/// Removes the entry of `key` and answers its value.
+remove: (map, key) => {
+    Objects.require(map.state == "open")
+    entry: find(map, key)
+    Objects.require(entry !== null)
+    requireChangeable(map, ["open"])
+    keyed: map.keyed
+    keyed.entries.remove(entry.number)
+    keyed.buckets[entry.hash] = Arrays.filter(keyed.buckets[entry.hash], (other) => other !== entry)
+    entry.value
+}
+
+/// Runs `action` with a copy of each entry. Later changes to the Map have no
+/// effect on it.
+eachEntry: (map, action) => {
+    copies: Map()
+    map.keyed.entries.each((position, entry) => {
+        copies[position] = {
+            key: entry.key
+            hash: entry.hash
+            value: entry.value
+        }
+    })
+    copies.each((position, entry) => { action(entry) })
+}
+
+/// The entries that `eachEntry` visits, as a host Array.
+entriesOf: (map) => {
+    entries: []
+    eachEntry(map, (entry) => { entries = [...entries, entry] })
+    entries
+}

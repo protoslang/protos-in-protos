@@ -1,0 +1,78 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Errors of the executed program.
+//!
+//! Each Error of the program has a host Error with the same delegation: the
+//! host one of its parent, down to the standard prototypes, which are paired.
+//! So the host chooses the handler, and the failures of the host itself, such
+//! as a division by zero, reach the handlers of the program.
+
+Objects: import("./Objects.protos")
+Calls: import("./Calls.protos")
+
+// From a host prototype to the one of the program.
+paired: IdentityMap()
+
+pair: (prototype, hostPrototype) => {
+    paired[hostPrototype] = prototype
+    prototype.host: hostPrototype
+}
+
+isError: (value) => {
+    current: value
+    if(!Objects.isObject(value)) { current = null }
+    while((current !== null) && (current !== Objects.errors)) { current = current.parent }
+    current !== null
+}
+
+// The host Error of an Error of the program. It is kept in its `host` slot. The
+// host shows its slots when nothing handles it, so `signaled` is a closure and
+// `values` has only simple values.
+hostOf: (error) => {
+    if(!error.hasSlot("host")) {
+        parent: hostOf(error.parent)
+        simple: Map()
+        error.slots.each((name, value) => {
+            if(!Objects.isObject(value)) { simple[name] = value }
+        })
+        error.host: parent {
+            signaled: () => error
+            values: simple
+        }
+    }
+    error.host
+}
+
+// The Error of the program that a host Error stands for. A failure of the host
+// becomes a new one.
+programErrorOf: (hostError) => {
+    if(hostError.hasSlot("signaled")) { return hostError.signaled() }
+    if(paired.containsKey(hostError)) { return paired[hostError] }
+    prototype: hostError.parent()
+    while(!paired.containsKey(prototype)) { prototype = prototype.parent() }
+    Objects.create(paired[prototype], null)
+}
+
+signal: (error) => hostOf(error).signal()
+
+handle: (prototype, body, handler) => {
+    Objects.require(Objects.isClosure(body) && Objects.isClosure(handler))
+    hostOf(prototype).handle(() => Calls.execute(body, Calls.newPacket([], null)), (hostError) => {
+        Calls.execute(handler, Calls.newPacket([programErrorOf(hostError)], null))
+    })
+}
+
+pair(Objects.errors, Error)

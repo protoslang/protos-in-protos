@@ -30,8 +30,18 @@ PROGRAMS = \
 	closures/rest-arguments \
 	closures/shared-captured-state \
 	control-flow/conditional \
+	control-flow/custom-case-selection \
+	control-flow/status-dispatch \
+	control-flow/structural-dispatch \
+	algorithms/binary-search \
+	algorithms/bubble-sort \
 	algorithms/factorial-recursive \
 	algorithms/fibonacci-recursive \
+	algorithms/fizzbuzz \
+	algorithms/stride-sampling-summary \
+	collections/identity-map \
+	collections/maps \
+	numbers/bit-flags-and-masks \
 	objects/delegation \
 	objects/inherited-callability \
 	objects/object-literal \
