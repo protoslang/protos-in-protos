@@ -13,44 +13,35 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Parses sources of this repository with `std:source/parser`, directly in Protos
+//! Parses the sources of the compiler with `std:source/parser`, directly in Protos
 //! and with this compiler. Prints the milliseconds of each, and fails when the
 //! trees differ. From the root of the repository:
 //!
 //!     protos run benchmarks/parser library
 
-HostFiles: import("std:io/host_files")
-ProcessStreams: import("std:io/process_streams")
-Text: import("std:text")
 Compiler: import("../../src/Compiler.protos")
+Support: import("../Support.protos")
 Tree: import("./Tree.protos")
 
-output: ProcessStreams.stdoutWriter(process)
-library: process.args()[0]
+step: Support.newSteps(process, timing)
+readText: Support.newReader(hostPaths)
+read: Support.newModuleReader(readText, "benchmarks/parser/", process.args()[0])
 
-readText: (path) => HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
-
-read: (owner, path) => {
-    if(owner == "program") { readText("benchmarks/parser/" + path) } else { readText(library + "/" + path) }
-}
-
-previous: timing.monotonicNanoseconds()
-
-// Shows the time since the previous step.
-step: (name) => {
-    elapsed: timing.monotonicNanoseconds() - previous
-    output.writeLine(name + ": " + Text.decimal(elapsed.div(1000000)) + " ms").value()
-    previous = timing.monotonicNanoseconds()
-}
-
-replace: (text, sought, replacement) => Text.join(Text.split(text, sought), replacement)
-
-quoted: (text) => {
-    escaped: replace(replace(text, "\\", "\\\\"), "\"", "\\\"")
-    "\"" + replace(escaped, "\n", "\\n") + "\""
-}
-
-names: ["src/Main.protos", "src/Modules.protos", "src/Objects.protos", "src/Compiler.protos"]
+names: [
+    "src/Main.protos",
+    "src/Printer.protos",
+    "src/Matching.protos",
+    "src/Errors.protos",
+    "src/Prelude.protos",
+    "src/Inline.protos",
+    "src/Maps.protos",
+    "src/Modules.protos",
+    "src/Calls.protos",
+    "src/Objects.protos",
+    "src/Canonicalizer.protos",
+    "src/Compiler.protos",
+    "src/Standard.protos"
+]
 program: "Tree: import(\"./Tree.protos\")\nprint(null)\n"
 expected: []
 for(name in names) {
@@ -59,7 +50,7 @@ for(name in names) {
     tree: Tree.parse(source)
     step("parse directly")
     expected = [...expected, Tree.show(tree)]
-    program = program + "tree = Tree.parse(" + quoted(source) + ")\nprint(null)\nprint(Tree.show(tree))\n"
+    program = program + "tree = Tree.parse(" + Support.quoted(source) + ")\nprint(null)\nprint(Tree.show(tree))\n"
 }
 program = "tree: null\n" + program
 
