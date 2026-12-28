@@ -27,22 +27,36 @@ Standard: import("./Standard.protos")
 Prelude: import("./Prelude.protos")
 Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
+Modules: import("./Modules.protos")
 Printer: import("./Printer.protos")
 
-/// Compiles and runs `source`. Answers the value of its last expression, a
-/// value of `Objects.protos`. The program finds `print` only when it is given.
-run: (source, print) => {
-    module: Objects.create(Objects.contexts, null)
-    if(print !== null) {
-        Objects.createSlot(module, "print", Printer.printer(print))
-    }
-    runIn(Calls.newScope(module, Calls.newScope(Standard.prelude, null)), source)
+/// Compiles and runs the program `source`. Answers the value of its last
+/// expression, a value of `Objects.protos`. The program finds `print` only when
+/// it is given. `path` and `read` are as in `Modules.newLoader`.
+run: (source, print, path: "program.protos", read: Modules.readNothing) => {
+    modules: Modules.newLoader(read, (module, text) => runModule(module, text, null))
+    Modules.start(modules, path, (module) => runModule(module, source, print))
 }
 
-// Runs `source` with the object of `scope` as its context.
-runIn: (scope, source) => {
+preludeScope: Calls.newScope(Standard.prelude, null)
+
+// Runs the body of a module of `Modules.protos`.
+runModule: (module, source, print) => {
+    if(print !== null) {
+        Objects.createSlot(module.body, "print", Printer.printer(print))
+    }
+    outer: preludeScope
+    if(module.body !== module.instance) { outer = Calls.newScope(module.instance, outer) }
+    runIn(Calls.newScope(module.body, outer), module.instance, source, module)
+}
+
+// The module that is being compiled.
+compiling: null
+
+runIn: (scope, receiver, source, module) => {
+    compiling = module
     program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
-    program(Calls.newActivation(scope, scope, scope.object, null, null))
+    program(Calls.newActivation(scope, scope, receiver, null, null))
 }
 
 compile: (node) => {
@@ -69,13 +83,14 @@ compileValues: (nodes) => {
 
 // Answers a closure that evaluates arguments from left to right to a packet.
 compileArguments: (nodes) => {
+    module: compiling
     if(Arrays.all(nodes, isPositional)) {
         values: compileValues(nodes)
-        (activation) => Calls.newPacket(values(activation), null)
+        (activation) => Calls.newPacket(values(activation), null, module)
     } else {
         steps: Arrays.map(nodes, (node) => compileArgument(node))
         (activation) => {
-            packet: Calls.newPacket([], null)
+            packet: Calls.newPacket([], null, module)
             for(step in steps) { step(activation, packet) }
             packet
         }
@@ -174,6 +189,7 @@ compileLoop: (node, loop) => {
 
 // The messages that run their arguments have one or two.
 compileControl: (node, site) => {
+    module: compiling
     receiver: compile(node.receiver)
     blocks: Arrays.map(node.arguments, (block) => compileCode(block))
     first: blocks[0]
@@ -184,7 +200,7 @@ compileControl: (node, site) => {
         direct: Inline.select(site, value)
         if(direct === null) {
             closures: Arrays.map(blocks, (block) => newClosure(block, activation))
-            Inline.send(site, value, closures)
+            Inline.send(site, value, closures, module)
         } else {
             direct.control(
                 value,
@@ -197,13 +213,14 @@ compileControl: (node, site) => {
 
 // Most messages have at most one argument and do not need an Array for it.
 compileInlineSend: (node, site) => {
+    module: compiling
     receiver: compile(node.receiver)
     count: node.arguments.size()
     if(count == 0) {
         return (activation) => {
             value: receiver(activation)
             direct: Inline.select(site, value)
-            if(direct === null) { Inline.send(site, value, []) } else { direct.run(value) }
+            if(direct === null) { Inline.send(site, value, [], module) } else { direct.run(value) }
         }
     }
     if(count == 1) {
@@ -212,13 +229,17 @@ compileInlineSend: (node, site) => {
             value: receiver(activation)
             argument: first(activation)
             direct: Inline.select(site, value)
-            if(direct === null) { Inline.send(site, value, [argument]) } else { direct.run(value, argument) }
+            if(direct === null) {
+                Inline.send(site, value, [argument], module)
+            } else {
+                direct.run(value, argument)
+            }
         }
     }
     values: compileValues(node.arguments)
     (activation) => {
         value: receiver(activation)
-        Inline.runOrSend(site, value, values(activation))
+        Inline.runOrSend(site, value, values(activation), module)
     }
 }
 
@@ -308,13 +329,14 @@ rules["AssignAt"] = (node) => {
     index: compile(node.index)
     value: compile(node.value)
     site: Inline.siteOf("atPut", 2)
+    module: compiling
     (activation) => {
         target: receiver(activation)
         position: index(activation)
         assigned: value(activation)
         direct: Inline.select(site, target)
         if(direct === null) {
-            Inline.send(site, target, [position, assigned])
+            Inline.send(site, target, [position, assigned], module)
         } else {
             direct.run(target, position, assigned)
         }
@@ -430,7 +452,8 @@ freeze: (object) => {
     })
 }
 
-runIn(Calls.newScope(Standard.prelude, null), Prelude.source)
+Standard.prelude.slots["import"] = Modules.importer
+runIn(preludeScope, Standard.prelude, Prelude.source, null)
 Errors.pair(Standard.prelude.slots["SlotNotFound"], SlotNotFound)
 Errors.pair(Standard.prelude.slots["InvalidSuper"], InvalidSuper)
 Errors.pair(Standard.prelude.slots["InvalidReturn"], InvalidReturn)

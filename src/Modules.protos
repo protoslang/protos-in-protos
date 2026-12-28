@@ -1,0 +1,144 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The modules of a program, as `spec/semantics/MODULES.md` defines them.
+//!
+//! A module is a record:
+//!
+//!     loader    what `newLoader` answers
+//!     owner     "program" or "std"
+//!     path      its file inside the owner, such as "lib/Names.protos"
+//!     instance  what `import` answers
+//!     body      the context of its body. It is the instance in a SOURCE, and a
+//!               private one in a MODULE
+
+Arrays: import("std:collections/array")
+Text: import("std:text")
+Objects: import("./Objects.protos")
+
+/// The modules of one run of a program. `readSource(owner, path)` answers the
+/// text of a file or signals an Error, and `runBody(module, text)` runs it.
+newLoader: (readSource, runBody) => ({
+    read: readSource
+    run: runBody
+    modules: %{}
+})
+
+/// For programs without modules.
+readNothing: (owner, path) => { Error().signal() }
+
+initializer: "module.protos"
+
+newModule: (modules, owningName, filePath) => {
+    public: null
+    private: Objects.create(Objects.contexts, null)
+    if(fileName(filePath) == initializer) {
+        public = Objects.create(Objects.root, null)
+    } else {
+        public = private
+    }
+    {
+        loader: modules
+        owner: owningName
+        path: filePath
+        instance: public
+        body: private
+    }
+}
+
+// ---- Resolution ----------------------------------------------------------
+
+fileName: (path) => {
+    names: Text.split(path, "/")
+    names[names.size() - 1]
+}
+
+requireName: (name) => {
+    Objects.require((name != "") && (name != ".") && (name != ".."))
+    Objects.require(Text.split(name, "\\").size() == 1)
+}
+
+// The path of `specifier` from the directory of the file `path`. It cannot
+// leave the owner.
+relativePath: (path, specifier) => {
+    names: Text.split(path, "/")
+    names = Arrays.take(names, names.size() - 1)
+    steps: Text.split(specifier, "/")
+    // `.` is only the first step, and `..` comes before any name.
+    if(steps[0] == ".") { steps = Arrays.drop(steps, 1) }
+    while(steps[0] == "..") {
+        Objects.require(names.size() > 0)
+        names = Arrays.take(names, names.size() - 1)
+        steps = Arrays.drop(steps, 1)
+    }
+    for(step in steps) { requireName(step) }
+    Text.join([...names, ...steps], "/")
+}
+
+// Answers the owner and the path of the file that `specifier` names in `module`.
+resolve: (module, specifier) => {
+    if(Text.startsWith(specifier, "std:")) {
+        name: Text.slice(specifier, 4, specifier.size())
+        for(step in Text.split(name, "/")) { requireName(step) }
+        return ["std", name + "/" + initializer]
+    }
+    Objects.require(Text.startsWith(specifier, "./") || Text.startsWith(specifier, "../"))
+    Objects.require(Text.endsWith(specifier, ".protos"))
+    path: relativePath(module.path, specifier)
+    Objects.require(fileName(path) != initializer)
+    [module.owner, path]
+}
+
+// ---- Loading -------------------------------------------------------------
+
+// Keeps `module` while `body` runs, so cycles find it, and forgets it when
+// `body` does not finish.
+initialize: (module, body) => {
+    modules: module.loader.modules
+    key: module.owner + ":" + module.path
+    modules[key] = module
+    finished: false
+    (() => {
+        result: body(module)
+        finished = true
+        result
+    }).ensure(() => {
+        if(!finished) { modules.remove(key) }
+    })
+}
+
+/// Runs the program in the file `path` with `body`, which receives its module.
+/// Answers what `body` answers.
+start: (loader, path, body) => initialize(newModule(loader, "program", path), body)
+
+load: (module, specifier) => {
+    loader: module.loader
+    (owner, path): resolve(module, specifier)
+    key: owner + ":" + path
+    if(!loader.modules.containsKey(key)) {
+        source: loader.read(owner, path)
+        initialize(newModule(loader, owner, path), (created) => loader.run(created, source))
+    }
+    loader.modules[key].instance
+}
+
+/// The object `import` of the prelude.
+importer: Objects.create(Objects.root, null)
+Objects.createSlot(importer, "call", Objects.forwarding((receiver, packet) => {
+    Objects.require((packet.named === null) && (packet.positional.size() > 0) && (packet.module !== null))
+    specifier: packet.positional[0]
+    Objects.require(String.recognizes(specifier))
+    load(packet.module, specifier)
+}))

@@ -24,8 +24,9 @@
 //!     home        closure that performs `^`, or null outside a call. It is read
 //!                 as in `Objects.newFunction`
 //!
-//! The arguments of a call are a packet `{ positional, named }`: a host Array,
-//! and a Map from label to value or null.
+//! The arguments of a call are a packet `{ positional, named, module }`: a host
+//! Array, a Map from label to value or null, and the module where the call is
+//! written (`Modules.protos`), or null when no program wrote it.
 
 Arrays: import("std:collections/array")
 Objects: import("./Objects.protos")
@@ -43,9 +44,10 @@ newActivation: (currentScope, capturedScope, receiverValue, methodHomeValue, hom
     home: homeValue
 })
 
-newPacket: (positionalValues, namedValues) => ({
+newPacket: (positionalValues, namedValues, callingModule) => ({
     positional: positionalValues
     named: namedValues
+    module: callingModule
 })
 
 // Every label must name a parameter that has no positional argument.

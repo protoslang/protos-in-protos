@@ -28,6 +28,19 @@ expect: (source, expected) => {
 
 fails: (errorPrototype, source) => Assertions.signals(errorPrototype, () => Compiler.run(source))
 
+// `sources` is a Map from "owner:path" to the text of a file.
+runWith: (source, sources) => {
+    Compiler.run(source, null, "program.protos", (owner, path) => sources[owner + ":" + path])
+}
+
+imports: (source, sources, expected) => {
+    Assertions.require(runWith(source, sources) === expected)
+}
+
+importFails: (errorPrototype, source, sources) => {
+    Assertions.signals(errorPrototype, () => runWith(source, sources))
+}
+
 tests: [
     Test("numbers and addition", () => {
         expect("42", 42)
@@ -376,6 +389,68 @@ tests: [
             """, 121)
         expect("(a, b): [1, 2, 3]; a * 10 + b", 12)
         fails(Error, "(a, b): [1]")
+    }),
+    Test("a SOURCE is its context and a MODULE is its public object", () => {
+        imports("S: import(\"./lib/S.protos\"); S.x + S.next()", %{
+            "program:lib/S.protos": "x: 1; next: () => { x = x + 1 }"
+        }, 3)
+        imports("M: import(\"std:m\"); M.f() * 10 + M.slotNames().size()", %{
+            "std:m/module.protos": "hidden: 4; this.f: () => hidden + g; this.g: 1; 9"
+        }, 52)
+        importFails(SlotNotFound, "import(\"std:m\").hidden", %{ "std:m/module.protos": "hidden: 4" })
+        importFails(SlotNotFound, "x: 1; import(\"./S.protos\")", %{ "program:S.protos": "x" })
+    }),
+    Test("relative imports start at the module where they are written", () => {
+        imports("import(\"./a/A.protos\").b", %{
+            "program:a/A.protos": "b: import(\"../b/B.protos\").c"
+            "program:b/B.protos": "c: import(\"./C.protos\").x"
+            "program:b/C.protos": "x: 7"
+        }, 7)
+        imports("A: import(\"./a/A.protos\"); A.load(\"./B.protos\").x", %{
+            "program:a/A.protos": "load: (name) => import(name)"
+            "program:a/B.protos": "x: 7"
+        }, 7)
+        imports("A: import(\"./a/A.protos\"); A.load(import, \"./B.protos\").x", %{
+            "program:a/A.protos": "load: (loader, name) => loader(name)"
+            "program:a/B.protos": "x: 7"
+        }, 7)
+    }),
+    Test("a module runs once", () => {
+        sources: %{ "program:S.protos": "n: 0" }
+        imports("a: import(\"./S.protos\"); a.n = 5; b: import(\"./S.protos\"); (a === b) && (b.n == 5)", sources, true)
+    }),
+    Test("a cycle finds the module as it is", () => {
+        imports("import(\"./A.protos\").seen", %{
+            "program:A.protos": "x: 10; b: import(\"./B.protos\"); y: 20; seen: b.x * 10 + b.y"
+            "program:B.protos": "a: import(\"./A.protos\"); x: a.x; y: 0; if(a.hasSlot(\"y\")) { y = 1 }"
+        }, 100)
+        imports("x: 3; import(\"./A.protos\").y", %{
+            "program:A.protos": "y: import(\"./program.protos\").x"
+        }, 3)
+    }),
+    Test("a module that fails runs again when it is imported again", () => {
+        imports("""
+            state: import("./State.protos")
+            Error.handle(() => import("./Fails.protos"), (e) => null)
+            state.ready = true
+            import("./Fails.protos").x * 10 + state.runs
+            """, %{
+            "program:State.protos": "runs: 0; ready: false"
+            "program:Fails.protos": "s: import(\"./State.protos\"); s.runs = s.runs + 1; if(!s.ready) { fail() }; x: 4"
+        }, 42)
+    }),
+    Test("specifiers that name no module", () => {
+        none: %{ "program:module.protos": "1"; "program:S.protos": "1" }
+        for(specifier in [
+            "", "S", "S.protos", "./S", "./module.protos", "../S.protos", "./module.protos/S.protos",
+            ".//S.protos", "././S.protos", "./Missing.protos", "std:", "std:../S", "std:missing", "self:S"
+        ]) {
+            importFails(Error, "import(\"" + specifier + "\")", none)
+        }
+        importFails(Error, "import(1)", none)
+        importFails(Error, "import()", none)
+        importFails(Error, "import.x: 2", none)
+        fails(Error, "import(\"./S.protos\")")
     }),
     Test("Numbers and Strings have prototypes", () => {
         expect("3.parent() === SmallInteger", true)
