@@ -1,0 +1,94 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Scopes, activations and calls of compiled Closures.
+//!
+//! The code of a compiled Closure receives the activation, a record:
+//!
+//!     scope     current context: `{ object, outer }`, linked to its lexical parent
+//!     captured  scope captured by Closures created here
+//!     receiver  the value of `this`
+//!     home      closure that performs `^`, or null outside a call
+//!
+//! `home` is always read with `slotValue`. An ordinary member read would bind
+//! it to the record, and it must keep the return home it was created with.
+
+Objects: import("./Objects.protos")
+
+newScope: (contextObject, outerScope) => ({
+    object: contextObject
+    outer: outerScope
+})
+
+newActivation: (currentScope, capturedScope, receiverValue, homeValue) => ({
+    scope: currentScope
+    captured: capturedScope
+    receiver: receiverValue
+    home: homeValue
+})
+
+// The context of a call. A missing argument is null; excess ones are ignored.
+bindParameters: (names, supplied) => {
+    local: Objects.create(Objects.root, null)
+    index: 0
+    for(name in names) {
+        value: null
+        if(index < supplied.size()) { value = supplied[index] }
+        Objects.createSlot(local, name, value)
+        index = index + 1
+    }
+    local
+}
+
+// Runs a Closure. Without a `home`, this call becomes the target of its `^`.
+activate: (function, receiver, supplied, home) => {
+    code: function.code
+    if(code.native === null) {
+        scope: newScope(bindParameters(code.parameters, supplied), function.scope)
+        if(home === null) {
+            runWithHome(code, scope, receiver)
+        } else {
+            code.body(newActivation(scope, scope, receiver, home))
+        }
+    } else {
+        code.native(receiver, supplied)
+    }
+}
+
+runWithHome: (code, scope, receiver) => {
+    home: (value) => { ^value }
+    code.body(newActivation(scope, scope, receiver, home))
+}
+
+// Activates the Closure found in a slot of `receiver` as its method.
+invokeMethod: (selected, receiver, supplied) => {
+    Objects.isClosure(selected).ifFalse(() => { Error().signal() })
+    activate(selected.function, receiver, supplied, null)
+}
+
+/// Sends the message `name`.
+send: (receiver, name, supplied) => {
+    invokeMethod(Objects.lookup(receiver, name), receiver, supplied)
+}
+
+/// Calls a value, as `target(...)` does.
+call: (target, supplied) => {
+    if(Objects.isClosure(target)) {
+        function: target.function
+        activate(function, function.receiver, supplied, function.slotValue("home"))
+    } else {
+        invokeMethod(Objects.lookup(target, "call"), target, supplied)
+    }
+}

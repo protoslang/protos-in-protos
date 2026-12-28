@@ -14,43 +14,27 @@
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
 
-//! Compiles a canonical tree to Protos closures and runs it.
-//!
-//! Each node becomes a closure that receives the activation, a record:
-//!
-//!     scope     current context: `{ object, outer }`, linked to its lexical parent
-//!     captured  scope captured by Closures created here
-//!     receiver  the value of `this`
-//!     home      closure that performs `^`, or null outside a call
-//!
-//! `home` is always read with `slotValue`. An ordinary member read would bind
-//! it to the record, and it must keep the return home it was created with.
+//! Compiles a canonical tree to Protos closures and runs it. Each node becomes
+//! a closure that receives an activation of `Calls.protos`.
 
 Arrays: import("std:collections/array")
 Parser: import("std:source/parser")
 Canonicalizer: import("./Canonicalizer.protos")
 Objects: import("./Objects.protos")
+Calls: import("./Calls.protos")
+Standard: import("./Standard.protos")
 
-/// Compiles and runs `source`. Answers the value of its last expression: a
-/// host Integer, `null` or an object of `Objects.protos`.
-run: (source) => {
+/// Compiles and runs `source`. Answers the value of its last expression, a
+/// value of `Objects.protos`. The program finds `print` only when it is given.
+run: (source, print) => {
     program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
     module: Objects.create(Objects.root, null)
-    scope: newScope(module, null)
-    program(newActivation(scope, scope, module, null))
+    if(print !== null) {
+        Objects.createSlot(module, "print", Standard.printer(print))
+    }
+    scope: Calls.newScope(module, null)
+    program(Calls.newActivation(scope, scope, module, null))
 }
-
-newScope: (contextObject, outerScope) => ({
-    object: contextObject
-    outer: outerScope
-})
-
-newActivation: (currentScope, capturedScope, receiverValue, homeValue) => ({
-    scope: currentScope
-    captured: capturedScope
-    receiver: receiverValue
-    home: homeValue
-})
 
 compile: (node) => {
     rule: rules[node.kind]
@@ -60,61 +44,6 @@ compile: (node) => {
 compileAll: (nodes) => Arrays.map(nodes, (node) => compile(node))
 
 evaluateAll: (steps, activation) => Arrays.map(steps, (step) => step(activation))
-
-// ---- Calls ---------------------------------------------------------------
-
-// The context of a call. A missing argument is null; excess ones are ignored.
-bindParameters: (names, supplied) => {
-    local: Objects.create(Objects.root, null)
-    index: 0
-    for(name in names) {
-        value: null
-        if(index < supplied.size()) { value = supplied[index] }
-        Objects.createSlot(local, name, value)
-        index = index + 1
-    }
-    local
-}
-
-// Runs a Closure. Without a `home`, this call becomes the target of its `^`.
-activate: (function, receiver, supplied, home) => {
-    code: function.code
-    scope: newScope(bindParameters(code.parameters, supplied), function.scope)
-    if(home === null) {
-        runWithHome(code, scope, receiver)
-    } else {
-        code.body(newActivation(scope, scope, receiver, home))
-    }
-}
-
-runWithHome: (code, scope, receiver) => {
-    home: (value) => { ^value }
-    code.body(newActivation(scope, scope, receiver, home))
-}
-
-// Activates the Closure found in a slot of `receiver` as its method.
-invokeMethod: (selected, receiver, supplied) => {
-    Objects.isClosure(selected).ifFalse(() => { Error().signal() })
-    activate(selected.function, receiver, supplied, null)
-}
-
-send: (receiver, name, supplied) => {
-    if(Integer.recognizes(receiver) && Objects.integerPrimitives.containsKey(name)) {
-        primitive: Objects.integerPrimitives[name]
-        primitive(receiver, ...supplied)
-    } else {
-        invokeMethod(Objects.lookup(receiver, name), receiver, supplied)
-    }
-}
-
-call: (target, supplied) => {
-    if(Objects.isClosure(target)) {
-        function: target.function
-        activate(function, function.receiver, supplied, function.slotValue("home"))
-    } else {
-        invokeMethod(Objects.lookup(target, "call"), target, supplied)
-    }
-}
 
 // ---- Names ---------------------------------------------------------------
 
@@ -172,13 +101,25 @@ rules["Send"] = (node) => {
     name: node.name
     receiver: compile(node.receiver)
     values: compileAll(node.arguments)
-    (activation) => send(receiver(activation), name, evaluateAll(values, activation))
+    (activation) => Calls.send(receiver(activation), name, evaluateAll(values, activation))
 }
 
 rules["Call"] = (node) => {
     target: compile(node.target)
     values: compileAll(node.arguments)
-    (activation) => call(target(activation), evaluateAll(values, activation))
+    (activation) => Calls.call(target(activation), evaluateAll(values, activation))
+}
+
+rules["Identical"] = (node) => {
+    left: compile(node.left)
+    right: compile(node.right)
+    (activation) => left(activation) === right(activation)
+}
+
+rules["Test"] = (node) => {
+    expected: node.expected
+    expression: compile(node.expression)
+    (activation) => Standard.requireBoolean(expression(activation)) === expected
 }
 
 rules["Create"] = (node) => {
@@ -213,7 +154,7 @@ rules["Object"] = (node) => {
     (activation) => {
         object: Objects.create(parent(activation), null)
         outer: activation.captured
-        body(newActivation(newScope(object, outer), outer, object, activation.slotValue("home")))
+        body(Calls.newActivation(Calls.newScope(object, outer), outer, object, activation.slotValue("home")))
         object
     }
 }
@@ -224,6 +165,7 @@ rules["Closure"] = (node) => {
     closureCode: {
         parameters: names
         body: compiled
+        native: null
     }
     (activation) => Objects.create(Objects.root, {
         code: closureCode

@@ -23,12 +23,18 @@
 //!     Member    receiver, name
 //!     Send      receiver, name, arguments
 //!     Call      target, arguments
+//!     Identical left, right
+//!     Test      expression, expected
 //!     Create    receiver or null, name, value
 //!     Assign    receiver or null, name, value
 //!     Object    parent or null, body
 //!     Closure   parameters (names), body
 //!     Return    expression
 //!     Sequence  expressions
+//!
+//! Test answers whether a Boolean is the `expected` one, and fails for any other
+//! value. Contextual forms and operators become the messages that the language
+//! defines for them.
 //!
 //! Syntax without a rule here signals `UnsupportedSyntax`.
 
@@ -75,6 +81,27 @@ send: (target, message, values) => ({
     arguments: values
 })
 
+closure: (names, code) => ({
+    kind: "Closure"
+    parameters: names
+    body: code
+})
+
+// The Closure without parameters that a contextual form or operator implies.
+block: (written) => closure([], canonicalize(written))
+
+identical: (first, second) => ({
+    kind: "Identical"
+    left: first
+    right: second
+})
+
+test: (value, wanted) => ({
+    kind: "Test"
+    expression: value
+    expected: wanted
+})
+
 // A Create or Assign node. The parser admits only Name and Member targets.
 write: (nodeKind, written) => {
     owner: null
@@ -97,12 +124,14 @@ rules["BracedBody"] = (written) => sequence(written.expressions)
 rules["Group"] = (written) => canonicalize(written.expression)
 
 rules["Literal"] = (written) => {
-    requireSupported(written.literalKind == "NUMBER", written)
-    number: Text.integer(written.value)
-    requireSupported(number !== null, written)
+    constant: written.value
+    if(written.literalKind == "NUMBER") {
+        constant = Text.integer(written.value)
+        requireSupported(constant !== null, written)
+    }
     {
         kind: "Literal"
-        value: number
+        value: constant
     }
 }
 
@@ -133,8 +162,8 @@ rules["Argument"] = (written) => {
 }
 
 rules["Call"] = (written) => {
-    requireSupported(written.trailingBody === null, written)
     values: all(written.arguments)
+    if(written.trailingBody !== null) { values = [...values, block(written.trailingBody)] }
     if(written.receiver.kind == "Member") {
         send(canonicalize(written.receiver.receiver), written.receiver.name, values)
     } else {
@@ -147,10 +176,44 @@ rules["Call"] = (written) => {
     }
 }
 
-rules["Binary"] = (written) => {
-    requireSupported(written.operator == "+", written)
-    send(canonicalize(written.left), "+", [canonicalize(written.right)])
+binary: Map()
+for(name in ["+", "-", "*", "/", "%", "<", "<=", ">", ">=", "=="]) {
+    binary[name] = (left, right) => send(left, name, [right])
 }
+binary["&"] = (left, right) => send(left, "bitAnd", [right])
+binary["|"] = (left, right) => send(left, "bitOr", [right])
+binary["~"] = (left, right) => send(left, "bitXor", [right])
+binary["<<"] = (left, right) => send(left, "shiftLeft", [right])
+binary[">>"] = (left, right) => send(left, "shiftRight", [right])
+binary["&&"] = (left, right) => send(left, "and", [closure([], right)])
+binary["||"] = (left, right) => send(left, "or", [closure([], right)])
+binary["==="] = identical
+binary["!=="] = (left, right) => test(identical(left, right), false)
+binary["!="] = (left, right) => test(send(left, "==", [right]), false)
+
+rules["Binary"] = (written) => {
+    combine: binary[written.operator]
+    combine(canonicalize(written.left), canonicalize(written.right))
+}
+
+unary: Map()
+unary["-"] = "negated"
+unary["!"] = "not"
+unary["~"] = "bitNot"
+
+rules["Unary"] = (written) => send(canonicalize(written.operand), unary[written.operator], [])
+
+rules["ContextualIf"] = (written) => {
+    condition: canonicalize(written.condition)
+    if(written.falseBody === null) {
+        send(condition, "ifTrue", [block(written.trueBody)])
+    } else {
+        send(condition, "ifTrueIfFalse", [block(written.trueBody), block(written.falseBody)])
+    }
+}
+
+rules["ContextualWhile"] = (written) => send(block(written.condition), "whileTrue", [block(written.body)])
+rules["ContextualUntil"] = (written) => send(block(written.body), "untilTrue", [block(written.condition)])
 
 rules["SlotCreation"] = (written) => write("Create", written)
 rules["Assignment"] = (written) => write("Assign", written)
@@ -179,13 +242,7 @@ rules["Parameter"] = (written) => {
 }
 
 rules["Closure"] = (written) => {
-    names: all(written.parameters)
-    code: canonicalize(written.body)
-    {
-        kind: "Closure"
-        parameters: names
-        body: code
-    }
+    closure(all(written.parameters), canonicalize(written.body))
 }
 
 rules["NonLocalReturn"] = (written) => {

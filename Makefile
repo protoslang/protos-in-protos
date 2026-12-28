@@ -16,7 +16,36 @@
 
 PROTOS ?= protos
 
-.PHONY: test
+# A checkout of the examples of protoslang/protos.
+EXAMPLES ?= ../protos/protos/examples
+PROGRAMS = \
+	hello-world \
+	basics/rosetta-hello-world-text \
+	basics/slots \
+	closures/basic \
+	closures/captured-state \
+	closures/higher-order \
+	closures/shared-captured-state \
+	control-flow/conditional \
+	algorithms/factorial-recursive \
+	algorithms/fibonacci-recursive \
+	objects/delegation \
+	objects/inherited-callability \
+	objects/object-literal \
+	objects/overriding \
+	objects/this
+
+.PHONY: test examples
 
 test:
 	$(PROTOS) test --project .
+
+# Compares the output of each program with that of `protos`.
+examples:
+	@status=0; for name in $(PROGRAMS); do \
+		file=$(EXAMPLES)/$$name.protos; \
+		expected=$$($(PROTOS) $$file) && \
+		actual=$$($(PROTOS) src/Main.protos $$file) && \
+		[ "$$expected" = "$$actual" ] && echo "same $$name" || \
+		{ echo "DIFFERENT $$name"; status=1; }; \
+	done; exit $$status

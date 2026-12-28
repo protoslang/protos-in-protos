@@ -18,7 +18,7 @@
 //!
 //! Every object is a record `{ slots, parent, function }`. `slots` is a Map,
 //! `parent` is null only for the root, and `function` is null unless the
-//! object is a Closure. Integers and `null` are host values.
+//! object is a Closure. Integers, Strings, Booleans and `null` are host values.
 
 create: (parentValue, functionValue) => ({
     slots: Map()
@@ -29,13 +29,40 @@ create: (parentValue, functionValue) => ({
 /// The root `Object` of the executed program.
 root: create(null, null)
 
-isObject: (value) => !(Integer.recognizes(value) || (value === null))
+isObject: (value) => !(
+    Integer.recognizes(value) || String.recognizes(value) ||
+    (value === null) || (value === true) || (value === false)
+)
 
 isClosure: (value) => isObject(value) && (value.function !== null)
 
-// Operations of host Integers, by message name.
-integerPrimitives: Map()
-integerPrimitives["+"] = (receiver, argument) => receiver + argument
+/// A Closure whose behavior is the host closure `behavior`. It receives the
+/// receiver and exactly `count` arguments.
+native: (count, behavior) => create(root, {
+    code: {
+        native: (receiver, supplied) => {
+            (supplied.size() == count).ifFalse(() => { Error().signal() })
+            behavior(receiver, ...supplied)
+        }
+    }
+    scope: null
+    receiver: null
+    home: null
+})
+
+// Host values have no slots of their own. Lookup starts in these objects,
+// which `Standard.protos` fills.
+integers: create(root, null)
+strings: create(root, null)
+booleans: create(root, null)
+absent: create(root, null)
+
+prototypeOf: (value) => {
+    if(Integer.recognizes(value)) { return integers }
+    if(String.recognizes(value)) { return strings }
+    if(value === null) { return absent }
+    booleans
+}
 
 signalMissing: () => {
     occurrence: SlotNotFound {}
@@ -48,10 +75,11 @@ hasLocal: (value, name) => isObject(value) && value.slots.containsKey(name)
 /// delegation parents. It does not bind a Closure.
 lookup: (receiver, name) => {
     owner: receiver
-    while(isObject(owner) && !owner.slots.containsKey(name)) {
+    if(!isObject(receiver)) { owner = prototypeOf(receiver) }
+    while((owner !== null) && !owner.slots.containsKey(name)) {
         owner = owner.parent
     }
-    isObject(owner).ifFalse(() => { signalMissing() })
+    if(owner === null) { signalMissing() }
     owner.slots[name]
 }
 
