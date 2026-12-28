@@ -25,7 +25,7 @@
 //!     keyed     what `Maps.protos` keeps for a Map, null in other objects
 //!     state     "open", "closed" or "frozen"
 //!
-//! Integers, Strings, Booleans and `null` are host values.
+//! Numbers, Strings, Booleans and `null` are host values.
 
 Arrays: import("std:collections/array")
 
@@ -65,6 +65,7 @@ numbers: create(root, null)
 integers: create(numbers, null)
 smallIntegers: create(integers, null)
 bigIntegers: create(integers, null)
+fractions: create(numbers, null)
 errors: create(root, null)
 
 newArray: (parent, elements) => {
@@ -91,7 +92,7 @@ requireBoolean: (value) => {
 
 isObject: (value) => !(
     Integer.recognizes(value) || String.recognizes(value) ||
-    (value === null) || (value === true) || (value === false)
+    (value === null) || (value === true) || (value === false) || Fraction.recognizes(value)
 )
 
 isClosure: (value) => isObject(value) && (value.function !== null)
@@ -124,6 +125,7 @@ parentOf: (value) => {
     if(SmallInteger.recognizes(value)) { return smallIntegers }
     if(BigInteger.recognizes(value)) { return bigIntegers }
     if(String.recognizes(value)) { return strings }
+    if(Fraction.recognizes(value)) { return fractions }
     root
 }
 

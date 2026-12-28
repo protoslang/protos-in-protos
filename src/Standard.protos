@@ -352,23 +352,32 @@ boolean("or", 1, (receiver, run, activation, other) => {
 // ---- Numbers -------------------------------------------------------------
 
 isInteger: (value) => Integer.recognizes(value)
+isFraction: (value) => Fraction.recognizes(value)
+isNumber: (value) => isInteger(value) || isFraction(value)
 
 number: (name, count, behavior) => {
-    define(Objects.numbers, isInteger, name, count, behavior)
+    define(Objects.numbers, isNumber, name, count, behavior)
 }
 
 integer: (name, count, behavior) => {
     define(Objects.integers, isInteger, name, count, behavior)
 }
 
-// The host operation signals the Error of an argument that is not a number.
-integer("+", 1, (receiver, other) => receiver + other)
-integer("-", 1, (receiver, other) => receiver - other)
-integer("*", 1, (receiver, other) => receiver * other)
+// The arithmetic that each family of numbers has. The host operation signals the
+// Error of an argument that is not a number.
+arithmetic: (owner, accepts) => {
+    define(owner, accepts, "+", 1, (receiver, other) => receiver + other)
+    define(owner, accepts, "-", 1, (receiver, other) => receiver - other)
+    define(owner, accepts, "*", 1, (receiver, other) => receiver * other)
+    define(owner, accepts, "/", 1, (receiver, other) => receiver / other)
+    define(owner, accepts, "negated", 0, (receiver) => -receiver)
+}
+
+arithmetic(Objects.integers, isInteger)
+arithmetic(Objects.fractions, isFraction)
 integer("%", 1, (receiver, other) => receiver % other)
 integer("mod", 1, (receiver, other) => receiver.mod(other))
 integer("div", 1, (receiver, other) => receiver.div(other))
-integer("negated", 0, (receiver) => -receiver)
 number("hash", 0, (receiver) => receiver.hash())
 number("==", 1, (receiver, other) => receiver == other)
 number("<", 1, (receiver, other) => receiver < other)
@@ -381,13 +390,6 @@ integer("bitXor", 1, (receiver, other) => receiver ~ other)
 integer("bitNot", 0, (receiver) => ~receiver)
 integer("shiftLeft", 1, (receiver, count) => receiver << count)
 integer("shiftRight", 1, (receiver, count) => receiver >> count)
-
-// Fractions are not supported yet, so an inexact quotient is an Error.
-integer("/", 1, (receiver, other) => {
-    quotient: receiver / other
-    Objects.require(isInteger(quotient))
-    quotient
-})
 
 define(Objects.integers, (receiver) => receiver === Objects.integers, "construct", 1, (receiver, value) => {
     Objects.require(isInteger(value))
@@ -432,6 +434,7 @@ recognizer(Objects.strings, isString)
 recognizer(Objects.integers, isInteger)
 recognizer(Objects.smallIntegers, (value) => SmallInteger.recognizes(value))
 recognizer(Objects.bigIntegers, (value) => BigInteger.recognizes(value))
+recognizer(Objects.fractions, isFraction)
 recognizer(Objects.arrays, Objects.isArray)
 
 // ---- Prelude -------------------------------------------------------------
@@ -449,4 +452,5 @@ prelude.slots["Number"] = Objects.numbers
 prelude.slots["Integer"] = Objects.integers
 prelude.slots["SmallInteger"] = Objects.smallIntegers
 prelude.slots["BigInteger"] = Objects.bigIntegers
+prelude.slots["Fraction"] = Objects.fractions
 prelude.slots["Error"] = Objects.errors

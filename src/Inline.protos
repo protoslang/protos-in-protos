@@ -27,6 +27,7 @@ Maps: import("./Maps.protos")
 
 // One value of each kind, to find the method that the kind has.
 bigInteger: 1 << 100
+fraction: 1 / 2
 array: Objects.newArray(Objects.arrays, [])
 bytes: Objects.newBytes(Objects.bytes, Encoding.UTF8.encode(""))
 map: Maps.newMap(Objects.maps, false)
@@ -58,6 +59,7 @@ newSite: (name, count) => {
         name: selector
         ofSmallInteger: find(0)
         ofBigInteger: find(bigInteger)
+        ofFraction: find(fraction)
         ofString: find("")
         ofBoolean: find(true)
         ofNull: find(null)
@@ -77,6 +79,7 @@ select: (site, receiver) => {
     if(String.recognizes(receiver)) { return site.ofString }
     if(receiver === null) { return site.ofNull }
     if(BigInteger.recognizes(receiver)) { return site.ofBigInteger }
+    if(Fraction.recognizes(receiver)) { return site.ofFraction }
     if(receiver.function !== null) { return site.ofClosure }
     if((receiver.elements !== null) && (receiver.parent === Objects.arrays)) { return site.ofArray }
     if((receiver.octets !== null) && (receiver.parent === Objects.bytes)) { return site.ofBytes }

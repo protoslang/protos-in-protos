@@ -41,6 +41,7 @@ render: (value, parents) => {
     if(value === false) { return "false" }
     if(Integer.recognizes(value)) { return Text.decimal(value) }
     if(String.recognizes(value)) { return quoted(value) }
+    if(Fraction.recognizes(value)) { return "<object>" }
     if(parents.size() > 7) { return "..." }
     if(Arrays.any(parents, (parent) => parent === value)) { return "<cycle>" }
     containers: [...parents, value]
