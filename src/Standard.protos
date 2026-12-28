@@ -37,7 +37,8 @@ define: (owner, accepts, name, count, behavior) => {
 }
 
 // `control` and `loop` run the message when its arguments are Closures written
-// in place, which arrive as host closures.
+// in place, which are not created. `control` receives the code of each one, and
+// `loop` a host closure that runs it.
 newDirect: (acceptsReceiver, argumentCount, behavior) => ({
     accepts: acceptsReceiver
     count: argumentCount
@@ -48,14 +49,17 @@ newDirect: (acceptsReceiver, argumentCount, behavior) => ({
 
 directOf: (name) => Objects.root.slots[name].function.code.direct
 
-// Defines a message that only runs its arguments. `behavior` receives them as
-// host closures.
+// Defines a message that only runs its arguments. `behavior` receives the
+// receiver, `run`, `activation` and the arguments, and runs one of them with
+// `run(argument, activation)`.
 control: (accepts, name, count, behavior) => {
     define(Objects.root, accepts, name, count, (receiver, ...actions) => {
-        behavior(receiver, ...Arrays.map(actions, (action) => (() => Calls.invoke(action))))
+        behavior(receiver, invokeAction, null, ...actions)
     })
     directOf(name).control = behavior
 }
+
+invokeAction: (action, activation) => Calls.invoke(action)
 
 always: (receiver) => true
 
@@ -69,8 +73,8 @@ object("==", 1, (receiver, other) => receiver === other)
 object("hash", 0, (receiver) => receiver.hash())
 object("match", 1, (receiver, subject) => Calls.sendValues(receiver, "==", subject))
 object("caseOf", 1, (receiver, cases) => Matching.caseOf(receiver, cases))
-control(always, "ifNull", 1, (receiver, action) => {
-    if(receiver === null) { action() } else { receiver }
+control(always, "ifNull", 1, (receiver, run, activation, action) => {
+    if(receiver === null) { run(action, activation) } else { receiver }
 })
 object("ifNotNull", 1, (receiver, action) => {
     if(receiver === null) { null } else { Calls.invoke(action, receiver) }
@@ -327,20 +331,20 @@ define(Objects.root, isBoolean, "not", 0, (receiver) => !receiver)
 
 boolean: (name, count, behavior) => { control(isBoolean, name, count, behavior) }
 
-boolean("ifTrue", 1, (receiver, action) => {
-    if(receiver) { action() } else { null }
+boolean("ifTrue", 1, (receiver, run, activation, action) => {
+    if(receiver) { run(action, activation) } else { null }
 })
-boolean("ifFalse", 1, (receiver, action) => {
-    if(receiver) { null } else { action() }
+boolean("ifFalse", 1, (receiver, run, activation, action) => {
+    if(receiver) { null } else { run(action, activation) }
 })
-boolean("ifTrueIfFalse", 2, (receiver, whenTrue, whenFalse) => {
-    if(receiver) { whenTrue() } else { whenFalse() }
+boolean("ifTrueIfFalse", 2, (receiver, run, activation, whenTrue, whenFalse) => {
+    if(receiver) { run(whenTrue, activation) } else { run(whenFalse, activation) }
 })
-boolean("and", 1, (receiver, other) => {
-    if(receiver) { Objects.requireBoolean(other()) } else { false }
+boolean("and", 1, (receiver, run, activation, other) => {
+    if(receiver) { Objects.requireBoolean(run(other, activation)) } else { false }
 })
-boolean("or", 1, (receiver, other) => {
-    if(receiver) { true } else { Objects.requireBoolean(other()) }
+boolean("or", 1, (receiver, run, activation, other) => {
+    if(receiver) { true } else { Objects.requireBoolean(run(other, activation)) }
 })
 
 // ---- Numbers -------------------------------------------------------------

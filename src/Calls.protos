@@ -138,8 +138,7 @@ runCode: (code, activation, packet) => {
 /// context runs in the one of `activation`, except directly in the body of an
 /// object, which Closures do not capture.
 runBlock: (code, activation) => {
-    home: activation.slotValue("home")
-    ownHome: (home === null) && code.needsHome
+    ownHome: code.needsHome && (activation.slotValue("home") === null)
     if(!ownHome && !code.needsContext && (activation.scope === activation.captured)) {
         code.body(activation)
     } else {
@@ -147,7 +146,9 @@ runBlock: (code, activation) => {
         if(ownHome) {
             runWithHome(code, scope, activation.receiver, activation.methodHome, newPacket([], null))
         } else {
-            code.body(newActivation(scope, scope, activation.receiver, activation.methodHome, home))
+            code.body(newActivation(
+                scope, scope, activation.receiver, activation.methodHome, activation.slotValue("home")
+            ))
         }
     }
 }

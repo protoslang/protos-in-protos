@@ -200,6 +200,9 @@ compileLoop: (node, loop) => {
     )
 }
 
+// Read once: each ordinary read of a member that is a Closure creates another.
+runBlock: Calls.slotValue("runBlock")
+
 // The messages that run their arguments have one or two.
 compileControl: (node, site) => {
     module: compiling
@@ -215,11 +218,11 @@ compileControl: (node, site) => {
             closures: Arrays.map(blocks, (block) => newClosure(block, activation))
             Inline.send(site, value, closures, module)
         } else {
-            direct.control(
-                value,
-                () => Calls.runBlock(first, activation),
-                () => Calls.runBlock(second, activation)
-            )
+            if(second === null) {
+                direct.control(value, runBlock, activation, first)
+            } else {
+                direct.control(value, runBlock, activation, first, second)
+            }
         }
     }
 }
