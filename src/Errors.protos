@@ -57,13 +57,16 @@ hostOf: (error) => {
 }
 
 // The Error of the program that a host Error stands for. A failure of the host
-// becomes a new one.
+// becomes a new one, always the same: each `value` of a failed Future signals the
+// same host Error again.
 programErrorOf: (hostError) => {
     if(hostError.hasSlot("signaled")) { return hostError.signaled() }
     if(paired.containsKey(hostError)) { return paired[hostError] }
     prototype: hostError.parent()
     while(!paired.containsKey(prototype)) { prototype = prototype.parent() }
-    Objects.create(paired[prototype], null)
+    error: Objects.create(paired[prototype], null)
+    hostError.signaled: () => error
+    error
 }
 
 signal: (error) => hostOf(error).signal()

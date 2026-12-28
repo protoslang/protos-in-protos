@@ -69,6 +69,7 @@ fractions: create(numbers, null)
 floats: create(numbers, null)
 complexes: create(numbers, null)
 errors: create(root, null)
+futures: create(root, null)
 
 newArray: (parent, elements) => {
     array: create(parent, null)

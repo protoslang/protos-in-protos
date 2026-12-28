@@ -28,6 +28,7 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
   unless they are overridden.
 - [Maps](src/Maps.protos), [Matching](src/Matching.protos) and
   [Errors](src/Errors.protos) implement what their names say.
+- [Futures](src/Futures.protos) gives each Future of the program one of the host.
 - [Standard](src/Standard.protos) defines the standard behavior and the prelude.
 - [Modules](src/Modules.protos) finds and loads what a program imports.
 - [Printer](src/Printer.protos) shows values.

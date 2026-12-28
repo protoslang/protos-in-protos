@@ -131,7 +131,10 @@ load: (loader, owner, path) => {
     key: owner + ":" + path
     if(!loader.modules.containsKey(key)) {
         source: loader.read(owner, path)
-        initialize(newModule(loader, owner, path), (created) => loader.run(created, source))
+        // Another task can import the module while `read` waits for its file.
+        if(!loader.modules.containsKey(key)) {
+            initialize(newModule(loader, owner, path), (created) => loader.run(created, source))
+        }
     }
     loader.modules[key].instance
 }

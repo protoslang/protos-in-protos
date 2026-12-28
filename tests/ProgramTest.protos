@@ -907,6 +907,107 @@ tests: [
         importFails(Error, start + "A.state(t)", sources)
         importFails(Error, start + "S.seal({}, [])", sources)
     }),
+    Test("Futures run Closures in other tasks", () => {
+        expect("(() => 42).future().value()", 42)
+        expect("(() => null).future().value()", null)
+        expect("n: 0; f: (() => { n = n + 1; n }).future(); before: n; before * 100 + f.value() * 10 + f.value()", 11)
+        expect("f: (() => 1).future(); f.parent() === Future", true)
+        expect("work: () => 1; work.future() === work.future()", false)
+        expect("f: (() => 1).future(); [f][0] === f", true)
+        fails(Error, "Object.future()")
+        fails(Error, "Future.value()")
+        fails(Error, "f: (() => 1).future(); (f {}).value()")
+    }),
+    Test("then runs in another task", () => {
+        expect("(() => 20).future().then((v) => v + 22).value()", 42)
+        expect("n: 0; f: (() => 1).future(); f.value(); g: f.then((v) => { n = n + 1 }); before: n; g.value(); before * 10 + n", 1)
+        expect("(() => 4).future().then({ step: 2; call: (v) => v + step }).value()", 6)
+        fails(Error, "(() => 1).future().then({ call: 1 })")
+        fails(SlotNotFound, "(() => missing).future().then((v) => 1).value()")
+    }),
+    Test("a Future takes the outcome of the Future that its task answers", () => {
+        expect("(() => (() => 7).future()).future().value()", 7)
+        expect("(() => 40).future().then((v) => (() => v + 2).future()).value()", 42)
+        expect("o: {}; (() => (() => o).future()).future().value() === o", true)
+        fails(FutureResolutionCycle, "f: null; f = (() => f).future(); f.value()")
+    }),
+    Test("a suspended task keeps its variables and runs nothing twice", () => {
+        expect("""
+            log: []
+            wait: (v) => { (() => { log = [...log, v]; v }).future().value() }
+            sum: (n) => { total: 0; for(i, 0, n) { total = total + wait(i) }; total }
+            a: (() => sum(4)).future()
+            b: (() => sum(5)).future()
+            pair: [wait(10), wait(20)]
+            o: { x: wait(3); y: wait(4) }
+            a.value() * 1000 + b.value() * 100 + pair[0] + pair[1] + o.x + o.y + log.size() * 10000
+            """, 137037)
+    }),
+    Test("^ only reaches methods of its own task", () => {
+        expect("work: () => { (() => { (() => 1).future().value(); ^42 })(); 0 }; work.future().value()", 42)
+        fails(InvalidReturn, "f: () => { (() => { ^1 }).future().value(); 2 }; f()")
+        expect("f: () => { t: (() => { ^1 }).future(); InvalidReturn.handle(() => t.value(), (e) => 3) }; f()", 3)
+    }),
+    Test("Errors cross tasks with their identity", () => {
+        expect("E: Error {}; e: E {}; f: (() => e.signal()).future(); E.handle(() => f.value(), (c) => c) === e", true)
+        expect("""
+            f: (() => 1 / 0).future()
+            g: f.then((v) => v)
+            caught: (future) => Error.handle(() => future.value(), (e) => e)
+            first: caught(f)
+            again: caught(f)
+            other: caught(g)
+            if(again === first) { other === first } else { false }
+            """, true)
+        expect("""
+            f: Error.handle(() => (() => Error().signal()).future(), (e) => "creator")
+            Error.handle(() => f.value(), (e) => "observer")
+            """, "observer")
+        expect("""
+            other: null
+            inner: () => Error.handle(() => { other.value(); 1 }, (e) => "wrong")
+            waiting: (() => inner()).future()
+            other = (() => 0).future()
+            failed: (() => Error().signal()).future()
+            result: Error.handle(() => failed.value(), (e) => "right")
+            if(waiting.value() == 1) { result } else { "disturbed" }
+            """, "right")
+    }),
+    Test("a Map stays restricted while a comparison of its keys is suspended", () => {
+        expect("""
+            stored: { hash: () => 7 }
+            key: { hash: () => 7 }
+            m: %{ (stored): 1 }
+            other: null
+            key.createSlot("==", (o) => { other.value(); false })
+            other = (() => Error.handle(() => { m[2] = 2; "changed" }, (e) => "rejected")).future()
+            found: m.containsKey(key)
+            m[3] = 3
+            if(!found && (m.size() == 2)) { other.value() } else { "wrong" }
+            """, "rejected")
+    }),
+    Test("a task can import while another one is suspended", () => {
+        sources: %{
+            "program:S.protos": """
+                x: 1
+                w: (() => 0).future().value()
+                t: (() => import("./T.protos")).future().value()
+                f: (a) => { b: a + x; t.g(b) }
+                """
+            "program:T.protos": "y: 10; (() => 0).future().value(); g: (p) => { q: p + y; q }"
+        }
+        source: """
+            a: (() => import("./S.protos")).future()
+            b: (() => import("./T.protos")).future()
+            c: (() => import("./T.protos")).future()
+            if(b.value() === c.value()) { a.value().f(5) } else { "loaded twice" }
+            """
+        imports(source, sources, 16)
+        // As above, but reading a file suspends too.
+        Assertions.require(Compiler.run(source, null, "program.protos", (owner, path) => {
+            (() => sources[owner + ":" + path]).future().value()
+        }) === 16)
+    }),
     Test("Numbers and Strings have prototypes", () => {
         expect("3.parent() === SmallInteger", true)
         expect("\"a\".parent() === String", true)
