@@ -13,21 +13,53 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-
 //! The objects of the executed program.
 //!
-//! Every object is a record `{ slots, parent, function }`. `slots` is a Map,
-//! `parent` is null only for the root, and `function` is null unless the
-//! object is a Closure. Integers, Strings, Booleans and `null` are host values.
+//! Every object is a record:
+//!
+//!     slots     Map of its slots
+//!     parent    delegation parent, null only for the root
+//!     function  what a Closure runs, null in other objects
+//!     elements  host Array with the elements of an Array, null in other objects
+//!     state     "open", "closed" or "frozen"
+//!
+//! Integers, Strings, Booleans and `null` are host values.
+
+Arrays: import("std:collections/array")
 
 create: (parentValue, functionValue) => ({
     slots: Map()
     parent: parentValue
     function: functionValue
+    elements: null
+    state: "open"
+})
+
+/// `home` is the closure that performs `^`, or null. It is always read with
+/// `slotValue`: an ordinary member read would bind it to the record.
+newFunction: (codeValue, scopeValue, receiverValue, methodHomeValue, homeValue) => ({
+    code: codeValue
+    scope: scopeValue
+    receiver: receiverValue
+    methodHome: methodHomeValue
+    home: homeValue
 })
 
 /// The root `Object` of the executed program.
 root: create(null, null)
+
+/// The standard `Array`.
+arrays: create(root, null)
+
+newArray: (parent, elements) => {
+    array: create(parent, null)
+    array.elements = elements
+    array
+}
+
+require: (condition) => {
+    condition.ifFalse(() => { Error().signal() })
+}
 
 isObject: (value) => !(
     Integer.recognizes(value) || String.recognizes(value) ||
@@ -36,18 +68,20 @@ isObject: (value) => !(
 
 isClosure: (value) => isObject(value) && (value.function !== null)
 
-/// A Closure whose behavior is the host closure `behavior`. It receives the
-/// receiver and exactly `count` arguments.
-native: (count, behavior) => create(root, {
-    code: {
-        native: (receiver, supplied) => {
-            (supplied.size() == count).ifFalse(() => { Error().signal() })
-            behavior(receiver, ...supplied)
-        }
-    }
-    scope: null
-    receiver: null
-    home: null
+isArray: (value) => isObject(value) && (value.elements !== null)
+
+/// A Closure that runs the host closure `behavior` with the receiver and the
+/// packet of arguments.
+forwarding: (behavior) => {
+    code: { native: behavior }
+    create(root, newFunction(code, null, null, null, null))
+}
+
+/// A Closure that runs the host closure `behavior` with the receiver and
+/// exactly `count` positional arguments.
+native: (count, behavior) => forwarding((receiver, packet) => {
+    require((packet.named === null) && (packet.positional.size() == count))
+    behavior(receiver, ...packet.positional)
 })
 
 // Host values have no slots of their own. Lookup starts in these objects,
@@ -71,46 +105,67 @@ signalMissing: () => {
 
 hasLocal: (value, name) => isObject(value) && value.slots.containsKey(name)
 
-/// Answers the exact value of slot `name`, searching `receiver` and then its
-/// delegation parents. It does not bind a Closure.
-lookup: (receiver, name) => {
-    owner: receiver
-    if(!isObject(receiver)) { owner = prototypeOf(receiver) }
+/// Answers the first object with a slot `name`, from the object `start` through
+/// its delegation parents, or null. `start` may be null.
+ownerFrom: (start, name) => {
+    owner: start
     while((owner !== null) && !owner.slots.containsKey(name)) {
         owner = owner.parent
     }
-    if(owner === null) { signalMissing() }
-    owner.slots[name]
+    owner
 }
 
-/// Binds `value` to `receiver` when it is a Closure, as a member read does.
-/// The bound Closure keeps the return home it captured, if any.
-bind: (value, receiver) => {
+/// Answers the first object with a slot `name` for a message to `receiver`, or
+/// null.
+ownerFor: (receiver, name) => {
+    if(isObject(receiver)) {
+        ownerFrom(receiver, name)
+    } else {
+        ownerFrom(prototypeOf(receiver), name)
+    }
+}
+
+/// Reads a member. A Closure is bound to `receiver`, but it keeps the return
+/// home it captured, if any.
+read: (receiver, name) => {
+    owner: ownerFor(receiver, name)
+    if(owner === null) { signalMissing() }
+    value: owner.slots[name]
     if(isClosure(value)) {
         original: value.function
-        create(root, {
-            code: original.code
-            scope: original.scope
-            receiver: receiver
-            home: original.slotValue("home")
-        })
+        create(root, newFunction(
+            original.code, original.scope, receiver, owner, original.slotValue("home")
+        ))
     } else {
         value
     }
 }
 
-read: (receiver, name) => bind(lookup(receiver, name), receiver)
-
 createSlot: (target, name, value) => {
-    (isObject(target) && !target.slots.containsKey(name)).ifFalse(() => {
-        Error().signal()
-    })
+    require(isObject(target) && (target.state == "open") && !target.slots.containsKey(name))
     target.slots[name] = value
     value
 }
 
 assignSlot: (target, name, value) => {
     hasLocal(target, name).ifFalse(() => { signalMissing() })
+    require(target.state != "frozen")
     target.slots[name] = value
     value
+}
+
+/// Copies the slots of `source` into `target`, except the `reserved` names.
+/// When a name already exists in `target`, it copies nothing.
+compose: (target, source, reserved) => {
+    require(isObject(source))
+    names: Arrays.filter(slotNames(source), (name) => !Arrays.contains(reserved, name))
+    for(name in names) { require(!hasLocal(target, name)) }
+    for(name in names) { createSlot(target, name, source.slots[name]) }
+}
+
+/// The names of the local slots, as a host Array in no particular order.
+slotNames: (value) => {
+    names: []
+    value.slots.each((name, stored) => { names = [...names, name] })
+    names
 }

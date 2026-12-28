@@ -25,6 +25,9 @@ PROGRAMS = \
 	closures/basic \
 	closures/captured-state \
 	closures/higher-order \
+	closures/named-arguments \
+	closures/non-local-return \
+	closures/rest-arguments \
 	closures/shared-captured-state \
 	control-flow/conditional \
 	algorithms/factorial-recursive \
@@ -33,6 +36,7 @@ PROGRAMS = \
 	objects/inherited-callability \
 	objects/object-literal \
 	objects/overriding \
+	objects/rosetta-delegates \
 	objects/this
 
 .PHONY: test examples

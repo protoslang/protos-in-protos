@@ -23,6 +23,7 @@ Canonicalizer: import("./Canonicalizer.protos")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
 Standard: import("./Standard.protos")
+Printer: import("./Printer.protos")
 
 /// Compiles and runs `source`. Answers the value of its last expression, a
 /// value of `Objects.protos`. The program finds `print` only when it is given.
@@ -30,10 +31,10 @@ run: (source, print) => {
     program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
     module: Objects.create(Objects.root, null)
     if(print !== null) {
-        Objects.createSlot(module, "print", Standard.printer(print))
+        Objects.createSlot(module, "print", Printer.printer(print))
     }
-    scope: Calls.newScope(module, null)
-    program(Calls.newActivation(scope, scope, module, null))
+    scope: Calls.newScope(module, Calls.newScope(Standard.prelude, null))
+    program(Calls.newActivation(scope, scope, module, null, null))
 }
 
 compile: (node) => {
@@ -44,6 +45,48 @@ compile: (node) => {
 compileAll: (nodes) => Arrays.map(nodes, (node) => compile(node))
 
 evaluateAll: (steps, activation) => Arrays.map(steps, (step) => step(activation))
+
+// ---- Arguments -----------------------------------------------------------
+
+isPositional: (node) => (node.kind != "Spread") && (node.kind != "Named")
+
+// Answers a closure that evaluates arguments from left to right to a packet.
+compileArguments: (nodes) => {
+    if(Arrays.all(nodes, isPositional)) {
+        steps: compileAll(nodes)
+        (activation) => Calls.newPacket(evaluateAll(steps, activation), null)
+    } else {
+        steps: Arrays.map(nodes, (node) => compileArgument(node))
+        (activation) => {
+            packet: Calls.newPacket([], null)
+            for(step in steps) { step(activation, packet) }
+            packet
+        }
+    }
+}
+
+// Answers a closure that evaluates one argument and adds it to a packet.
+compileArgument: (node) => {
+    if(isPositional(node)) {
+        value: compile(node)
+        return (activation, packet) => {
+            packet.positional = [...packet.positional, value(activation)]
+        }
+    }
+    expression: compile(node.expression)
+    if(node.kind == "Spread") {
+        return (activation, packet) => {
+            array: expression(activation)
+            Objects.require(Objects.isArray(array))
+            packet.positional = [...packet.positional, ...array.elements]
+        }
+    }
+    label: node.name
+    (activation, packet) => {
+        if(packet.named === null) { packet.named = Map() }
+        packet.named[label] = expression(activation)
+    }
+}
 
 // ---- Names ---------------------------------------------------------------
 
@@ -100,14 +143,20 @@ rules["Member"] = (node) => {
 rules["Send"] = (node) => {
     name: node.name
     receiver: compile(node.receiver)
-    values: compileAll(node.arguments)
-    (activation) => Calls.send(receiver(activation), name, evaluateAll(values, activation))
+    packet: compileArguments(node.arguments)
+    (activation) => Calls.send(receiver(activation), name, packet(activation))
+}
+
+rules["SuperSend"] = (node) => {
+    name: node.name
+    packet: compileArguments(node.arguments)
+    (activation) => Calls.sendSuper(activation, name, packet(activation))
 }
 
 rules["Call"] = (node) => {
     target: compile(node.target)
-    values: compileAll(node.arguments)
-    (activation) => Calls.call(target(activation), evaluateAll(values, activation))
+    packet: compileArguments(node.arguments)
+    (activation) => Calls.call(target(activation), packet(activation))
 }
 
 rules["Identical"] = (node) => {
@@ -145,6 +194,20 @@ rules["Assign"] = (node) => {
     }
 }
 
+// The assignment answers the value, whatever `atPut` answers.
+rules["AssignAt"] = (node) => {
+    receiver: compile(node.receiver)
+    index: compile(node.index)
+    value: compile(node.value)
+    (activation) => {
+        target: receiver(activation)
+        position: index(activation)
+        assigned: value(activation)
+        Calls.send(target, "atPut", Calls.newPacket([position, assigned], null))
+        assigned
+    }
+}
+
 // The new object is the current context and `this` of its body, but Closures
 // created there capture the enclosing scope instead.
 rules["Object"] = (node) => {
@@ -154,25 +217,42 @@ rules["Object"] = (node) => {
     (activation) => {
         object: Objects.create(parent(activation), null)
         outer: activation.captured
-        body(Calls.newActivation(Calls.newScope(object, outer), outer, object, activation.slotValue("home")))
+        body(Calls.newActivation(
+            Calls.newScope(object, outer), outer, object,
+            activation.methodHome, activation.slotValue("home")
+        ))
         object
     }
 }
 
+rules["Compose"] = (node) => {
+    source: compile(node.source)
+    reserved: node.reserved
+    (activation) => Objects.compose(activation.scope.object, source(activation), reserved)
+}
+
+compileParameter: (parameter) => {
+    compiled: null
+    if(parameter.default !== null) { compiled = compile(parameter.default) }
+    {
+        name: parameter.name
+        rest: parameter.rest
+        default: compiled
+    }
+}
+
 rules["Closure"] = (node) => {
-    names: node.parameters
+    formals: Arrays.map(node.parameters, (parameter) => compileParameter(parameter))
     compiled: compile(node.body)
     closureCode: {
-        parameters: names
+        parameters: formals
         body: compiled
         native: null
     }
-    (activation) => Objects.create(Objects.root, {
-        code: closureCode
-        scope: activation.captured
-        receiver: activation.receiver
-        home: activation.slotValue("home")
-    })
+    (activation) => Objects.create(Objects.root, Objects.newFunction(
+        closureCode, activation.captured, activation.receiver,
+        activation.methodHome, activation.slotValue("home")
+    ))
 }
 
 rules["Return"] = (node) => {

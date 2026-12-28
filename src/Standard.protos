@@ -13,20 +13,18 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Standard behavior of `Object`, Integers, Strings, Booleans and `null`.
+//! Standard behavior of `Object`, Arrays, Integers, Strings, Booleans and `null`.
 
+Arrays: import("std:collections/array")
+Text: import("std:text")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
-
-require: (condition) => {
-    condition.ifFalse(() => { Error().signal() })
-}
 
 isBoolean: (value) => (value === true) || (value === false)
 
 /// Answers `value`, which must be `true` or `false`.
 requireBoolean: (value) => {
-    require(isBoolean(value))
+    Objects.require(isBoolean(value))
     value
 }
 
@@ -34,19 +32,10 @@ requireBoolean: (value) => {
 // receiver, which `accepts` must admit, and the arguments.
 define: (owner, accepts, name, count, behavior) => {
     Objects.createSlot(owner, name, Objects.native(count, (receiver, ...arguments) => {
-        require(accepts(receiver))
+        Objects.require(accepts(receiver))
         behavior(receiver, ...arguments)
     }))
 }
-
-/// The `print` of a program. `write` receives Strings, Integers, Booleans and
-/// `null` as they are.
-printer: (write) => Objects.native(1, (receiver, value) => {
-    shown: value
-    if(Objects.isObject(value)) { shown = "<object>" }
-    write(shown)
-    null
-})
 
 // ---- Object --------------------------------------------------------------
 
@@ -56,33 +45,144 @@ object: (name, count, behavior) => {
 
 object("==", 1, (receiver, other) => receiver === other)
 object("ifNull", 1, (receiver, action) => {
-    if(receiver === null) { Calls.call(action, []) } else { receiver }
+    if(receiver === null) { Calls.invoke(action) } else { receiver }
 })
 object("ifNotNull", 1, (receiver, action) => {
-    if(receiver === null) { null } else { Calls.call(action, [receiver]) }
+    if(receiver === null) { null } else { Calls.invoke(action, receiver) }
 })
+
+// Loops run their Closures themselves, without looking for `call`.
+run: (closure) => Calls.execute(closure, Calls.newPacket([], null))
 
 // Runs `body` until `condition` answers `exit`. Answers the last result of
 // `body`, or `initial` when it never runs.
 repeat: (condition, body, exit, initial) => {
     result: initial
-    while(requireBoolean(Calls.call(condition, [])) !== exit) {
-        result = Calls.call(body, [])
+    while(requireBoolean(run(condition)) !== exit) {
+        result = run(body)
     }
     result
 }
 
 loop: (name, behavior) => {
     define(Objects.root, Objects.isClosure, name, 1, (receiver, argument) => {
-        require(Objects.isClosure(argument))
+        Objects.require(Objects.isClosure(argument))
         behavior(receiver, argument)
     })
 }
 
 loop("whileTrue", (condition, body) => repeat(condition, body, false, null))
 loop("whileFalse", (condition, body) => repeat(condition, body, true, null))
-loop("untilTrue", (body, condition) => repeat(condition, body, true, Calls.call(body, [])))
-loop("untilFalse", (body, condition) => repeat(condition, body, false, Calls.call(body, [])))
+loop("untilTrue", (body, condition) => repeat(condition, body, true, run(body)))
+loop("untilFalse", (body, condition) => repeat(condition, body, false, run(body)))
+
+// ---- Construction --------------------------------------------------------
+
+Objects.createSlot(Objects.root, "call", Objects.forwarding((receiver, packet) => {
+    if(Objects.isClosure(receiver)) {
+        Calls.execute(receiver, packet)
+    } else {
+        Objects.require(Objects.isObject(receiver))
+        Calls.send(receiver, "construct", packet)
+    }
+}))
+
+Objects.createSlot(Objects.root, "construct", Objects.forwarding((receiver, packet) => {
+    Objects.require(Objects.isObject(receiver))
+    instance: Objects.create(receiver, null)
+    Calls.send(instance, "init", packet)
+    instance
+}))
+
+object("init", 0, (receiver) => receiver)
+
+// ---- Object structure ----------------------------------------------------
+
+structural: (name, count, behavior) => {
+    define(Objects.root, Objects.isObject, name, count, behavior)
+}
+
+// A structural message whose first argument is the name of a slot.
+slotMessage: (name, count, behavior) => {
+    structural(name, count, (receiver, slot, ...arguments) => {
+        Objects.require(String.recognizes(slot))
+        behavior(receiver, slot, ...arguments)
+    })
+}
+
+requireLocal: (receiver, slot) => {
+    Objects.hasLocal(receiver, slot).ifFalse(() => { Objects.signalMissing() })
+}
+
+structural("parent", 0, (receiver) => {
+    Objects.require(receiver.parent !== null)
+    receiver.parent
+})
+structural("slotNames", 0, (receiver) => {
+    Objects.newArray(Objects.arrays, Arrays.sort(Objects.slotNames(receiver), Text.precedes))
+})
+structural("close", 0, (receiver) => {
+    if(receiver.state == "open") { receiver.state = "closed" }
+    receiver
+})
+structural("freeze", 0, (receiver) => {
+    receiver.state = "frozen"
+    receiver
+})
+
+slotMessage("hasSlot", 1, (receiver, slot) => Objects.hasLocal(receiver, slot))
+slotMessage("slotValue", 1, (receiver, slot) => {
+    requireLocal(receiver, slot)
+    receiver.slots[slot]
+})
+slotMessage("createSlot", 2, (receiver, slot, value) => Objects.createSlot(receiver, slot, value))
+slotMessage("updateSlot", 2, (receiver, slot, value) => {
+    Objects.require(Objects.hasLocal(receiver, slot))
+    Objects.assignSlot(receiver, slot, value)
+})
+slotMessage("removeSlot", 1, (receiver, slot) => {
+    Objects.require(receiver.state == "open")
+    requireLocal(receiver, slot)
+    receiver.slots.remove(slot)
+})
+slotMessage("without", 1, (receiver, slot) => {
+    requireLocal(receiver, slot)
+    result: Objects.create(Objects.root, null)
+    Objects.compose(result, receiver, [slot])
+    result
+})
+slotMessage("alias", 2, (receiver, slot, aliasName) => {
+    Objects.require(String.recognizes(aliasName))
+    requireLocal(receiver, slot)
+    result: Objects.create(Objects.root, null)
+    Objects.compose(result, receiver, [])
+    Objects.createSlot(result, aliasName, receiver.slots[slot])
+    result
+})
+
+// ---- Arrays --------------------------------------------------------------
+
+array: (name, count, behavior) => {
+    define(Objects.arrays, Objects.isArray, name, count, behavior)
+}
+
+Objects.createSlot(Objects.arrays, "construct", Objects.forwarding((receiver, packet) => {
+    Objects.require(Objects.isObject(receiver) && (packet.named === null))
+    Objects.newArray(receiver, [...packet.positional])
+}))
+
+// The host Array signals the Error of an invalid index.
+array("at", 1, (receiver, index) => receiver.elements[index])
+array("atPut", 2, (receiver, index, value) => {
+    Objects.require(receiver.state != "frozen")
+    receiver.elements[index] = value
+})
+array("size", 0, (receiver) => receiver.elements.size())
+array("each", 1, (receiver, action) => {
+    Objects.require(Calls.isCallable(action))
+    for(element in receiver.elements) { Calls.invoke(action, element) }
+    receiver
+})
 
 // ---- Booleans ------------------------------------------------------------
 
@@ -92,19 +192,19 @@ boolean: (name, count, behavior) => {
 
 boolean("not", 0, (receiver) => !receiver)
 boolean("ifTrue", 1, (receiver, action) => {
-    if(receiver) { Calls.call(action, []) } else { null }
+    if(receiver) { Calls.invoke(action) } else { null }
 })
 boolean("ifFalse", 1, (receiver, action) => {
-    if(receiver) { null } else { Calls.call(action, []) }
+    if(receiver) { null } else { Calls.invoke(action) }
 })
 boolean("ifTrueIfFalse", 2, (receiver, whenTrue, whenFalse) => {
-    if(receiver) { Calls.call(whenTrue, []) } else { Calls.call(whenFalse, []) }
+    if(receiver) { Calls.invoke(whenTrue) } else { Calls.invoke(whenFalse) }
 })
 boolean("and", 1, (receiver, other) => {
-    if(receiver) { requireBoolean(Calls.call(other, [])) } else { false }
+    if(receiver) { requireBoolean(Calls.invoke(other)) } else { false }
 })
 boolean("or", 1, (receiver, other) => {
-    if(receiver) { true } else { requireBoolean(Calls.call(other, [])) }
+    if(receiver) { true } else { requireBoolean(Calls.invoke(other)) }
 })
 
 // ---- Integers ------------------------------------------------------------
@@ -138,10 +238,19 @@ integer("shiftRight", 1, (receiver, count) => receiver >> count)
 // Fractions are not supported yet, so an inexact quotient is an Error.
 integer("/", 1, (receiver, other) => {
     quotient: receiver / other
-    require(isInteger(quotient))
+    Objects.require(isInteger(quotient))
     quotient
 })
 
 // ---- Strings -------------------------------------------------------------
 
 define(Objects.strings, (value) => String.recognizes(value), "+", 1, (receiver, other) => receiver + other)
+
+// ---- Prelude -------------------------------------------------------------
+
+/// The outermost context of a program. Programs share it, so it is frozen.
+prelude: Objects.create(Objects.root, null)
+Objects.createSlot(prelude, "Object", Objects.root)
+Objects.createSlot(prelude, "Array", Objects.arrays)
+
+for(shared in [Objects.root, Objects.arrays, prelude]) { shared.state = "frozen" }

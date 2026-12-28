@@ -21,6 +21,7 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Compiler](src/Compiler.protos) turns each node into a closure and runs it.
 - [Objects](src/Objects.protos) implements the objects of the executed program.
 - [Calls](src/Calls.protos) runs its closures.
+- [Printer](src/Printer.protos) shows its values.
 - [Standard](src/Standard.protos) gives it the standard behavior of the
   language.
 
