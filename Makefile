@@ -16,10 +16,18 @@
 
 PROTOS ?= protos
 
-.PHONY: test benchmark
+# The Standard Library of a distribution, its directory `protos/lib`.
+LIBRARY ?=
+
+.PHONY: test test-library benchmark
 
 test:
 	$(PROTOS) test --project .
+
+# The same program must finish directly in Protos and with this compiler.
+test-library:
+	$(PROTOS) tests/Library.protos
+	$(PROTOS) src/Main.protos tests/Library.protos "$(LIBRARY)"
 
 benchmark:
 	$(PROTOS) run benchmarks

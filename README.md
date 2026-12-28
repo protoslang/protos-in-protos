@@ -7,9 +7,10 @@ The backend of `protos` is Truffle. The backend of `protos-in-protos` is Protos:
 the compiler and the programs it compiles run on an existing Protos
 implementation.
 
-> **Status:** it runs real programs that need no imports. Fractions, floats,
-> Futures, Actors and input and output other than `print` are missing. To use
-> Protos, go to [protoslang/protos](https://github.com/protoslang/protos).
+> **Status:** it runs real programs, with imports of their own files and of some
+> modules of the Standard Library. Fractions, floats, Futures, Actors and input
+> and output other than `print` are missing. To use Protos, go to
+> [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
 
@@ -28,6 +29,7 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Standard](src/Standard.protos) defines the standard behavior that needs the
   host. [Prelude](src/Prelude.protos) has the rest, as a program that the
   compiler itself compiles.
+- [Modules](src/Modules.protos) finds and loads what a program imports.
 - [Printer](src/Printer.protos) shows values.
 
 [PLAT091](https://github.com/protoslang/protos/issues/1888) records why.
@@ -39,12 +41,17 @@ defines the language. This repository has no specification of its own.
 
 ## Use
 
-    protos src/Main.protos program.protos
+    protos src/Main.protos program.protos [library]
+
+`library` is the directory of the Standard Library, for programs that import it.
+A distribution of Protos has it in `protos/lib`.
 
 ## Development
 
 `make test` runs the tests. It needs `protos` on the PATH; use
 `make test PROTOS=/path/to/protos` for another one.
+`make test-library LIBRARY=/path/to/protos/lib` runs
+[a program](tests/Library.protos) that imports the Standard Library.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 

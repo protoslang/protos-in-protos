@@ -439,6 +439,12 @@ tests: [
             "program:Fails.protos": "s: import(\"./State.protos\"); s.runs = s.runs + 1; if(!s.ready) { fail() }; x: 4"
         }, 42)
     }),
+    Test("only std:text finds the ranges of Strings", () => {
+        source: "ranges: _textRangeFacility; context.removeSlot(\"_textRangeFacility\"); this.f: () => ranges.between(\"abcd\", 1, 3)"
+        imports("import(\"std:text\").f()", %{ "std:text/module.protos": source }, "bc")
+        importFails(SlotNotFound, "import(\"std:other\")", %{ "std:other/module.protos": source })
+        importFails(SlotNotFound, "_textRangeFacility", %{})
+    }),
     Test("specifiers that name no module", () => {
         none: %{ "program:module.protos": "1"; "program:S.protos": "1" }
         for(specifier in [

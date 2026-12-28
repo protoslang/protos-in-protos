@@ -1,0 +1,77 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! A program that uses the Standard Library. It fails when a result is wrong.
+
+Arrays: import("std:collections/array")
+Sets: import("std:collections/set")
+Text: import("std:text")
+
+require: (condition) => {
+    if(!condition) { Error().signal() }
+}
+
+// Arrays are compared by the text of their elements.
+same: (integers, expected) => {
+    require(Text.join(Arrays.map(integers, (value) => Text.decimal(value)), " ") == expected)
+}
+
+signals: (prototype, action) => {
+    caught: prototype.handle(() => { action(); null }, (error) => error)
+    require((caught !== null) && (caught.parent() === prototype))
+}
+
+numbers: [5, 3, 9, 1]
+print("arrays")
+same(Arrays.map(numbers, (value) => value * 2), "10 6 18 2")
+same(Arrays.filter(numbers, (value) => value > 3), "5 9")
+same(Arrays.sort(numbers), "1 3 5 9")
+same(Arrays.sort(numbers, (left, right) => left > right), "9 5 3 1")
+same(Arrays.take(numbers, 2), "5 3")
+same(Arrays.drop(numbers, 3), "1")
+same(Arrays.slice(numbers, 1, 3), "3 9")
+same(Arrays.insertAt(numbers, 1, 7), "5 7 3 9 1")
+same(Arrays.removeAt(numbers, 0), "3 9 1")
+same(Arrays.reverse(numbers), "1 9 3 5")
+same(Arrays.flatMap(numbers, (value) => [value, value]), "5 5 3 3 9 9 1 1")
+same(Arrays.distinct([1, 2, 1, 3, 2]), "1 2 3")
+same(Arrays.partition(numbers, (value) => value > 3)[1], "3 1")
+same(Arrays.zip(numbers, [8])[0], "5 8")
+require(Arrays.reduce(numbers, (total, value) => total + value) == 18)
+require(Arrays.findIndex(numbers, (value) => value == 9) == 2)
+require(Arrays.find(numbers, (value) => value > 9) === null)
+require(Arrays.contains(numbers, 9) && !Arrays.contains(numbers, 4))
+require(Arrays.any(numbers, (value) => value == 1) && !Arrays.all(numbers, (value) => value == 1))
+signals(InvalidPredicateResult, () => Arrays.filter(numbers, (value) => 1))
+signals(InvalidComparatorResult, () => Arrays.sort(numbers, (left, right) => 1))
+signals(InvalidComparatorOrder, () => Arrays.sort(numbers, (left, right) => true))
+signals(Error, () => Arrays.slice(numbers, 1, 5))
+
+print("sets")
+require(Sets.sameMembers(Sets.union(Sets(1, 2), Sets(2, 3)), Sets(3, 2, 1)))
+require(Sets.isSubset(Sets(1), Sets(1, 2)) && !Sets.isSubset(Sets(1, 4), Sets(1, 2)))
+
+print("text")
+require(Text.slice("abcdef", 2, 4) == "cd")
+require(Text.join(Text.split("a,b,,c", ","), "|") == "a|b||c")
+require(Text.splitFirst("key: value: x", ": ")[1] == "value: x")
+require(Text.splitFirst("key", ":") === null)
+require(Text.join(Text.lines("a\nb\r\nc"), "|") == "a|b|c")
+require(Text.trim(" \t text\n") == "text")
+require(Text.startsWith("program", "pro") && Text.endsWith("program", "gram"))
+require(Text.indexOf("banana", "an", 2) == 3)
+require(Text.decimal(-1234567890123456789012345) == "-1234567890123456789012345")
+signals(Error, () => Text.slice("abc", 2, 1))
+print("done")

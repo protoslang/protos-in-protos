@@ -357,6 +357,11 @@ Objects.createSlot(Objects.strings, "concat", Objects.forwarding((receiver, pack
     receiver.concat(...packet.positional)
 }))
 
+/// What the body of `std:text` finds as `_textRangeFacility`, and removes.
+textRanges: Objects.create(Objects.root, null)
+define(textRanges, always, "between", 3, (receiver, text, start, end) => Text.slice(text, start, end))
+textRanges.state = "frozen"
+
 // ---- Recognition ---------------------------------------------------------
 
 recognizer: (owner, test) => {

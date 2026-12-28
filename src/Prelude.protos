@@ -20,6 +20,9 @@ source: """
     SlotNotFound: Error {}
     InvalidSuper: Error {}
     InvalidReturn: Error {}
+    InvalidPredicateResult: Error {}
+    InvalidComparatorResult: Error {}
+    InvalidComparatorOrder: Error {}
 
     fail: (...arguments) => { Error().signal() }
 

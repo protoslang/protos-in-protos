@@ -45,6 +45,9 @@ runModule: (module, source, print) => {
     if(print !== null) {
         Objects.createSlot(module.body, "print", Printer.printer(print))
     }
+    if((module.owner == "std") && (module.path == "text/module.protos")) {
+        Objects.createSlot(module.body, "_textRangeFacility", Standard.textRanges)
+    }
     outer: preludeScope
     if(module.body !== module.instance) { outer = Calls.newScope(module.instance, outer) }
     runIn(Calls.newScope(module.body, outer), module.instance, source, module)
