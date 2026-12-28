@@ -469,6 +469,18 @@ tests: [
         expect("x: 1; if(true) { x = 2 }; x", 2)
         expect("x: 1; if(true) { x: 2 }; x", 1)
     }),
+    Test("actions of loops", () => {
+        expect("t: 0; for(x in [1, 2]) { t = t * 10 + x }; t", 12)
+        expect("fs: []; for(x in [1, 2]) { fs = [...fs, () => x] }; fs[0]() * 10 + fs[1]()", 12)
+        expect("f: (a) => { for(x in a) { if(x > 1) { ^x } }; 0 }; f([1, 2, 3])", 2)
+        expect("t: 0; [1, 2].each((x) => { t = t + x; ^9 }); t", 3)
+        expect("t: 0; [1, 2].each((x, y: 5) => { t = t + x + y }); t", 13)
+        expect("t: 0; [1, 2].each((...xs) => { t = t + xs.size() }); t", 2)
+        expect("t: 0; [1, 2].each(() => { t = t + 1 }); t", 2)
+        expect("t: 0; [1, 2].each({ call: (x) => { t = t + x } }); t", 3)
+        expect("t: 0; a: (x) => { t = t + x; a.call: (y) => { t = t + y * 10 } }; [1, 2].each(a); t", 21)
+        expect("o: { n: 3; m: (a) => { t: 0; for(x in a) { t = t + x * this.n }; t } }; o.m([1, 2])", 9)
+    }),
     Test("Bytes and UTF8", () => {
         expect("b: Encoding.UTF8.encode(\"a\u{e9}\"); b.size() * 1000 + b[1]", 3195)
         expect("b: Encoding.UTF8.encode(\"abcd\"); Encoding.UTF8.decode(b)", "abcd")

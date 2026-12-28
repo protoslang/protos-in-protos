@@ -199,6 +199,31 @@ call: (target, packet) => {
 /// Calls a value with positional arguments.
 invoke: (target, ...values) => call(target, newPacket(values, null))
 
+/// Answers a host closure that calls `action` with one value, for loops. A Closure
+/// with one plain parameter runs without a packet.
+invoker: (action) => {
+    if(!Objects.isClosure(action)) { return (value) => invoke(action, value) }
+    function: action.function
+    code: function.code
+    home: function.slotValue("home")
+    if((code.native !== null) || !code.onlyNames || (code.parameters.size() != 1) ||
+        (code.needsHome && (home === null))) {
+        return (value) => invoke(action, value)
+    }
+    name: code.parameters[0].name
+    (value) => {
+        // The program can give the Closure its own `call` during the loop.
+        if(action.slots.containsKey("call")) {
+            invoke(action, value)
+        } else {
+            object: Objects.create(Objects.contexts, null)
+            object.slots[name] = value
+            scope: newScope(object, function.scope)
+            code.body(newActivation(scope, scope, function.receiver, function.methodHome, home))
+        }
+    }
+}
+
 isCallable: (value) => {
     owner: Objects.ownerFor(value, "call")
     (owner !== null) && Objects.isClosure(owner.slots["call"])
