@@ -44,7 +44,7 @@ isError: (value) => {
 hostOf: (error) => {
     if(!error.hasSlot("host")) {
         parent: hostOf(error.parent)
-        simple: Map()
+        simple: %{}
         error.slots.each((name, value) => {
             if(!Objects.isObject(value)) { simple[name] = value }
         })

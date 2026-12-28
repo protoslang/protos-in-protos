@@ -32,8 +32,8 @@ Calls: import("./Calls.protos")
 newMap: (parent, byIdentity) => {
     map: Objects.create(parent, null)
     map.keyed = {
-        entries: Map()
-        buckets: Map()
+        entries: %{}
+        buckets: %{}
         next: 0
         comparing: 0
         identity: byIdentity
@@ -133,7 +133,7 @@ remove: (map, key) => {
 /// Runs `action` with a copy of each entry. Later changes to the Map have no
 /// effect on it.
 eachEntry: (map, action) => {
-    copies: Map()
+    copies: %{}
     map.keyed.entries.each((position, entry) => {
         copies[position] = {
             key: entry.key

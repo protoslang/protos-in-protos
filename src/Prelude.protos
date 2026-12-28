@@ -29,20 +29,20 @@ source: """
     Range: {
         construct: (...bounds) => {
             if(this !== Range) { return super.construct(...bounds) }
-            ((bounds.size() == 2) && Integer.recognizes(bounds[0]) && Integer.recognizes(bounds[1])).ifFalse(fail)
+            if(!((bounds.size() == 2) && Integer.recognizes(bounds[0]) && Integer.recognizes(bounds[1]))) { fail() }
             if(bounds[0] > bounds[1]) { InvertedRange(...bounds) } else { super.construct(...bounds) }
         }
         init: (...bounds) => {
-            ((bounds.size() == 2) && (this.parent() === Range)).ifFalse(fail)
+            if(!((bounds.size() == 2) && (this.parent() === Range))) { fail() }
             (start, stop): bounds
-            (Integer.recognizes(start) && Integer.recognizes(stop) && (start <= stop)).ifFalse(fail)
+            if(!(Integer.recognizes(start) && Integer.recognizes(stop) && (start <= stop))) { fail() }
             this.start: start
             this.stop: stop
             this.freeze()
         }
         each: (block) => this.eachStep(1, block)
         eachStep: (step, block) => {
-            (Integer.recognizes(step) && (step > 0)).ifFalse(fail)
+            if(!(Integer.recognizes(step) && (step > 0))) { fail() }
             current: this.start
             while(current < this.stop) {
                 block(current)
@@ -57,20 +57,20 @@ source: """
     InvertedRange: {
         construct: (...bounds) => {
             if(this !== InvertedRange) { return super.construct(...bounds) }
-            ((bounds.size() == 2) && Integer.recognizes(bounds[0]) && Integer.recognizes(bounds[1])).ifFalse(fail)
+            if(!((bounds.size() == 2) && Integer.recognizes(bounds[0]) && Integer.recognizes(bounds[1]))) { fail() }
             if(bounds[0] < bounds[1]) { Range(...bounds) } else { super.construct(...bounds) }
         }
         init: (...bounds) => {
-            ((bounds.size() == 2) && (this.parent() === InvertedRange)).ifFalse(fail)
+            if(!((bounds.size() == 2) && (this.parent() === InvertedRange))) { fail() }
             (start, stop): bounds
-            (Integer.recognizes(start) && Integer.recognizes(stop) && (start >= stop)).ifFalse(fail)
+            if(!(Integer.recognizes(start) && Integer.recognizes(stop) && (start >= stop))) { fail() }
             this.start: start
             this.stop: stop
             this.freeze()
         }
         each: (block) => this.eachStep(-1, block)
         eachStep: (step, block) => {
-            (Integer.recognizes(step) && (step < 0)).ifFalse(fail)
+            if(!(Integer.recognizes(step) && (step < 0))) { fail() }
             current: this.start
             while(current > this.stop) {
                 block(current)

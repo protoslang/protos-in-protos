@@ -67,11 +67,11 @@ unsupported: (written) => {
 }
 
 requireSupported: (condition, written) => {
-    condition.ifFalse(() => { unsupported(written) })
+    if(!condition) { unsupported(written) }
 }
 
 canonicalize: (written) => {
-    rules.containsKey(written.kind).ifFalse(() => { unsupported(written) })
+    if(!rules.containsKey(written.kind)) { unsupported(written) }
     rule: rules[written.kind]
     rule(written)
 }
@@ -143,7 +143,7 @@ write: (nodeKind, written) => {
     }
 }
 
-rules: Map()
+rules: %{}
 
 rules["Program"] = (written) => sequence(all(written.expressions))
 rules["BracedBody"] = (written) => sequence(all(written.expressions))
@@ -216,7 +216,7 @@ rules["SuperSend"] = (written) => {
 rules["Index"] = (written) => send(canonicalize(written.receiver), "at", [canonicalize(written.index)])
 rules["ArrayConstruction"] = (written) => call(lookup("Array"), all(written.arguments))
 
-binary: Map()
+binary: %{}
 for(name in ["+", "-", "*", "/", "%", "<", "<=", ">", ">=", "=="]) {
     binary[name] = (left, right) => send(left, name, [right])
 }
@@ -236,7 +236,7 @@ rules["Binary"] = (written) => {
     combine(canonicalize(written.left), canonicalize(written.right))
 }
 
-unary: Map()
+unary: %{}
 unary["-"] = "negated"
 unary["!"] = "not"
 unary["~"] = "bitNot"

@@ -29,7 +29,7 @@
 Arrays: import("std:collections/array")
 
 create: (parentValue, functionValue) => ({
-    slots: Map()
+    slots: %{}
     parent: parentValue
     function: functionValue
     elements: null
@@ -70,7 +70,7 @@ newArray: (parent, elements) => {
 }
 
 require: (condition) => {
-    condition.ifFalse(() => { Error().signal() })
+    if(!condition) { Error().signal() }
 }
 
 /// Answers `value`, which must be `true` or `false`.

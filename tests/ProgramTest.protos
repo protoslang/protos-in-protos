@@ -28,7 +28,7 @@ expect: (source, expected) => {
 
 fails: (errorPrototype, source) => Assertions.signals(errorPrototype, () => Compiler.run(source))
 
-tests: Array(
+tests: [
     Test("numbers and addition", () => {
         expect("42", 42)
         expect("1 + 2", 3)
@@ -378,5 +378,5 @@ tests: Array(
         Assertions.require(error.start == 5)
         Assertions.require(error.end == 8)
     })
-)
+]
 tests.freeze()
