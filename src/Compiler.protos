@@ -56,6 +56,10 @@ runModule: (module, source, print) => {
 // The module that is being compiled.
 compiling: null
 
+// Whether the code that is being compiled uses its own context: it creates slots
+// in it or reads `context`.
+usesContext: false
+
 runIn: (scope, receiver, source, module) => {
     compiling = module
     program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
@@ -170,7 +174,10 @@ rules["Lookup"] = (node) => {
 
 rules["This"] = (node) => ((activation) => activation.receiver)
 
-rules["Context"] = (node) => ((activation) => activation.scope.object)
+rules["Context"] = (node) => {
+    usesContext = true
+    (activation) => activation.scope.object
+}
 
 rules["Member"] = (node) => {
     name: node.name
@@ -293,6 +300,7 @@ rules["Create"] = (node) => {
     name: node.name
     value: compile(node.value)
     if(node.receiver === null) {
+        usesContext = true
         (activation) => Objects.createSlot(activation.scope.object, name, value(activation))
     } else {
         receiver: compile(node.receiver)
@@ -303,6 +311,7 @@ rules["Create"] = (node) => {
 rules["CreateAll"] = (node) => {
     names: node.names
     value: compile(node.value)
+    usesContext = true
     (activation) => {
         array: value(activation)
         Objects.require(Objects.isArray(array) && (array.elements.size() >= names.size()))
@@ -352,7 +361,10 @@ rules["AssignAt"] = (node) => {
 rules["Object"] = (node) => {
     parent: (activation) => Objects.root
     if(node.parent !== null) { parent = compile(node.parent) }
+    // The context of the body is the new object.
+    outerUsesContext: usesContext
     body: compile(node.body)
+    usesContext = outerUsesContext
     (activation) => {
         object: Objects.create(parent(activation), null)
         outer: activation.captured
@@ -405,11 +417,16 @@ compileParameter: (parameter) => {
 
 // The code of a Closure, as `Calls.activate` runs it.
 compileCode: (node) => {
+    outerUsesContext: usesContext
+    usesContext = false
     formals: Arrays.map(node.parameters, (parameter) => compileParameter(parameter))
     compiled: compile(node.body)
+    needed: usesContext
+    usesContext = outerUsesContext
     {
         parameters: formals
         body: compiled
+        needsContext: needed
         native: null
     }
 }

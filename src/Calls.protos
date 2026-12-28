@@ -118,14 +118,20 @@ runCode: (code, activation, packet) => {
 }
 
 /// Runs the code of a Closure without parameters, written where `activation`
-/// runs, as creating and calling it would.
+/// runs, as creating and calling it would. Code that does not use its own
+/// context runs in the one of `activation`, except directly in the body of an
+/// object, which Closures do not capture.
 runBlock: (code, activation) => {
-    scope: newScope(Objects.create(Objects.contexts, null), activation.captured)
     home: activation.slotValue("home")
-    if(home === null) {
-        runWithHome(code, scope, activation.receiver, activation.methodHome, newPacket([], null))
+    if((home !== null) && !code.needsContext && (activation.scope === activation.captured)) {
+        code.body(activation)
     } else {
-        code.body(newActivation(scope, scope, activation.receiver, activation.methodHome, home))
+        scope: newScope(Objects.create(Objects.contexts, null), activation.captured)
+        if(home === null) {
+            runWithHome(code, scope, activation.receiver, activation.methodHome, newPacket([], null))
+        } else {
+            code.body(newActivation(scope, scope, activation.receiver, activation.methodHome, home))
+        }
     }
 }
 

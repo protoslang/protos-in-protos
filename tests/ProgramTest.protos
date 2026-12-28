@@ -445,6 +445,17 @@ tests: [
         importFails(SlotNotFound, "import(\"std:other\")", %{ "std:other/module.protos": source })
         importFails(SlotNotFound, "_textRangeFacility", %{})
     }),
+    Test("blocks with and without their own context", () => {
+        expect("f: () => { x: 1; if(true) { x = 2 }; x }; f()", 2)
+        expect("f: () => { x: 1; if(true) { x: 2; x = 3 }; x }; f()", 1)
+        fails(SlotNotFound, "f: () => { if(true) { (x, y): [1, 2] }; x }; f()")
+        fails(SlotNotFound, "f: () => { if(true) { context.createSlot(\"x\", 1) }; x }; f()")
+        expect("f: () => { x: 5; o: { x: 1; y: if(true) { x } }; o.y }; f()", 5)
+        expect("f: () => { x: 5; if(true) { o: { x: 1 }; if(true) { x + o.x } } }; f()", 6)
+        expect("f: () => { x: 1; g: null; if(true) { g = () => x }; x = 7; g() }; f()", 7)
+        expect("f: () => { if(true) { if(true) { ^4 } }; 5 }; f()", 4)
+        expect("f: () => { a: []; i: 0; while(i < 2) { n: i; a = [...a, () => n]; i = i + 1 }; a[0]() }; f()", 0)
+    }),
     Test("Bytes and UTF8", () => {
         expect("b: Encoding.UTF8.encode(\"a\u{e9}\"); b.size() * 1000 + b[1]", 3195)
         expect("b: Encoding.UTF8.encode(\"abcd\"); Encoding.UTF8.decode(b)", "abcd")
