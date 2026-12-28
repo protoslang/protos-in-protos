@@ -97,10 +97,11 @@ compileArgument: (node) => {
 
 // ---- Names ---------------------------------------------------------------
 
-// The nearest lexical context with a slot `name`, or null.
+// The nearest lexical context with a slot `name`, or null. It is searched every
+// time, because a program can create and remove the slots of its contexts.
 lexicalOwner: (activation, name) => {
     scope: activation.scope
-    while((scope !== null) && !Objects.hasLocal(scope.object, name)) {
+    while((scope !== null) && !scope.object.slots.containsKey(name)) {
         scope = scope.outer
     }
     if(scope === null) { null } else { scope.object }

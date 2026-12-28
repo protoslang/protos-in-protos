@@ -350,6 +350,18 @@ tests: [
     }),
     Test("context and creation of several slots", () => {
         expect("f: (x) => context.x; f(4)", 4)
+        expect("""
+            x: 1
+            f: () => {
+                read: () => x
+                before: read()
+                context.createSlot("x", 2)
+                during: read()
+                context.removeSlot("x")
+                before * 100 + during * 10 + read()
+            }
+            f()
+            """, 121)
         expect("(a, b): [1, 2, 3]; a * 10 + b", 12)
         fails(Error, "(a, b): [1]")
     }),
