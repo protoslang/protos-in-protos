@@ -17,13 +17,19 @@
 //!
 //! The code of a compiled Closure receives the activation, a record:
 //!
-//!     scope       current context: `{ object, outer }`, linked to its lexical parent
+//!     scope       where the current variables are
 //!     captured    scope captured by Closures created here
 //!     receiver    the value of `this`
 //!     methodHome  object where the running method was found, or null
 //!     home        closure that performs `^`, or null outside a call and when the
 //!                 code of the call has no `^`. It is read as in
 //!                 `Objects.newFunction`
+//!
+//! A scope is a record `{ object, values, outer }`, linked to its lexical parent.
+//! The variables of a function have fixed positions in `values`, a host Array, and
+//! `object` is null. Modules, objects and functions that use `context` have the
+//! object whose slots are the variables, and `values` is null. A Closure without
+//! variables runs in the scope that it captured.
 //!
 //! The arguments of a call are a packet `{ positional, named, module }`: a host
 //! Array, a Map from label to value or null, and the module where the call is
@@ -32,10 +38,31 @@
 Arrays: import("std:collections/array")
 Objects: import("./Objects.protos")
 
-newScope: (contextObject, outerScope) => ({
+/// What the position of a variable contains before the variable is created.
+missing: {}
+
+newScope: (contextObject, fixedValues, outerScope) => ({
     object: contextObject
+    values: fixedValues
     outer: outerScope
 })
+
+// The scope where `code` runs, inside the captured scope `outer`.
+enterScope: (code, outer) => {
+    if(!code.hasScope) { return outer }
+    if(code.template === null) { return newScope(Objects.create(Objects.contexts, null), null, outer) }
+    newScope(null, [...code.template], outer)
+}
+
+/// Creates a variable of `scope`. Only a scope with fixed positions uses `index`.
+createVariable: (scope, name, index, value) => {
+    if(scope.values === null) {
+        Objects.createSlot(scope.object, name, value)
+    } else {
+        Objects.require(scope.values[index] === missing)
+        scope.values[index] = value
+    }
+}
 
 newActivation: (currentScope, capturedScope, receiverValue, methodHomeValue, homeValue) => ({
     scope: currentScope
@@ -80,17 +107,19 @@ bindParameters: (parameters, packet, activation) => {
                 value = missingArgument(parameter, packet.named, activation)
             }
         }
-        Objects.createSlot(activation.scope.object, parameter.name, value)
+        createVariable(activation.scope, parameter.name, index, value)
         index = index + 1
     }
 }
 
-// Creates parameters that are only names in a new context. A missing argument is
-// null, and further ones are ignored.
-bindNames: (parameters, supplied, slots) => {
+// Creates parameters that are only names. A missing argument is null, and further
+// ones are ignored.
+bindNames: (parameters, supplied, scope) => {
     index: 0
     for(parameter in parameters) {
-        if(index < supplied.size()) { slots[parameter.name] = supplied[index] } else { slots[parameter.name] = null }
+        value: null
+        if(index < supplied.size()) { value = supplied[index] }
+        createVariable(scope, parameter.name, index, value)
         index = index + 1
     }
 }
@@ -108,7 +137,7 @@ activate: (function, receiver, methodHome, home, packet) => {
     code: function.code
     if(code.native === null) {
         if(packet.named !== null) { checkLabels(code.parameters, packet) }
-        scope: newScope(Objects.create(Objects.contexts, null), function.scope)
+        scope: enterScope(code, function.scope)
         if((home === null) && code.needsHome) {
             runWithHome(code, scope, receiver, methodHome, packet)
         } else {
@@ -126,7 +155,7 @@ runWithHome: (code, scope, receiver, methodHome, packet) => {
 
 runCode: (code, activation, packet) => {
     if(code.onlyNames && (packet.named === null)) {
-        bindNames(code.parameters, packet.positional, activation.scope.object.slots)
+        bindNames(code.parameters, packet.positional, activation.scope)
     } else {
         bindParameters(code.parameters, packet, activation)
     }
@@ -134,15 +163,15 @@ runCode: (code, activation, packet) => {
 }
 
 /// Runs the code of a Closure without parameters, written where `activation`
-/// runs, as creating and calling it would. Code that does not use its own
-/// context runs in the one of `activation`, except directly in the body of an
-/// object, which Closures do not capture.
+/// runs, as creating and calling it would. Code without a scope of its own
+/// runs with `activation`, except directly in the body of an object, which Closures
+/// do not capture.
 runBlock: (code, activation) => {
     ownHome: code.needsHome && (activation.slotValue("home") === null)
-    if(!ownHome && !code.needsContext && (activation.scope === activation.captured)) {
+    if(!ownHome && !code.hasScope && (activation.scope === activation.captured)) {
         code.body(activation)
     } else {
-        scope: newScope(Objects.create(Objects.contexts, null), activation.captured)
+        scope: enterScope(code, activation.captured)
         if(ownHome) {
             runWithHome(code, scope, activation.receiver, activation.methodHome, newPacket([], null))
         } else {
@@ -216,9 +245,8 @@ invoker: (action) => {
         if(action.slots.containsKey("call")) {
             invoke(action, value)
         } else {
-            object: Objects.create(Objects.contexts, null)
-            object.slots[name] = value
-            scope: newScope(object, function.scope)
+            scope: enterScope(code, function.scope)
+            createVariable(scope, name, 0, value)
             code.body(newActivation(scope, scope, function.receiver, function.methodHome, home))
         }
     }

@@ -29,6 +29,7 @@ Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
 Printer: import("./Printer.protos")
+Variables: import("./Variables.protos")
 
 /// Compiles and runs the program `source`. Answers the value of its last
 /// expression, a value of `Objects.protos`. The program finds `print` only when
@@ -38,7 +39,7 @@ run: (source, print, path: "program.protos", read: Modules.readNothing) => {
     Modules.start(modules, path, (module) => runModule(module, source, print))
 }
 
-preludeScope: Calls.newScope(Standard.prelude, null)
+preludeScope: Calls.newScope(Standard.prelude, null, null)
 
 // Runs the body of a module of `Modules.protos`.
 runModule: (module, source, print) => {
@@ -49,22 +50,25 @@ runModule: (module, source, print) => {
         Objects.createSlot(module.body, "_textRangeFacility", Standard.textRanges)
     }
     outer: preludeScope
-    if(module.body !== module.instance) { outer = Calls.newScope(module.instance, outer) }
-    runIn(Calls.newScope(module.body, outer), module.instance, source, module)
+    if(module.body !== module.instance) { outer = Calls.newScope(module.instance, null, outer) }
+    runIn(Calls.newScope(module.body, null, outer), module.instance, source, module)
 }
 
 // The module that is being compiled.
 compiling: null
 
-// Whether the code that is being compiled uses its own context: it creates slots
-// in it or reads `context`.
-usesContext: false
+// The layouts of the scope where the code that is being compiled will run, and of
+// the scope that its Closures will capture.
+current: null
+captured: null
 
-// Whether it contains `^`, also inside other Closures.
+// Whether the code contains `^`, also inside other Closures.
 usesHome: false
 
 runIn: (scope, receiver, source, module) => {
     compiling = module
+    current = layoutOf(scope)
+    captured = current
     program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
     program(Calls.newActivation(scope, scope, receiver, null, null))
 }
@@ -132,33 +136,116 @@ compileArgument: (node) => {
 
 // ---- Names ---------------------------------------------------------------
 
-// The nearest lexical context with a slot `name`, or null. It is searched every
-// time, because a program can create and remove the slots of its contexts.
-lexicalOwner: (activation, name) => {
-    scope: activation.scope
-    while((scope !== null) && !scope.object.slots.containsKey(name)) {
+// What the compiler knows of a scope. `names` is a Map from the names of its
+// variables to their positions, or null when they are slots of an object.
+// `readers` and `writers` are the closures that access each name from there.
+newLayout: (positions, outerLayout) => ({
+    names: positions
+    outer: outerLayout
+    readers: %{}
+    writers: %{}
+})
+
+// The layout of a scope of a module or of the prelude.
+layoutOf: (scope) => {
+    if(scope === null) { null } else { newLayout(null, layoutOf(scope.outer)) }
+}
+
+// The nearest layout that can have a variable `name`, or null, and its distance.
+locate: (layout, name) => {
+    level: layout
+    count: 0
+    while((level !== null) && (level.names !== null) && !level.names.containsKey(name)) {
+        level = level.outer
+        count = count + 1
+    }
+    {
+        found: level
+        distance: count
+    }
+}
+
+outward: (start, distance) => {
+    scope: start
+    count: 0
+    while(count < distance) {
         scope = scope.outer
+        count = count + 1
     }
-    if(scope === null) { null } else { scope.object }
+    scope
 }
 
-readName: (activation, name) => {
-    owner: lexicalOwner(activation, name)
-    if(owner === null) {
-        Objects.read(activation.receiver, name)
-    } else {
-        owner.slots[name]
+// Answers a closure that reads `name` from a scope with `layout`. A variable that
+// is not created yet does not hide the outer ones.
+readerOf: (layout, name) => {
+    if(layout === null) { return (start, activation) => Objects.read(activation.receiver, name) }
+    if(!layout.readers.containsKey(name)) { layout.readers[name] = newReader(layout, name) }
+    layout.readers[name]
+}
+
+newReader: (layout, name) => {
+    place: locate(layout, name)
+    distance: place.distance
+    if(place.found === null) { return readerOf(null, name) }
+    next: readerOf(place.found.outer, name)
+    if(place.found.names === null) {
+        return (start, activation) => {
+            scope: outward(start, distance)
+            slots: scope.object.slots
+            if(slots.containsKey(name)) { slots[name] } else { next(scope.outer, activation) }
+        }
+    }
+    index: place.found.names[name]
+    (start, activation) => {
+        scope: outward(start, distance)
+        value: scope.values[index]
+        if(value === Calls.missing) { next(scope.outer, activation) } else { value }
     }
 }
 
-// The object whose slot a bare `name = value` changes.
-assignmentTarget: (activation, name) => {
-    owner: lexicalOwner(activation, name)
-    if(owner === null) {
-        owner = activation.receiver
-        if(!Objects.hasLocal(owner, name)) { Objects.signalMissing() }
+// Answers a closure that assigns to `name` from a scope with `layout`. The variable
+// is chosen before `value`, a compiled expression, is evaluated.
+writerOf: (layout, name) => {
+    if(layout === null) {
+        return (start, activation, value) => {
+            receiver: activation.receiver
+            if(!Objects.hasLocal(receiver, name)) { Objects.signalMissing() }
+            Objects.assignSlot(receiver, name, value(activation))
+        }
     }
-    owner
+    if(!layout.writers.containsKey(name)) { layout.writers[name] = newWriter(layout, name) }
+    layout.writers[name]
+}
+
+newWriter: (layout, name) => {
+    place: locate(layout, name)
+    distance: place.distance
+    if(place.found === null) { return writerOf(null, name) }
+    next: writerOf(place.found.outer, name)
+    if(place.found.names === null) {
+        return (start, activation, value) => {
+            scope: outward(start, distance)
+            if(scope.object.slots.containsKey(name)) {
+                Objects.assignSlot(scope.object, name, value(activation))
+            } else {
+                next(scope.outer, activation, value)
+            }
+        }
+    }
+    index: place.found.names[name]
+    (start, activation, value) => {
+        scope: outward(start, distance)
+        if(scope.values[index] === Calls.missing) {
+            next(scope.outer, activation, value)
+        } else {
+            scope.values[index] = value(activation)
+        }
+    }
+}
+
+// The position of a variable that the code creates, or null for a slot.
+positionOf: (name) => {
+    if(current.names === null) { null } else { current.names[name] }
 }
 
 // ---- Nodes ---------------------------------------------------------------
@@ -171,16 +258,13 @@ rules["Literal"] = (node) => {
 }
 
 rules["Lookup"] = (node) => {
-    name: node.name
-    (activation) => readName(activation, name)
+    reader: readerOf(current, node.name)
+    (activation) => reader(activation.scope, activation)
 }
 
 rules["This"] = (node) => ((activation) => activation.receiver)
 
-rules["Context"] = (node) => {
-    usesContext = true
-    (activation) => activation.scope.object
-}
+rules["Context"] = (node) => ((activation) => activation.scope.object)
 
 rules["Member"] = (node) => {
     name: node.name
@@ -306,8 +390,8 @@ rules["Create"] = (node) => {
     name: node.name
     value: compile(node.value)
     if(node.receiver === null) {
-        usesContext = true
-        (activation) => Objects.createSlot(activation.scope.object, name, value(activation))
+        position: positionOf(name)
+        (activation) => Calls.createVariable(activation.scope, name, position, value(activation))
     } else {
         receiver: compile(node.receiver)
         (activation) => Objects.createSlot(receiver(activation), name, value(activation))
@@ -317,24 +401,24 @@ rules["Create"] = (node) => {
 rules["CreateAll"] = (node) => {
     names: node.names
     value: compile(node.value)
-    usesContext = true
+    positions: Arrays.map(names, (name) => positionOf(name))
     (activation) => {
         array: value(activation)
         Objects.require(Objects.isArray(array) && (array.elements.size() >= names.size()))
         elements: [...array.elements]
         for(index, 0, names.size()) {
-            Objects.createSlot(activation.scope.object, names[index], elements[index])
+            Calls.createVariable(activation.scope, names[index], positions[index], elements[index])
         }
         array
     }
 }
 
-// The target is always chosen before the value is evaluated.
 rules["Assign"] = (node) => {
     name: node.name
     value: compile(node.value)
     if(node.receiver === null) {
-        (activation) => Objects.assignSlot(assignmentTarget(activation, name), name, value(activation))
+        writer: writerOf(current, name)
+        (activation) => writer(activation.scope, activation, value)
     } else {
         receiver: compile(node.receiver)
         (activation) => Objects.assignSlot(receiver(activation), name, value(activation))
@@ -367,15 +451,15 @@ rules["AssignAt"] = (node) => {
 rules["Object"] = (node) => {
     parent: (activation) => Objects.root
     if(node.parent !== null) { parent = compile(node.parent) }
-    // The context of the body is the new object.
-    outerUsesContext: usesContext
+    outerCurrent: current
+    current = newLayout(null, captured)
     body: compile(node.body)
-    usesContext = outerUsesContext
+    current = outerCurrent
     (activation) => {
         object: Objects.create(parent(activation), null)
         outer: activation.captured
         body(Calls.newActivation(
-            Calls.newScope(object, outer), outer, object,
+            Calls.newScope(object, null, outer), outer, object,
             activation.methodHome, activation.slotValue("home")
         ))
         object
@@ -423,21 +507,34 @@ compileParameter: (parameter) => {
 
 // The code of a Closure, as `Calls.activate` runs it.
 compileCode: (node) => {
-    outerUsesContext: usesContext
-    usesContext = false
+    variables: Variables.of(node)
+    names: variables.names
+    scoped: variables.usesContext || (names.size() > 0)
+    initial: null
+    if(variables.usesContext) {
+        names = null
+    } else {
+        initial = []
+        for(index, 0, names.size()) { initial = [...initial, Calls.missing] }
+    }
+    outerCurrent: current
+    outerCaptured: captured
+    if(scoped) { captured = newLayout(names, captured) }
+    current = captured
     outerUsesHome: usesHome
     usesHome = false
     formals: Arrays.map(node.parameters, (parameter) => compileParameter(parameter))
     compiled: compile(node.body)
-    contextNeeded: usesContext
-    usesContext = outerUsesContext
+    current = outerCurrent
+    captured = outerCaptured
     homeNeeded: usesHome
     usesHome = outerUsesHome || homeNeeded
     {
         parameters: formals
         onlyNames: Arrays.all(formals, (parameter) => !parameter.rest && (parameter.default === null))
         body: compiled
-        needsContext: contextNeeded
+        hasScope: scoped
+        template: initial
         needsHome: homeNeeded
         native: null
     }

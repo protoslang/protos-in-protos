@@ -38,6 +38,7 @@ names: [
     "src/Errors.protos",
     "src/Prelude.protos",
     "src/Inline.protos",
+    "src/Variables.protos",
     "src/Maps.protos",
     "src/Modules.protos",
     "src/Calls.protos",

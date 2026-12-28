@@ -19,6 +19,8 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 ```
 
 - [Canonicalizer](src/Canonicalizer.protos) simplifies the written tree.
+- [Variables](src/Variables.protos) finds the variables of each function, to give
+  them fixed positions.
 - [Compiler](src/Compiler.protos) turns each node into a closure and runs it.
 - [Objects](src/Objects.protos) implements the objects of the executed program.
 - [Calls](src/Calls.protos) runs its closures.
