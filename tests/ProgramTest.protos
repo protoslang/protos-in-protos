@@ -931,6 +931,46 @@ tests: [
         expect("o: {}; (() => (() => o).future()).future().value() === o", true)
         fails(FutureResolutionCycle, "f: null; f = (() => f).future(); f.value()")
     }),
+    Test("Future.all waits for several Futures", () => {
+        start: "after: (n, v) => (() => { for(i, 0, n) { (() => 0).future().value() }; v }).future(); "
+        expect("Future.all().value().size()", 0)
+        expect("Future.all() === Future.all()", false)
+        expect(start + "a: Future.all(after(5, 4), after(0, 2)).value(); a[0] * 10 + a[1]", 42)
+        expect(start + "f: after(1, {}); a: Future.all(f, f).value(); (a[0] === a[1]) && (a[0] === f.value())", true)
+        expect("a: Future.all().value(); a.parent() === Array", true)
+        expect("a: Future.all((() => 1).future()).value(); a[0] = 3; a[0]", 3)
+        expect("Future.all(Future.all((() => 7).future())).value()[0][0]", 7)
+        fails(Error, "Future.all((() => 1).future(), 2)")
+        fails(Error, "f: (() => 1).future(); f.all(f)")
+        fails(Error, "(Future {}).all()")
+        fails(Error, "Future.all((Future {}))")
+    }),
+    Test("every observer of Future.all receives the same Array", () => {
+        expect("f: Future.all((() => 1).future()); f.value() === f.value()", true)
+        expect("f: Future.all((() => 1).future()); f.then((v) => v).value() === f.value()", true)
+        expect("f: Future.all((() => 1).future()); (() => f).future().value() === f.value()", true)
+        expect("f: Future.all(); Future.all(f).value()[0] === f.value()", true)
+    }),
+    Test("the first Future that fails decides Future.all", () => {
+        start: """
+            late: (e) => (() => { (() => 0).future().value(); e.signal() }).future()
+            now: (e) => (() => e.signal()).future()
+            caught: (f) => Error.handle(() => f.value(), (e) => e)
+            x: Error {}
+            y: Error {}
+            """
+        expect(start + "\ncaught(Future.all(late(x), now(y))) === x", true)
+        expect(start + "\ncaught(Future.all((() => 1).future(), now(y), late(x))) === y", true)
+    }),
+    Test("Future.all does not belong to the task that calls it", () => {
+        expect("""
+            slow: (() => { (() => 0).future().value(); (() => 0).future().value(); 5 }).future()
+            saved: null
+            owner: (() => { saved = Future.all(slow); Error().signal() }).future()
+            Error.handle(() => owner.value(), (e) => null)
+            saved.value()[0]
+            """, 5)
+    }),
     Test("a suspended task keeps its variables and runs nothing twice", () => {
         expect("""
             log: []

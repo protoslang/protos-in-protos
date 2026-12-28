@@ -16,9 +16,10 @@
 //! Futures of the executed program.
 //!
 //! Each Future of the program has a Future of the host in its `pending` slot. The
-//! host keeps its state, runs its task and suspends whoever waits for it. A Future
-//! of the host only ever has values of the program, so `value` needs no conversion.
+//! host keeps its state, runs its task and suspends whoever waits for it. It has a
+//! value of the program, or the host Array that `Future.all` of the host creates.
 
+Arrays: import("std:collections/array")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
 
@@ -36,14 +37,30 @@ outcomeOf: (result) => {
     if(isFuture(result)) { result.pending } else { result }
 }
 
+// The value of the program for the one of a Future of the host. A host Array keeps
+// its Array of the program, because every observer must receive the same one.
+programValueOf: (value) => {
+    if(!Array.recognizes(value)) { return value }
+    if(!value.hasSlot("converted")) {
+        value.converted: Objects.newArray(Objects.arrays, Arrays.map(value, (element) => programValueOf(element)))
+    }
+    value.converted
+}
+
 /// Runs a Closure in a new task.
 start: (closure) => {
     newFuture((() => outcomeOf(Calls.execute(closure, Calls.newPacket([], null)))).future())
 }
 
-valueOf: (future) => future.pending.value()
+valueOf: (future) => programValueOf(future.pending.value())
 
 andThen: (future, transform) => {
     Objects.require(Calls.isCallable(transform))
-    newFuture(future.pending.then((value) => outcomeOf(Calls.invoke(transform, value))))
+    newFuture(future.pending.then((value) => outcomeOf(Calls.invoke(transform, programValueOf(value)))))
+}
+
+/// Answers a Future of the values of all `futures`, a host Array.
+all: (futures) => {
+    for(future in futures) { Objects.require(isFuture(future)) }
+    newFuture(Future.all(...Arrays.map(futures, (future) => future.pending)))
 }
