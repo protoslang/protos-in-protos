@@ -46,7 +46,7 @@ defines the language. This repository has no specification of its own.
 `make test` runs the tests. It needs `protos` on the PATH; use
 `make test PROTOS=/path/to/protos` for another one.
 `make benchmark` measures the programs of
-[src/benchmarks](src/benchmarks) directly in Protos and with this compiler.
+[benchmarks](benchmarks) directly in Protos and with this compiler.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

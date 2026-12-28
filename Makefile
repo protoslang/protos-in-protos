@@ -22,4 +22,4 @@ test:
 	$(PROTOS) test --project .
 
 benchmark:
-	$(PROTOS) src/Benchmark.protos
+	$(PROTOS) run benchmarks

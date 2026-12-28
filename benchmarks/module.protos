@@ -13,16 +13,22 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Runs the programs of `benchmarks` directly in Protos and with this compiler.
+//! Runs the programs of this directory directly in Protos and with this compiler.
 //! Prints the best round of each, in nanoseconds. From the root of the
 //! repository:
 //!
-//!     protos src/Benchmark.protos
+//!     protos run benchmarks
 
 HostFiles: import("std:io/host_files")
-Compiler: import("./Compiler.protos")
-Fibonacci: import("./benchmarks/Fibonacci.protos")
-Words: import("./benchmarks/Words.protos")
+ProcessStreams: import("std:io/process_streams")
+Text: import("std:text")
+Compiler: import("../src/Compiler.protos")
+Fibonacci: import("./Fibonacci.protos")
+Words: import("./Words.protos")
+
+output: ProcessStreams.stdoutWriter(process)
+// `print` exists only in files that run directly.
+show: (text) => { output.writeLine(text).value() }
 
 rounds: 40
 expected: null
@@ -43,14 +49,14 @@ finish: (answer) => {
 }
 
 measure: (name, program) => {
-    print(name)
+    show(name)
     expected = program.run()
     start()
     for(round, 0, rounds) { finish(program.run()) }
-    print(best)
+    show(Text.decimal(best))
 
     // The program prints each answer, so only its first round includes compiling it.
-    path: "src/benchmarks/" + name + ".protos"
+    path: "benchmarks/" + name + ".protos"
     source: HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
     start()
     Compiler.run(source + """
@@ -61,7 +67,7 @@ measure: (name, program) => {
             round = round + 1
         }
         """, finish)
-    print(best)
+    show(Text.decimal(best))
 }
 
 measure("Fibonacci", Fibonacci)
