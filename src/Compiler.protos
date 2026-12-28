@@ -24,7 +24,6 @@ Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
 Inline: import("./Inline.protos")
 Standard: import("./Standard.protos")
-Prelude: import("./Prelude.protos")
 Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
@@ -597,7 +596,6 @@ freeze: (object) => {
 }
 
 Standard.prelude.slots["import"] = Modules.importer
-runIn(preludeScope, Standard.prelude, Prelude.source, null)
 Errors.pair(Standard.prelude.slots["SlotNotFound"], SlotNotFound)
 Errors.pair(Standard.prelude.slots["InvalidSuper"], InvalidSuper)
 Errors.pair(Standard.prelude.slots["InvalidReturn"], InvalidReturn)

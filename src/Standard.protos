@@ -13,7 +13,7 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Standard behavior that needs the host. `Prelude.protos` has the rest.
+//! The standard behavior and the prelude.
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
@@ -120,12 +120,14 @@ Objects.createSlot(Objects.root, "call", Objects.forwarding((receiver, packet) =
     }
 }))
 
-Objects.createSlot(Objects.root, "construct", Objects.forwarding((receiver, packet) => {
+newInstance: (receiver, packet) => {
     Objects.require(Objects.isObject(receiver))
     instance: Objects.create(receiver, null)
     Calls.send(instance, "init", packet)
     instance
-}))
+}
+
+Objects.createSlot(Objects.root, "construct", Objects.forwarding(newInstance))
 
 object("init", 0, (receiver) => receiver)
 
@@ -449,9 +451,100 @@ recognizer(Objects.floats, isFloat)
 recognizer(Objects.complexes, isComplex)
 recognizer(Objects.arrays, Objects.isArray)
 
+// ---- Matchers ------------------------------------------------------------
+
+// Defines a message whose arguments are bound as those of a Closure of a program:
+// they can be named, a missing one is null, and further ones are ignored.
+method: (owner, name, labels, behavior) => {
+    parameters: Arrays.map(labels, (label) => ({
+        name: label
+        rest: false
+        default: null
+    }))
+    Objects.createSlot(owner, name, Objects.forwarding((receiver, packet) => {
+        if(packet.named !== null) { Calls.checkLabels(parameters, packet) }
+        values: Arrays.take(packet.positional, labels.size())
+        for(parameter in Arrays.drop(parameters, values.size())) {
+            values = [...values, Calls.missingArgument(parameter, packet.named, null)]
+        }
+        behavior(receiver, ...values)
+    }))
+}
+
+any: Objects.create(Objects.root, null)
+capture: Objects.create(Objects.root, null)
+method(any, "match", ["subject"], (receiver, subject) => true)
+method(capture, "match", ["subject"], (receiver, subject) => Objects.newArray(Objects.arrays, [subject]))
+
+// ---- Ranges --------------------------------------------------------------
+
+// A binary message. Only objects that derive from a range have bounds that are
+// not Integers.
+operation: (name, onIntegers) => ((left, right) => {
+    if(isInteger(left) && isInteger(right)) { onIntegers(left, right) } else { Calls.sendValues(left, name, right) }
+})
+
+plus: operation("+", (left, right) => left + right)
+minus: operation("-", (left, right) => left - right)
+
+requireBounds: (packet) => {
+    bounds: packet.positional
+    Objects.require((packet.named === null) && (bounds.size() == 2) && isInteger(bounds[0]) && isInteger(bounds[1]))
+}
+
+// Defines `range`, whose steps have the sign of `unit`. `ordered` compares its
+// bounds, and `continues` the current value with the end.
+defineRange: (range, opposite, unit, ordered, continues) => {
+    Objects.createSlot(range, "construct", Objects.forwarding((receiver, packet) => {
+        Objects.require(packet.named === null)
+        if(receiver !== range) { return newInstance(receiver, packet) }
+        requireBounds(packet)
+        if(ordered(packet.positional[0], packet.positional[1])) {
+            newInstance(range, packet)
+        } else {
+            Calls.send(opposite, "construct", packet)
+        }
+    }))
+    Objects.createSlot(range, "init", Objects.forwarding((receiver, packet) => {
+        requireBounds(packet)
+        (start, stop): packet.positional
+        Objects.require(Objects.isObject(receiver) && (receiver.parent === range) && ordered(start, stop))
+        Objects.createSlot(receiver, "start", start)
+        Objects.createSlot(receiver, "stop", stop)
+        receiver.state = "frozen"
+        receiver
+    }))
+    method(range, "each", ["block"], (receiver, block) => Calls.sendValues(receiver, "eachStep", unit, block))
+    method(range, "eachStep", ["step", "block"], (receiver, step, block) => {
+        Objects.require(isInteger(step) && (step * unit > 0))
+        current: Objects.read(receiver, "start")
+        while(continues(current, Objects.read(receiver, "stop"))) {
+            Calls.callArray(block, [current], null)
+            current = plus(current, step)
+        }
+        null
+    })
+    method(range, "invert", [], (receiver) => {
+        Calls.invoke(opposite, Objects.read(receiver, "stop"), Objects.read(receiver, "start"))
+    })
+    method(range, "reverse", [], (receiver) => {
+        stop: minus(Objects.read(receiver, "stop"), unit)
+        Calls.invoke(opposite, stop, minus(Objects.read(receiver, "start"), unit))
+    })
+}
+
+ascending: Objects.create(Objects.root, null)
+descending: Objects.create(Objects.root, null)
+defineRange(
+    ascending, descending, 1, (start, stop) => start <= stop, operation("<", (left, right) => left < right)
+)
+defineRange(
+    descending, ascending, -1, (start, stop) => start >= stop, operation(">", (left, right) => left > right)
+)
+
 // ---- Prelude -------------------------------------------------------------
 
-/// The outermost context of a program. `Prelude.protos` completes it.
+/// The outermost context of a program. `Compiler.protos` adds `import`.
 prelude: Objects.create(Objects.contexts, null)
 prelude.slots["Object"] = Objects.root
 prelude.slots["Context"] = Objects.contexts
@@ -468,3 +561,14 @@ prelude.slots["Fraction"] = Objects.fractions
 prelude.slots["Float"] = Objects.floats
 prelude.slots["Complex"] = Objects.complexes
 prelude.slots["Error"] = Objects.errors
+for(name in [
+    "SlotNotFound", "InvalidSuper", "InvalidReturn",
+    "InvalidPredicateResult", "InvalidComparatorResult", "InvalidComparatorOrder"
+]) {
+    prelude.slots[name] = Objects.create(Objects.errors, null)
+}
+prelude.slots["fail"] = Objects.forwarding((receiver, packet) => Errors.signal(Objects.create(Objects.errors, null)))
+prelude.slots["Any"] = any
+prelude.slots["Capture"] = capture
+prelude.slots["Range"] = ascending
+prelude.slots["InvertedRange"] = descending
