@@ -184,7 +184,7 @@ compileControl: (node, site) => {
         direct: Inline.select(site, value)
         if(direct === null) {
             closures: Arrays.map(blocks, (block) => newClosure(block, activation))
-            Calls.send(value, site.name, Calls.newPacket(closures, null))
+            Inline.send(site, value, closures)
         } else {
             direct.control(
                 value,
@@ -192,6 +192,33 @@ compileControl: (node, site) => {
                 () => Calls.runBlock(second, activation)
             )
         }
+    }
+}
+
+// Most messages have at most one argument and do not need an Array for it.
+compileInlineSend: (node, site) => {
+    receiver: compile(node.receiver)
+    count: node.arguments.size()
+    if(count == 0) {
+        return (activation) => {
+            value: receiver(activation)
+            direct: Inline.select(site, value)
+            if(direct === null) { Inline.send(site, value, []) } else { direct.run(value) }
+        }
+    }
+    if(count == 1) {
+        first: compile(node.arguments[0])
+        return (activation) => {
+            value: receiver(activation)
+            argument: first(activation)
+            direct: Inline.select(site, value)
+            if(direct === null) { Inline.send(site, value, [argument]) } else { direct.run(value, argument) }
+        }
+    }
+    values: compileValues(node.arguments)
+    (activation) => {
+        value: receiver(activation)
+        Inline.runOrSend(site, value, values(activation))
     }
 }
 
@@ -211,12 +238,7 @@ rules["Send"] = (node) => {
         ofBoolean: site.ofBoolean
         if((ofBoolean !== null) && (ofBoolean.control !== null)) { return compileControl(node, site) }
     }
-    receiver: compile(node.receiver)
-    values: compileValues(node.arguments)
-    (activation) => {
-        value: receiver(activation)
-        Inline.send(site, value, values(activation))
-    }
+    compileInlineSend(node, site)
 }
 
 rules["SuperSend"] = (node) => {
@@ -290,7 +312,12 @@ rules["AssignAt"] = (node) => {
         target: receiver(activation)
         position: index(activation)
         assigned: value(activation)
-        Inline.send(site, target, [position, assigned])
+        direct: Inline.select(site, target)
+        if(direct === null) {
+            Inline.send(site, target, [position, assigned])
+        } else {
+            direct.run(target, position, assigned)
+        }
         assigned
     }
 }

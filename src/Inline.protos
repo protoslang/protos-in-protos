@@ -81,12 +81,13 @@ select: (site, receiver) => {
     null
 }
 
-/// Runs the message of `site`. `arguments` is a host Array.
+/// Sends the message of `site`. `arguments` is a host Array.
 send: (site, receiver, arguments) => {
+    Calls.send(receiver, site.name, Calls.newPacket(arguments, null))
+}
+
+/// Runs the message of `site` directly, or sends it.
+runOrSend: (site, receiver, arguments) => {
     direct: select(site, receiver)
-    if(direct === null) {
-        Calls.send(receiver, site.name, Calls.newPacket(arguments, null))
-    } else {
-        direct.run(receiver, ...arguments)
-    }
+    if(direct === null) { send(site, receiver, arguments) } else { direct.run(receiver, ...arguments) }
 }
