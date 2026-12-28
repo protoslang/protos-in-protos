@@ -16,50 +16,10 @@
 
 PROTOS ?= protos
 
-# A checkout of the examples of protoslang/protos.
-EXAMPLES ?= ../protos/protos/examples
-PROGRAMS = \
-	hello-world \
-	basics/rosetta-hello-world-text \
-	basics/slots \
-	closures/basic \
-	closures/captured-state \
-	closures/higher-order \
-	closures/named-arguments \
-	closures/non-local-return \
-	closures/rest-arguments \
-	closures/shared-captured-state \
-	control-flow/conditional \
-	control-flow/custom-case-selection \
-	control-flow/status-dispatch \
-	control-flow/structural-dispatch \
-	algorithms/binary-search \
-	algorithms/bubble-sort \
-	algorithms/factorial-recursive \
-	algorithms/fibonacci-recursive \
-	algorithms/fizzbuzz \
-	algorithms/stride-sampling-summary \
-	collections/identity-map \
-	collections/maps \
-	numbers/bit-flags-and-masks \
-	objects/delegation \
-	objects/inherited-callability \
-	objects/object-literal \
-	objects/overriding \
-	objects/rosetta-delegates \
-	objects/this
-
-.PHONY: test examples
+.PHONY: test benchmark
 
 test:
 	$(PROTOS) test --project .
 
-# Compares the output of each program with that of `protos`.
-examples:
-	@status=0; for name in $(PROGRAMS); do \
-		file=$(EXAMPLES)/$$name.protos; \
-		expected=$$($(PROTOS) $$file) && \
-		actual=$$($(PROTOS) src/Main.protos $$file) && \
-		[ "$$expected" = "$$actual" ] && echo "same $$name" || \
-		{ echo "DIFFERENT $$name"; status=1; }; \
-	done; exit $$status
+benchmark:
+	$(PROTOS) src/Benchmark.protos

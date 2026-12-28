@@ -1,0 +1,57 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Measures `fib(18)` in this compiler and directly in Protos. Prints the best
+//! round of each, in nanoseconds:
+//!
+//!     protos src/Benchmark.protos
+
+Compiler: import("./Compiler.protos")
+
+rounds: 40
+expected: 2584
+
+previous: 0
+best: null
+
+// Ends a round that started when the previous one ended.
+finish: (answer) => {
+    now: timing.monotonicNanoseconds()
+    if(answer != expected) { Error().signal() }
+    elapsed: now - previous
+    if((best === null) || (elapsed < best)) { best = elapsed }
+    previous = timing.monotonicNanoseconds()
+}
+
+fib: (n) => { if(n < 2) { n } else { fib(n - 1) + fib(n - 2) } }
+
+previous = timing.monotonicNanoseconds()
+for(round, 0, rounds) { finish(fib(18)) }
+print("direct Protos")
+print(best)
+
+// The program prints each answer, so only its first round includes compiling it.
+best = null
+previous = timing.monotonicNanoseconds()
+Compiler.run("""
+    fib: (n) => { if(n < 2) { n } else { fib(n - 1) + fib(n - 2) } }
+    round: 0
+    while(round < 40) {
+        print(fib(18))
+        round = round + 1
+    }
+    """, finish)
+print("Protos in Protos")
+print(best)
