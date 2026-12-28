@@ -54,9 +54,10 @@ A distribution of Protos has it in `protos/lib`.
 [a program](tests/Library.protos) that imports the Standard Library.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
-`make benchmark-parser LIBRARY=/path/to/protos/lib` does it with the parser of the
-Standard Library, and compares the trees. `make benchmark-self LIBRARY=...` runs
-the compiler with itself.
+`make benchmark-parser LIBRARY=...` does it with the parser of the Standard
+Library and one file. `make test-parser LIBRARY=...` compares the trees of all the
+sources, and takes longer. `make benchmark-self LIBRARY=...` runs the compiler
+with itself.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

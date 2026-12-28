@@ -19,7 +19,7 @@ PROTOS ?= protos
 # The Standard Library of a distribution, its directory `protos/lib`.
 LIBRARY ?=
 
-.PHONY: test test-library benchmark benchmark-parser benchmark-self
+.PHONY: test test-library test-parser benchmark benchmark-parser benchmark-self
 
 test:
 	$(PROTOS) test --project .
@@ -32,10 +32,14 @@ test-library:
 benchmark:
 	$(PROTOS) run benchmarks
 
-# Parses the sources of the compiler with `std:source/parser`, directly in Protos
-# and with this compiler, and compares the trees.
-benchmark-parser:
+# Parses with `std:source/parser`, directly in Protos and with this compiler, and
+# compares the trees. The test does it with every source of the compiler, and the
+# benchmark several times with one.
+test-parser:
 	$(PROTOS) run benchmarks/parser "$(LIBRARY)"
+
+benchmark-parser:
+	$(PROTOS) run benchmarks/parser "$(LIBRARY)" src/Maps.protos
 
 # Runs a program directly in Protos, with this compiler, and with this compiler
 # run by itself, and compares the results.

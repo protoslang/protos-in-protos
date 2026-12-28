@@ -13,12 +13,16 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Parses the sources of the compiler with `std:source/parser`, directly in Protos
-//! and with this compiler. Prints the milliseconds of each, and fails when the
-//! trees differ. From the root of the repository:
+//! Parses files with `std:source/parser`, directly in Protos and with this
+//! compiler. Prints the milliseconds of each parse, and fails when the trees
+//! differ. From the root of the repository:
 //!
-//!     protos run benchmarks/parser library
+//!     protos run benchmarks/parser library [file]
+//!
+//! It parses `file` 10 times, to measure the speed. Without it, it parses each
+//! source of the compiler once, to check the trees.
 
+Text: import("std:text")
 Compiler: import("../../src/Compiler.protos")
 Support: import("../Support.protos")
 Tree: import("./Tree.protos")
@@ -42,6 +46,11 @@ names: [
     "src/Compiler.protos",
     "src/Standard.protos"
 ]
+rounds: 1
+if(process.args().size() > 1) {
+    names = [process.args()[1]]
+    rounds = 10
+}
 program: "Tree: import(\"./Tree.protos\")\nprint(null)\n"
 expected: []
 for(name in names) {
@@ -50,9 +59,11 @@ for(name in names) {
     tree: Tree.parse(source)
     step("parse directly")
     expected = [...expected, Tree.show(tree)]
-    program = program + "tree = Tree.parse(" + Support.quoted(source) + ")\nprint(null)\nprint(Tree.show(tree))\n"
+    program = program + "source = " + Support.quoted(source) + "\n" +
+        "for(round, 0, " + Text.decimal(rounds) + ") { tree = Tree.parse(source); print(null) }\n" +
+        "print(Tree.show(tree))\n"
 }
-program = "tree: null\n" + program
+program = "tree: null; source: null\n" + program
 
 // The program prints `null` after loading the parser and after each parse, and
 // then the tree.
