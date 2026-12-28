@@ -354,7 +354,8 @@ boolean("or", 1, (receiver, run, activation, other) => {
 isInteger: (value) => Integer.recognizes(value)
 isFraction: (value) => Fraction.recognizes(value)
 isFloat: (value) => Float.recognizes(value)
-isNumber: (value) => isInteger(value) || isFloat(value) || isFraction(value)
+isComplex: (value) => Complex.recognizes(value)
+isNumber: (value) => isInteger(value) || isFloat(value) || isFraction(value) || isComplex(value)
 
 number: (name, count, behavior) => {
     define(Objects.numbers, isNumber, name, count, behavior)
@@ -377,9 +378,12 @@ arithmetic: (owner, accepts) => {
 arithmetic(Objects.integers, isInteger)
 arithmetic(Objects.fractions, isFraction)
 arithmetic(Objects.floats, isFloat)
+arithmetic(Objects.complexes, isComplex)
 integer("%", 1, (receiver, other) => receiver % other)
 integer("mod", 1, (receiver, other) => receiver.mod(other))
 integer("div", 1, (receiver, other) => receiver.div(other))
+number("real", 0, (receiver) => receiver.real())
+number("imaginary", 0, (receiver) => receiver.imaginary())
 number("hash", 0, (receiver) => receiver.hash())
 number("==", 1, (receiver, other) => receiver == other)
 number("<", 1, (receiver, other) => receiver < other)
@@ -393,13 +397,14 @@ integer("bitNot", 0, (receiver) => ~receiver)
 integer("shiftLeft", 1, (receiver, count) => receiver << count)
 integer("shiftRight", 1, (receiver, count) => receiver >> count)
 
-// The host conversion signals the Error of a value that it does not admit.
-conversion: (owner, convert) => {
-    define(owner, (receiver) => receiver === owner, "construct", 1, (receiver, value) => convert(value))
+// The host factory signals the Error of a value that it does not admit.
+factory: (owner, count, make) => {
+    define(owner, (receiver) => receiver === owner, "construct", count, (receiver, ...values) => make(...values))
 }
 
-conversion(Objects.integers, (value) => Integer(value))
-conversion(Objects.floats, (value) => Float(value))
+factory(Objects.integers, 1, (value) => Integer(value))
+factory(Objects.floats, 1, (value) => Float(value))
+factory(Objects.complexes, 2, (real, imaginary) => Complex(real, imaginary))
 
 // ---- Strings -------------------------------------------------------------
 
@@ -441,6 +446,7 @@ recognizer(Objects.smallIntegers, (value) => SmallInteger.recognizes(value))
 recognizer(Objects.bigIntegers, (value) => BigInteger.recognizes(value))
 recognizer(Objects.fractions, isFraction)
 recognizer(Objects.floats, isFloat)
+recognizer(Objects.complexes, isComplex)
 recognizer(Objects.arrays, Objects.isArray)
 
 // ---- Prelude -------------------------------------------------------------
@@ -460,4 +466,5 @@ prelude.slots["SmallInteger"] = Objects.smallIntegers
 prelude.slots["BigInteger"] = Objects.bigIntegers
 prelude.slots["Fraction"] = Objects.fractions
 prelude.slots["Float"] = Objects.floats
+prelude.slots["Complex"] = Objects.complexes
 prelude.slots["Error"] = Objects.errors

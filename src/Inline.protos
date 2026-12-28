@@ -29,6 +29,7 @@ Maps: import("./Maps.protos")
 bigInteger: 1 << 100
 fraction: 1 / 2
 float: 1.5
+complex: Complex(0, 1)
 array: Objects.newArray(Objects.arrays, [])
 bytes: Objects.newBytes(Objects.bytes, Encoding.UTF8.encode(""))
 map: Maps.newMap(Objects.maps, false)
@@ -62,6 +63,7 @@ newSite: (name, count) => {
         ofBigInteger: find(bigInteger)
         ofFraction: find(fraction)
         ofFloat: find(float)
+        ofComplex: find(complex)
         ofString: find("")
         ofBoolean: find(true)
         ofNull: find(null)
@@ -83,6 +85,7 @@ select: (site, receiver) => {
     if(BigInteger.recognizes(receiver)) { return site.ofBigInteger }
     if(Float.recognizes(receiver)) { return site.ofFloat }
     if(Fraction.recognizes(receiver)) { return site.ofFraction }
+    if(Complex.recognizes(receiver)) { return site.ofComplex }
     if(receiver.function !== null) { return site.ofClosure }
     if((receiver.elements !== null) && (receiver.parent === Objects.arrays)) { return site.ofArray }
     if((receiver.octets !== null) && (receiver.parent === Objects.bytes)) { return site.ofBytes }

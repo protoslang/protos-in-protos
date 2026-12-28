@@ -66,10 +66,6 @@ unsupported: (written) => {
     occurrence.signal()
 }
 
-requireSupported: (condition, written) => {
-    if(!condition) { unsupported(written) }
-}
-
 canonicalize: (written) => {
     if(!rules.containsKey(written.kind)) { unsupported(written) }
     rule: rules[written.kind]
@@ -149,17 +145,30 @@ rules["Program"] = (written) => sequence(all(written.expressions))
 rules["BracedBody"] = (written) => sequence(all(written.expressions))
 rules["Group"] = (written) => canonicalize(written.expression)
 
-// The number that a literal denotes, or null for one with a radix prefix.
+// The radix of each prefix, by the scalar after its `0`.
+radices: %{ "x": 16; "X": 16; "o": 8; "O": 8; "b": 2; "B": 2 }
+
+// The Integer that `digits` denotes. A letter, in either case, is 10 or more.
+integerIn: (radix, digits) => {
+    value: 0
+    for(octet in Encoding.UTF8.encode(digits)) {
+        digit: if(octet < 65) { octet - 48 } else { octet % 32 + 9 }
+        value = value * radix + digit
+    }
+    value
+}
+
+// The number that a literal denotes.
 numberOf: (spelling) => {
     integer: Text.integer(spelling)
     if(integer !== null) { return integer }
     text: without(spelling, "_")
     integer = Text.integer(text)
     if(integer !== null) { return integer }
+    if(radices.containsKey(text[1])) { return integerIn(radices[text[1]], Text.slice(text, 2, text.size())) }
     parts: Text.split(Text.join(Text.split(text, "E"), "e"), "e")
     digits: without(parts[0], ".")
     coefficient: Text.integer(digits)
-    if(coefficient === null) { return null }
     exponent: 0
     if(parts.size() == 2) { exponent = Text.integer(without(parts[1], "+")) }
     halves: Text.split(parts[0], ".")
@@ -185,10 +194,7 @@ powerOfTen: (exponent) => {
 
 rules["Literal"] = (written) => {
     constant: written.value
-    if(written.literalKind == "NUMBER") {
-        constant = numberOf(written.value)
-        requireSupported(constant !== null, written)
-    }
+    if(written.literalKind == "NUMBER") { constant = numberOf(written.value) }
     {
         kind: "Literal"
         value: constant
