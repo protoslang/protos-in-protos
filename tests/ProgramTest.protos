@@ -179,6 +179,18 @@ tests: [
         expect("Number.hasSlot(\"<\") && Integer.hasSlot(\"-\") && !Integer.hasSlot(\"<\")", true)
         fails(Error, "Integer.createSlot(\"<\", (x) => true)")
         fails(Error, "o: { f: true.not }; o.f()")
+        fails(Error, "!1")
+        fails(Error, "\"a\" && true")
+        expect("false.ifTrue(1)", null)
+    }),
+    Test("an override is seen by code that already ran", () => {
+        expect("a: [1]; f: () => a.size(); b: f(); a.size: () => 9; b * 10 + f()", 19)
+        expect("m: %{ 1: 2 }; f: () => m[1]; b: f(); m.at: (k) => 9; b * 10 + f()", 29)
+        expect("g: () => false; f: () => g.whileTrue(() => 1); b: f(); g.whileTrue: (x) => 9; b.ifNull(() => 1) * 10 + f()", 19)
+        expect("a: [1]; a.size: () => 9; [1, 2].size()", 2)
+        expect("a: [1]; a.createSlot(\"each\", (x) => 9); f: () => a.each(1); f()", 9)
+        expect("g: () => 1; g.whileTrue: (x) => 9; n: 0; while(n < 3) { n = n + 1 }", 3)
+        expect("Mine: Array { size: () => 9 }; Mine(1).size()", 9)
     }),
     Test("super continues after the object of the method", () => {
         expect("a: { f: () => 1 }; b: a { f: () => super.f() + 10 }; c: b { f: () => super.f() + 100 }; c.f()", 111)

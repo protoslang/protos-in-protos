@@ -28,10 +28,33 @@ isBoolean: (value) => (value === true) || (value === false)
 // Defines the message `name` with `count` arguments. `behavior` receives the
 // receiver, which `accepts` must admit, and the arguments.
 define: (owner, accepts, name, count, behavior) => {
-    Objects.createSlot(owner, name, Objects.native(count, (receiver, ...arguments) => {
+    method: Objects.native(count, (receiver, ...arguments) => {
         Objects.require(accepts(receiver))
         behavior(receiver, ...arguments)
-    }))
+    })
+    method.function.code.direct = newDirect(accepts, count, behavior)
+    Objects.createSlot(owner, name, method)
+}
+
+// `control` and `loop` run the message when its arguments are Closures written
+// in place, which arrive as host closures.
+newDirect: (acceptsReceiver, argumentCount, behavior) => ({
+    accepts: acceptsReceiver
+    count: argumentCount
+    run: behavior
+    control: null
+    loop: null
+})
+
+directOf: (name) => Objects.root.slots[name].function.code.direct
+
+// Defines a message that only runs its arguments. `behavior` receives them as
+// host closures.
+control: (accepts, name, count, behavior) => {
+    define(Objects.root, accepts, name, count, (receiver, ...actions) => {
+        behavior(receiver, ...Arrays.map(actions, (action) => (() => Calls.invoke(action))))
+    })
+    directOf(name).control = behavior
 }
 
 always: (receiver) => true
@@ -46,8 +69,8 @@ object("==", 1, (receiver, other) => receiver === other)
 object("hash", 0, (receiver) => receiver.hash())
 object("match", 1, (receiver, subject) => Calls.sendValues(receiver, "==", subject))
 object("caseOf", 1, (receiver, cases) => Matching.caseOf(receiver, cases))
-object("ifNull", 1, (receiver, action) => {
-    if(receiver === null) { Calls.invoke(action) } else { receiver }
+control(always, "ifNull", 1, (receiver, action) => {
+    if(receiver === null) { action() } else { receiver }
 })
 object("ifNotNull", 1, (receiver, action) => {
     if(receiver === null) { null } else { Calls.invoke(action, receiver) }
@@ -56,29 +79,31 @@ object("ifNotNull", 1, (receiver, action) => {
 // Loops run their Closures themselves, without looking for `call`.
 run: (closure) => Calls.execute(closure, Calls.newPacket([], null))
 
+// Defines a message between two Closures that only runs them. `behavior`
+// receives both as host closures.
+loop: (name, behavior) => {
+    define(Objects.root, Objects.isClosure, name, 1, (receiver, argument) => {
+        Objects.require(Objects.isClosure(argument))
+        behavior(() => run(receiver), () => run(argument))
+    })
+    directOf(name).loop = behavior
+}
+
 // Runs `body` until `condition` answers `exit`. Answers the last result of
 // `body`, or `initial` when it never runs.
 repeat: (condition, body, exit, initial) => {
     result: initial
-    while(Objects.requireBoolean(run(condition)) !== exit) {
-        result = run(body)
+    while(Objects.requireBoolean(condition()) !== exit) {
+        result = body()
     }
     result
 }
 
-closure: (name, behavior) => {
-    define(Objects.root, Objects.isClosure, name, 1, (receiver, argument) => {
-        Objects.require(Objects.isClosure(argument))
-        behavior(receiver, argument)
-    })
-}
-
-closure("whileTrue", (condition, body) => repeat(condition, body, false, null))
-closure("whileFalse", (condition, body) => repeat(condition, body, true, null))
-closure("untilTrue", (body, condition) => repeat(condition, body, true, run(body)))
-closure("untilFalse", (body, condition) => repeat(condition, body, false, run(body)))
-
-closure("ensure", (body, cleanup) => (() => run(body)).ensure(() => run(cleanup)))
+loop("whileTrue", (condition, body) => repeat(condition, body, false, null))
+loop("whileFalse", (condition, body) => repeat(condition, body, true, null))
+loop("untilTrue", (body, condition) => repeat(condition, body, true, body()))
+loop("untilFalse", (body, condition) => repeat(condition, body, false, body()))
+loop("ensure", (body, cleanup) => body.ensure(cleanup))
 
 // ---- Construction --------------------------------------------------------
 
@@ -245,25 +270,24 @@ define(Objects.maps, Maps.isMap, "match", 1, Matching.matchMap)
 
 // ---- Booleans ------------------------------------------------------------
 
-boolean: (name, count, behavior) => {
-    define(Objects.root, isBoolean, name, count, behavior)
-}
+define(Objects.root, isBoolean, "not", 0, (receiver) => !receiver)
 
-boolean("not", 0, (receiver) => !receiver)
+boolean: (name, count, behavior) => { control(isBoolean, name, count, behavior) }
+
 boolean("ifTrue", 1, (receiver, action) => {
-    if(receiver) { Calls.invoke(action) } else { null }
+    if(receiver) { action() } else { null }
 })
 boolean("ifFalse", 1, (receiver, action) => {
-    if(receiver) { null } else { Calls.invoke(action) }
+    if(receiver) { null } else { action() }
 })
 boolean("ifTrueIfFalse", 2, (receiver, whenTrue, whenFalse) => {
-    if(receiver) { Calls.invoke(whenTrue) } else { Calls.invoke(whenFalse) }
+    if(receiver) { whenTrue() } else { whenFalse() }
 })
 boolean("and", 1, (receiver, other) => {
-    if(receiver) { Objects.requireBoolean(Calls.invoke(other)) } else { false }
+    if(receiver) { Objects.requireBoolean(other()) } else { false }
 })
 boolean("or", 1, (receiver, other) => {
-    if(receiver) { true } else { Objects.requireBoolean(Calls.invoke(other)) }
+    if(receiver) { true } else { Objects.requireBoolean(other()) }
 })
 
 // ---- Numbers -------------------------------------------------------------
@@ -279,32 +303,19 @@ integer: (name, count, behavior) => {
 }
 
 // The host operation signals the Error of an argument that is not a number.
-arithmetic: %{
-    "+": (receiver, other) => receiver + other
-    "-": (receiver, other) => receiver - other
-    "*": (receiver, other) => receiver * other
-    "%": (receiver, other) => receiver % other
-}
-comparisons: %{
-    "==": (receiver, other) => receiver == other
-    "<": (receiver, other) => receiver < other
-    "<=": (receiver, other) => receiver <= other
-    ">": (receiver, other) => receiver > other
-    ">=": (receiver, other) => receiver >= other
-}
-arithmetic.each((name, operation) => { integer(name, 1, operation) })
-comparisons.each((name, operation) => { number(name, 1, operation) })
-
-/// The host operation that the message `name` runs between two Integers, or
-/// null. Programs cannot replace it, because the prototypes are frozen.
-integerOperation: (name) => {
-    arithmetic.atIfAbsent(name, () => comparisons.atIfAbsent(name, () => null))
-}
-
+integer("+", 1, (receiver, other) => receiver + other)
+integer("-", 1, (receiver, other) => receiver - other)
+integer("*", 1, (receiver, other) => receiver * other)
+integer("%", 1, (receiver, other) => receiver % other)
 integer("mod", 1, (receiver, other) => receiver.mod(other))
 integer("div", 1, (receiver, other) => receiver.div(other))
 integer("negated", 0, (receiver) => -receiver)
 number("hash", 0, (receiver) => receiver.hash())
+number("==", 1, (receiver, other) => receiver == other)
+number("<", 1, (receiver, other) => receiver < other)
+number("<=", 1, (receiver, other) => receiver <= other)
+number(">", 1, (receiver, other) => receiver > other)
+number(">=", 1, (receiver, other) => receiver >= other)
 integer("bitAnd", 1, (receiver, other) => receiver & other)
 integer("bitOr", 1, (receiver, other) => receiver | other)
 integer("bitXor", 1, (receiver, other) => receiver ~ other)

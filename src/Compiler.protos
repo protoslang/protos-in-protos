@@ -22,6 +22,7 @@ Parser: import("std:source/parser")
 Canonicalizer: import("./Canonicalizer.protos")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
+Inline: import("./Inline.protos")
 Standard: import("./Standard.protos")
 Prelude: import("./Prelude.protos")
 Errors: import("./Errors.protos")
@@ -51,17 +52,26 @@ compile: (node) => {
 
 compileAll: (nodes) => Arrays.map(nodes, (node) => compile(node))
 
-evaluateAll: (steps, activation) => Arrays.map(steps, (step) => step(activation))
-
 // ---- Arguments -----------------------------------------------------------
 
 isPositional: (node) => (node.kind != "Spread") && (node.kind != "Named")
 
+// Answers a closure that evaluates `nodes` from left to right to a host Array.
+compileValues: (nodes) => {
+    steps: compileAll(nodes)
+    if(steps.size() == 0) { return (activation) => [] }
+    first: steps[0]
+    if(steps.size() == 1) { return (activation) => [first(activation)] }
+    second: steps[1]
+    if(steps.size() == 2) { return (activation) => [first(activation), second(activation)] }
+    (activation) => Arrays.map(steps, (step) => step(activation))
+}
+
 // Answers a closure that evaluates arguments from left to right to a packet.
 compileArguments: (nodes) => {
     if(Arrays.all(nodes, isPositional)) {
-        steps: compileAll(nodes)
-        (activation) => Calls.newPacket(evaluateAll(steps, activation), null)
+        values: compileValues(nodes)
+        (activation) => Calls.newPacket(values(activation), null)
     } else {
         steps: Arrays.map(nodes, (node) => compileArgument(node))
         (activation) => {
@@ -150,65 +160,63 @@ rules["Member"] = (node) => {
     (activation) => Objects.read(receiver(activation), name)
 }
 
-// Between two Integers it runs `operation` directly. Other values receive the
-// message.
-compileOperation: (node, operation) => {
-    name: node.name
-    receiver: compile(node.receiver)
-    argument: compile(node.arguments[0])
-    (activation) => {
-        left: receiver(activation)
-        right: argument(activation)
-        if(Integer.recognizes(left) && Integer.recognizes(right)) {
-            operation(left, right)
-        } else {
-            Calls.send(left, name, Calls.newPacket([right], null))
-        }
-    }
-}
-
+// A Closure without parameters written in place. It runs without being created.
 isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0)
 
-// Whether `node` is an `if` with its branches written in place.
-isConditional: (node) => {
-    count: node.arguments.size()
-    (((node.name == "ifTrue") && (count == 1)) || ((node.name == "ifTrueIfFalse") && (count == 2))) &&
-        Arrays.all(node.arguments, isBlock)
+compileLoop: (node, loop) => {
+    receiver: compileCode(node.receiver)
+    argument: compileCode(node.arguments[0])
+    (activation) => loop(
+        () => Calls.runBlock(receiver, activation),
+        () => Calls.runBlock(argument, activation)
+    )
 }
 
-// A Boolean runs its branch directly. Other values receive the message.
-compileConditional: (node) => {
-    name: node.name
-    condition: compile(node.receiver)
-    branches: Arrays.map(node.arguments, (branch) => compileCode(branch))
-    whenTrue: branches[0]
-    whenFalse: null
-    if(branches.size() == 2) { whenFalse = branches[1] }
+// The messages that run their arguments have one or two.
+compileControl: (node, site) => {
+    receiver: compile(node.receiver)
+    blocks: Arrays.map(node.arguments, (block) => compileCode(block))
+    first: blocks[0]
+    second: null
+    if(blocks.size() == 2) { second = blocks[1] }
     (activation) => {
-        value: condition(activation)
-        if(value === true) {
-            Calls.runBlock(whenTrue, activation)
+        value: receiver(activation)
+        direct: Inline.select(site, value)
+        if(direct === null) {
+            closures: Arrays.map(blocks, (block) => newClosure(block, activation))
+            Calls.send(value, site.name, Calls.newPacket(closures, null))
         } else {
-            if(value === false) {
-                if(whenFalse === null) { null } else { Calls.runBlock(whenFalse, activation) }
-            } else {
-                closures: Arrays.map(branches, (branch) => newClosure(branch, activation))
-                Calls.send(value, name, Calls.newPacket(closures, null))
-            }
+            direct.control(
+                value,
+                () => Calls.runBlock(first, activation),
+                () => Calls.runBlock(second, activation)
+            )
         }
     }
 }
 
 rules["Send"] = (node) => {
-    if(isConditional(node)) { return compileConditional(node) }
     name: node.name
-    operation: Standard.integerOperation(name)
-    if((operation !== null) && (node.arguments.size() == 1) && isPositional(node.arguments[0])) {
-        return compileOperation(node, operation)
+    if(!Arrays.all(node.arguments, isPositional)) {
+        target: compile(node.receiver)
+        packet: compileArguments(node.arguments)
+        return (activation) => Calls.send(target(activation), name, packet(activation))
+    }
+    site: Inline.siteOf(name, node.arguments.size())
+    if((node.arguments.size() > 0) && Arrays.all(node.arguments, isBlock)) {
+        ofBlock: site.ofBlock
+        if(isBlock(node.receiver) && (ofBlock !== null) && (ofBlock.loop !== null)) {
+            return compileLoop(node, ofBlock.slotValue("loop"))
+        }
+        ofBoolean: site.ofBoolean
+        if((ofBoolean !== null) && (ofBoolean.control !== null)) { return compileControl(node, site) }
     }
     receiver: compile(node.receiver)
-    packet: compileArguments(node.arguments)
-    (activation) => Calls.send(receiver(activation), name, packet(activation))
+    values: compileValues(node.arguments)
+    (activation) => {
+        value: receiver(activation)
+        Inline.send(site, value, values(activation))
+    }
 }
 
 rules["SuperSend"] = (node) => {
@@ -277,11 +285,12 @@ rules["AssignAt"] = (node) => {
     receiver: compile(node.receiver)
     index: compile(node.index)
     value: compile(node.value)
+    site: Inline.siteOf("atPut", 2)
     (activation) => {
         target: receiver(activation)
         position: index(activation)
         assigned: value(activation)
-        Calls.send(target, "atPut", Calls.newPacket([position, assigned], null))
+        Inline.send(site, target, [position, assigned])
         assigned
     }
 }

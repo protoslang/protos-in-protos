@@ -21,6 +21,8 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Compiler](src/Compiler.protos) turns each node into a closure and runs it.
 - [Objects](src/Objects.protos) implements the objects of the executed program.
 - [Calls](src/Calls.protos) runs its closures.
+- [Inline](src/Inline.protos) runs the standard messages without sending them,
+  unless they are overridden.
 - [Maps](src/Maps.protos), [Matching](src/Matching.protos) and
   [Errors](src/Errors.protos) implement what their names say.
 - [Standard](src/Standard.protos) defines the standard behavior that needs the
@@ -43,7 +45,8 @@ defines the language. This repository has no specification of its own.
 
 `make test` runs the tests. It needs `protos` on the PATH; use
 `make test PROTOS=/path/to/protos` for another one.
-`make benchmark` measures `fib(18)` here and directly in Protos.
+`make benchmark` measures the programs of
+[src/benchmarks](src/benchmarks) directly in Protos and with this compiler.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

@@ -89,9 +89,12 @@ isClosure: (value) => isObject(value) && (value.function !== null)
 isArray: (value) => isObject(value) && (value.elements !== null)
 
 /// A Closure that runs the host closure `behavior` with the receiver and the
-/// packet of arguments.
+/// packet of arguments. `direct` is how `Inline.protos` runs it, or null.
 forwarding: (behavior) => {
-    code: { native: behavior }
+    code: {
+        native: behavior
+        direct: null
+    }
     create(root, newFunction(code, null, null, null, null))
 }
 
@@ -154,8 +157,37 @@ read: (receiver, name) => {
     }
 }
 
+messages: %{}
+
+/// The record of the message `name`. It is `overridden` when some Array, Map or
+/// Closure has had a slot with that name. Until then, its `sites`, by number of
+/// arguments, assume that none has (`Inline.protos`).
+message: (name) => {
+    if(!messages.containsKey(name)) {
+        messages[name] = {
+            overridden: false
+            sites: %{}
+        }
+    }
+    messages[name]
+}
+
+// Invalidates what the sites of the message `name` assume.
+override: (name) => {
+    overriddenMessage: message(name)
+    overriddenMessage.overridden = true
+    overriddenMessage.sites.each((count, site) => {
+        site.ofArray = null
+        site.ofMap = null
+        site.ofClosure = null
+    })
+}
+
 createSlot: (target, name, value) => {
     require(isObject(target) && (target.state == "open") && !target.slots.containsKey(name))
+    if((target.function !== null) || (target.elements !== null) || (target.keyed !== null)) {
+        override(name)
+    }
     target.slots[name] = value
     value
 }

@@ -1,0 +1,92 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Runs the standard messages without sending them.
+//!
+//! Every standard method can run directly. It is sent as a message only when
+//! the receiver could have another method: it is an ordinary object, or some
+//! object of its kind has a slot with that name. Nothing checks this when the
+//! message runs: creating the slot changes the sites (`Objects.override`). The
+//! prototypes are frozen, so numbers, Strings, Booleans and `null` never do.
+
+Objects: import("./Objects.protos")
+Calls: import("./Calls.protos")
+Maps: import("./Maps.protos")
+
+// One value of each kind, to find the method that the kind has.
+bigInteger: 1 << 100
+array: Objects.newArray(Objects.arrays, [])
+map: Maps.newMap(Objects.maps, false)
+closure: Objects.forwarding(null)
+
+// How a method runs directly for the kind of `sample`, or null.
+directOf: (sample, name, count) => {
+    owner: Objects.ownerFor(sample, name)
+    if(owner === null) { return null }
+    direct: owner.slots[name].function.code.direct
+    if((direct !== null) && (direct.count == count) && direct.accepts(sample)) { direct } else { null }
+}
+
+/// What the places that send `name` with `count` positional arguments share.
+siteOf: (name, count) => {
+    message: Objects.message(name)
+    if(!message.sites.containsKey(count)) {
+        message.sites[count] = newSite(name, count)
+        if(message.overridden) { Objects.override(name) }
+    }
+    message.sites[count]
+}
+
+// `ofBlock` is for a Closure written in place, which has no slots.
+newSite: (name, count) => {
+    selector: name
+    find: (sample) => directOf(sample, selector, count)
+    {
+        name: selector
+        ofSmallInteger: find(0)
+        ofBigInteger: find(bigInteger)
+        ofString: find("")
+        ofBoolean: find(true)
+        ofNull: find(null)
+        ofArray: find(array)
+        ofMap: find(map)
+        ofClosure: find(closure)
+        ofBlock: find(closure)
+    }
+}
+
+/// How the message of `site` runs directly for `receiver`, or null when it must
+/// be sent.
+select: (site, receiver) => {
+    if(SmallInteger.recognizes(receiver)) { return site.ofSmallInteger }
+    if((receiver === true) || (receiver === false)) { return site.ofBoolean }
+    if(String.recognizes(receiver)) { return site.ofString }
+    if(receiver === null) { return site.ofNull }
+    if(BigInteger.recognizes(receiver)) { return site.ofBigInteger }
+    if(receiver.function !== null) { return site.ofClosure }
+    if((receiver.elements !== null) && (receiver.parent === Objects.arrays)) { return site.ofArray }
+    if((receiver.keyed !== null) && (receiver.parent === Objects.maps)) { return site.ofMap }
+    null
+}
+
+/// Runs the message of `site`. `arguments` is a host Array.
+send: (site, receiver, arguments) => {
+    direct: select(site, receiver)
+    if(direct === null) {
+        Calls.send(receiver, site.name, Calls.newPacket(arguments, null))
+    } else {
+        direct.run(receiver, ...arguments)
+    }
+}

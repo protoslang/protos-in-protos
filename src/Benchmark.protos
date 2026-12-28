@@ -13,45 +13,56 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Measures `fib(18)` in this compiler and directly in Protos. Prints the best
-//! round of each, in nanoseconds:
+//! Runs the programs of `benchmarks` directly in Protos and with this compiler.
+//! Prints the best round of each, in nanoseconds. From the root of the
+//! repository:
 //!
 //!     protos src/Benchmark.protos
 
+HostFiles: import("std:io/host_files")
 Compiler: import("./Compiler.protos")
+Fibonacci: import("./benchmarks/Fibonacci.protos")
+Words: import("./benchmarks/Words.protos")
 
 rounds: 40
-expected: 2584
-
+expected: null
 previous: 0
 best: null
 
+start: () => {
+    best = null
+    previous = timing.monotonicNanoseconds()
+}
+
 // Ends a round that started when the previous one ended.
 finish: (answer) => {
-    now: timing.monotonicNanoseconds()
+    elapsed: timing.monotonicNanoseconds() - previous
     if(answer != expected) { Error().signal() }
-    elapsed: now - previous
     if((best === null) || (elapsed < best)) { best = elapsed }
     previous = timing.monotonicNanoseconds()
 }
 
-fib: (n) => { if(n < 2) { n } else { fib(n - 1) + fib(n - 2) } }
+measure: (name, program) => {
+    print(name)
+    expected = program.run()
+    start()
+    for(round, 0, rounds) { finish(program.run()) }
+    print(best)
 
-previous = timing.monotonicNanoseconds()
-for(round, 0, rounds) { finish(fib(18)) }
-print("direct Protos")
-print(best)
+    // The program prints each answer, so only its first round includes compiling it.
+    path: "src/benchmarks/" + name + ".protos"
+    source: HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
+    start()
+    Compiler.run(source + """
 
-// The program prints each answer, so only its first round includes compiling it.
-best = null
-previous = timing.monotonicNanoseconds()
-Compiler.run("""
-    fib: (n) => { if(n < 2) { n } else { fib(n - 1) + fib(n - 2) } }
-    round: 0
-    while(round < 40) {
-        print(fib(18))
-        round = round + 1
-    }
-    """, finish)
-print("Protos in Protos")
-print(best)
+        round: 0
+        while(round < 40) {
+            print(run())
+            round = round + 1
+        }
+        """, finish)
+    print(best)
+}
+
+measure("Fibonacci", Fibonacci)
+measure("Words", Words)
