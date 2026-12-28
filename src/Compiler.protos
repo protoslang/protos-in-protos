@@ -463,4 +463,5 @@ Errors.pair(Standard.prelude.slots["InvalidReturn"], InvalidReturn)
 
 // Programs share the prelude, so it is frozen.
 Standard.prelude.slots.each((name, value) => { freeze(value) })
+freeze(Objects.bytes)
 freeze(Standard.prelude)

@@ -28,6 +28,7 @@ Maps: import("./Maps.protos")
 // One value of each kind, to find the method that the kind has.
 bigInteger: 1 << 100
 array: Objects.newArray(Objects.arrays, [])
+bytes: Objects.newBytes(Objects.bytes, Encoding.UTF8.encode(""))
 map: Maps.newMap(Objects.maps, false)
 closure: Objects.forwarding(null)
 
@@ -61,6 +62,7 @@ newSite: (name, count) => {
         ofBoolean: find(true)
         ofNull: find(null)
         ofArray: find(array)
+        ofBytes: find(bytes)
         ofMap: find(map)
         ofClosure: find(closure)
         ofBlock: find(closure)
@@ -77,6 +79,7 @@ select: (site, receiver) => {
     if(BigInteger.recognizes(receiver)) { return site.ofBigInteger }
     if(receiver.function !== null) { return site.ofClosure }
     if((receiver.elements !== null) && (receiver.parent === Objects.arrays)) { return site.ofArray }
+    if((receiver.octets !== null) && (receiver.parent === Objects.bytes)) { return site.ofBytes }
     if((receiver.keyed !== null) && (receiver.parent === Objects.maps)) { return site.ofMap }
     null
 }

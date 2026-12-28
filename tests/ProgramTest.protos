@@ -445,6 +445,26 @@ tests: [
         importFails(SlotNotFound, "import(\"std:other\")", %{ "std:other/module.protos": source })
         importFails(SlotNotFound, "_textRangeFacility", %{})
     }),
+    Test("Bytes and UTF8", () => {
+        expect("b: Encoding.UTF8.encode(\"a\u{e9}\"); b.size() * 1000 + b[1]", 3195)
+        expect("b: Encoding.UTF8.encode(\"abcd\"); Encoding.UTF8.decode(b)", "abcd")
+        expect("b: Encoding.UTF8.encode(\"\"); b.add(97)", 97)
+        expect("b: Encoding.UTF8.encode(\"ab\"); b.addRange(b, 0, 2) === b", true)
+        expect("b: Encoding.UTF8.encode(\"ab\"); b.addRange(b, 1, 2); b[0] = 99; Encoding.UTF8.decode(b)", "cbb")
+        expect("b: Encoding.UTF8.encode(\"abc\"); b.removeAt(1) + b.size()", 100)
+        expect("b: Encoding.UTF8.encode(\"ab\"); t: 0; for(o in b) { b.add(1); t = t + o }; t", 195)
+        expect("b: Encoding.UTF8.encode(\"\"); c: b.parent()(); c.add(1); b.size() * 10 + c.size()", 1)
+        expect("b: Encoding.UTF8.encode(\"ab\"); b.close(); b[0] = 98; b[0]", 98)
+        expect("b: Encoding.UTF8.encode(\"ab\"); b.size: () => 7; b.size()", 7)
+        fails(Error, "b: Encoding.UTF8.encode(\"ab\"); b.close(); b.add(1)")
+        fails(Error, "b: Encoding.UTF8.encode(\"ab\"); b.freeze(); b[0] = 1")
+        fails(Error, "Encoding.UTF8.encode(\"\").add(256)")
+        fails(Error, "Encoding.UTF8.encode(\"ab\")[2]")
+        fails(Error, "Encoding.UTF8.encode(1)")
+        fails(Error, "Encoding.UTF8.decode(\"a\")")
+        fails(Error, "b: Encoding.UTF8.encode(\"\"); b.add(255); Encoding.UTF8.decode(b)")
+        fails(Error, "Encoding.encode(\"a\")")
+    }),
     Test("specifiers that name no module", () => {
         none: %{ "program:module.protos": "1"; "program:S.protos": "1" }
         for(specifier in [

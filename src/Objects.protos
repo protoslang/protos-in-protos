@@ -21,6 +21,7 @@
 //!     parent    delegation parent, null only for the root
 //!     function  what a Closure runs, null in other objects
 //!     elements  host Array with the elements of an Array, null in other objects
+//!     octets    host Bytes of a Bytes, null in other objects
 //!     keyed     what `Maps.protos` keeps for a Map, null in other objects
 //!     state     "open", "closed" or "frozen"
 //!
@@ -33,6 +34,7 @@ create: (parentValue, functionValue) => ({
     parent: parentValue
     function: functionValue
     elements: null
+    octets: null
     keyed: null
     state: "open"
 })
@@ -57,6 +59,8 @@ arrays: create(root, null)
 maps: create(root, null)
 identityMaps: create(root, null)
 strings: create(root, null)
+bytes: create(root, null)
+encodings: create(root, null)
 numbers: create(root, null)
 integers: create(numbers, null)
 smallIntegers: create(integers, null)
@@ -67,6 +71,12 @@ newArray: (parent, elements) => {
     array: create(parent, null)
     array.elements = elements
     array
+}
+
+newBytes: (parent, octets) => {
+    result: create(parent, null)
+    result.octets = octets
+    result
 }
 
 require: (condition) => {
@@ -87,6 +97,8 @@ isObject: (value) => !(
 isClosure: (value) => isObject(value) && (value.function !== null)
 
 isArray: (value) => isObject(value) && (value.elements !== null)
+
+isBytes: (value) => isObject(value) && (value.octets !== null)
 
 /// A Closure that runs the host closure `behavior` with the receiver and the
 /// packet of arguments. `direct` is how `Inline.protos` runs it, or null.
@@ -159,8 +171,8 @@ read: (receiver, name) => {
 
 messages: %{}
 
-/// The record of the message `name`. It is `overridden` when some Array, Map or
-/// Closure has had a slot with that name. Until then, its `sites`, by number of
+/// The record of the message `name`. It is `overridden` when some Array, Bytes, Map
+/// or Closure has had a slot with that name. Until then, its `sites`, by number of
 /// arguments, assume that none has (`Inline.protos`).
 message: (name) => {
     if(!messages.containsKey(name)) {
@@ -178,6 +190,7 @@ override: (name) => {
     overriddenMessage.overridden = true
     overriddenMessage.sites.each((count, site) => {
         site.ofArray = null
+        site.ofBytes = null
         site.ofMap = null
         site.ofClosure = null
     })
@@ -185,7 +198,10 @@ override: (name) => {
 
 createSlot: (target, name, value) => {
     require(isObject(target) && (target.state == "open") && !target.slots.containsKey(name))
-    if((target.function !== null) || (target.elements !== null) || (target.keyed !== null)) {
+    if(
+        (target.function !== null) || (target.elements !== null) ||
+        (target.octets !== null) || (target.keyed !== null)
+    ) {
         override(name)
     }
     target.slots[name] = value

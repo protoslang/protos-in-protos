@@ -238,6 +238,59 @@ array("each", 1, (receiver, action) => {
 
 array("match", 1, Matching.matchArray)
 
+// ---- Bytes and encodings -------------------------------------------------
+
+octets: (name, count, behavior) => {
+    define(Objects.bytes, Objects.isBytes, name, count, behavior)
+}
+
+define(Objects.bytes, Objects.isObject, "construct", 0, (receiver) => {
+    Objects.newBytes(receiver, Encoding.UTF8.encode(""))
+})
+
+// The host Bytes signals the Error of an invalid index or octet.
+octets("at", 1, (receiver, index) => receiver.octets[index])
+octets("atPut", 2, (receiver, index, value) => {
+    Objects.require(receiver.state != "frozen")
+    receiver.octets[index] = value
+})
+octets("size", 0, (receiver) => receiver.octets.size())
+octets("add", 1, (receiver, value) => {
+    Objects.require(receiver.state == "open")
+    receiver.octets.add(value)
+})
+octets("addRange", 3, (receiver, source, start, end) => {
+    Objects.require((receiver.state == "open") && Objects.isBytes(source))
+    receiver.octets.addRange(source.octets, start, end)
+    receiver
+})
+octets("removeAt", 1, (receiver, index) => {
+    Objects.require(receiver.state == "open")
+    receiver.octets.removeAt(index)
+})
+octets("each", 1, (receiver, action) => {
+    Objects.require(Calls.isCallable(action))
+    for(octet in receiver.octets) { Calls.invoke(action, octet) }
+    receiver
+})
+
+utf8: Objects.create(Objects.encodings, null)
+utf8.state = "frozen"
+Objects.createSlot(Objects.encodings, "UTF8", utf8)
+
+encoding: (name, behavior) => {
+    define(Objects.encodings, (receiver) => receiver === utf8, name, 1, behavior)
+}
+
+encoding("encode", (receiver, text) => {
+    Objects.require(String.recognizes(text))
+    Objects.newBytes(Objects.bytes, Encoding.UTF8.encode(text))
+})
+encoding("decode", (receiver, bytes) => {
+    Objects.require(Objects.isBytes(bytes))
+    Encoding.UTF8.decode(bytes.octets)
+})
+
 // ---- Maps ----------------------------------------------------------------
 
 defineMap: (owner, accepts, byIdentity) => {
@@ -381,6 +434,7 @@ prelude: Objects.create(Objects.contexts, null)
 prelude.slots["Object"] = Objects.root
 prelude.slots["Context"] = Objects.contexts
 prelude.slots["Array"] = Objects.arrays
+prelude.slots["Encoding"] = Objects.encodings
 prelude.slots["Map"] = Objects.maps
 prelude.slots["IdentityMap"] = Objects.identityMaps
 prelude.slots["String"] = Objects.strings
