@@ -60,6 +60,9 @@ compiling: null
 // in it or reads `context`.
 usesContext: false
 
+// Whether it contains `^`, also inside other Closures.
+usesHome: false
+
 runIn: (scope, receiver, source, module) => {
     compiling = module
     program: compile(Canonicalizer.canonicalize(Parser.parse(source).root))
@@ -419,14 +422,20 @@ compileParameter: (parameter) => {
 compileCode: (node) => {
     outerUsesContext: usesContext
     usesContext = false
+    outerUsesHome: usesHome
+    usesHome = false
     formals: Arrays.map(node.parameters, (parameter) => compileParameter(parameter))
     compiled: compile(node.body)
-    needed: usesContext
+    contextNeeded: usesContext
     usesContext = outerUsesContext
+    homeNeeded: usesHome
+    usesHome = outerUsesHome || homeNeeded
     {
         parameters: formals
+        onlyNames: Arrays.all(formals, (parameter) => !parameter.rest && (parameter.default === null))
         body: compiled
-        needsContext: needed
+        needsContext: contextNeeded
+        needsHome: homeNeeded
         native: null
     }
 }
@@ -442,6 +451,7 @@ rules["Closure"] = (node) => {
 }
 
 rules["Return"] = (node) => {
+    usesHome = true
     expression: compile(node.expression)
     (activation) => {
         value: expression(activation)

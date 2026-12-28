@@ -21,8 +21,9 @@
 //!     captured    scope captured by Closures created here
 //!     receiver    the value of `this`
 //!     methodHome  object where the running method was found, or null
-//!     home        closure that performs `^`, or null outside a call. It is read
-//!                 as in `Objects.newFunction`
+//!     home        closure that performs `^`, or null outside a call and when the
+//!                 code of the call has no `^`. It is read as in
+//!                 `Objects.newFunction`
 //!
 //! The arguments of a call are a packet `{ positional, named, module }`: a host
 //! Array, a Map from label to value or null, and the module where the call is
@@ -84,6 +85,16 @@ bindParameters: (parameters, packet, activation) => {
     }
 }
 
+// Creates parameters that are only names in a new context. A missing argument is
+// null, and further ones are ignored.
+bindNames: (parameters, supplied, slots) => {
+    index: 0
+    for(parameter in parameters) {
+        if(index < supplied.size()) { slots[parameter.name] = supplied[index] } else { slots[parameter.name] = null }
+        index = index + 1
+    }
+}
+
 // The value of a parameter without a positional argument.
 missingArgument: (parameter, named, activation) => {
     if((named !== null) && named.containsKey(parameter.name)) { return named[parameter.name] }
@@ -91,13 +102,14 @@ missingArgument: (parameter, named, activation) => {
     parameter.default(activation)
 }
 
-// Runs a Closure. Without a `home`, this call becomes the target of its `^`.
+// Runs a Closure. Without a `home`, this call becomes the target of the `^` that
+// its code contains, if any.
 activate: (function, receiver, methodHome, home, packet) => {
     code: function.code
     if(code.native === null) {
         if(packet.named !== null) { checkLabels(code.parameters, packet) }
         scope: newScope(Objects.create(Objects.contexts, null), function.scope)
-        if(home === null) {
+        if((home === null) && code.needsHome) {
             runWithHome(code, scope, receiver, methodHome, packet)
         } else {
             runCode(code, newActivation(scope, scope, receiver, methodHome, home), packet)
@@ -113,7 +125,11 @@ runWithHome: (code, scope, receiver, methodHome, packet) => {
 }
 
 runCode: (code, activation, packet) => {
-    bindParameters(code.parameters, packet, activation)
+    if(code.onlyNames && (packet.named === null)) {
+        bindNames(code.parameters, packet.positional, activation.scope.object.slots)
+    } else {
+        bindParameters(code.parameters, packet, activation)
+    }
     code.body(activation)
 }
 
@@ -123,11 +139,12 @@ runCode: (code, activation, packet) => {
 /// object, which Closures do not capture.
 runBlock: (code, activation) => {
     home: activation.slotValue("home")
-    if((home !== null) && !code.needsContext && (activation.scope === activation.captured)) {
+    ownHome: (home === null) && code.needsHome
+    if(!ownHome && !code.needsContext && (activation.scope === activation.captured)) {
         code.body(activation)
     } else {
         scope: newScope(Objects.create(Objects.contexts, null), activation.captured)
-        if(home === null) {
+        if(ownHome) {
             runWithHome(code, scope, activation.receiver, activation.methodHome, newPacket([], null))
         } else {
             code.body(newActivation(scope, scope, activation.receiver, activation.methodHome, home))

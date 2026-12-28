@@ -456,6 +456,19 @@ tests: [
         expect("f: () => { if(true) { if(true) { ^4 } }; 5 }; f()", 4)
         expect("f: () => { a: []; i: 0; while(i < 2) { n: i; a = [...a, () => n]; i = i + 1 }; a[0]() }; f()", 0)
     }),
+    Test("parameters and the target of `^`", () => {
+        expect("f: (a, b) => b; f(1)", null)
+        expect("f: (a, b) => a; f(1, 2, 3)", 1)
+        expect("f: (a, b) => a * 10 + b; f(1, b: 2)", 12)
+        fails(Error, "f: (a) => { a: 2 }; f(1)")
+        expect("each: (action) => { action(); 5 }; f: () => { each(() => { ^7 }); 6 }; f()", 7)
+        expect("each: (action) => { action(); 5 }; f: () => { g: () => { ^7 }; g; each(() => 1) }; f()", 5)
+        expect("f: () => { o: { m: () => { ^3 }; n: () => { this.m() + 1 } }; o.n() }; f()", 4)
+        expect("f: () => { () => { ^2 } }; Error.handle(() => f()(), (e) => 9)", 9)
+        expect("if(true) { ^4 }", 4)
+        expect("x: 1; if(true) { x = 2 }; x", 2)
+        expect("x: 1; if(true) { x: 2 }; x", 1)
+    }),
     Test("Bytes and UTF8", () => {
         expect("b: Encoding.UTF8.encode(\"a\u{e9}\"); b.size() * 1000 + b[1]", 3195)
         expect("b: Encoding.UTF8.encode(\"abcd\"); Encoding.UTF8.decode(b)", "abcd")
