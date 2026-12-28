@@ -171,6 +171,9 @@ tests: [
     Test("standard messages can be extracted and overridden", () => {
         expect("add: 3.negated; add()", -3)
         expect("o: { ifNull: (action) => 8 }; o.ifNull(1)", 8)
+        expect("o: {}; o.createSlot(\"+\", (x) => x * 2); o + 4", 8)
+        expect("Number.hasSlot(\"<\") && Integer.hasSlot(\"-\") && !Integer.hasSlot(\"<\")", true)
+        fails(Error, "Integer.createSlot(\"<\", (x) => true)")
         fails(Error, "o: { f: true.not }; o.f()")
     }),
     Test("super continues after the object of the method", () => {

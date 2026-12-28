@@ -149,8 +149,29 @@ rules["Member"] = (node) => {
     (activation) => Objects.read(receiver(activation), name)
 }
 
+// Between two Integers it runs `operation` directly. Other values receive the
+// message.
+compileOperation: (node, operation) => {
+    name: node.name
+    receiver: compile(node.receiver)
+    argument: compile(node.arguments[0])
+    (activation) => {
+        left: receiver(activation)
+        right: argument(activation)
+        if(Integer.recognizes(left) && Integer.recognizes(right)) {
+            operation(left, right)
+        } else {
+            Calls.send(left, name, Calls.newPacket([right], null))
+        }
+    }
+}
+
 rules["Send"] = (node) => {
     name: node.name
+    operation: Standard.integerOperation(name)
+    if((operation !== null) && (node.arguments.size() == 1) && isPositional(node.arguments[0])) {
+        return compileOperation(node, operation)
+    }
     receiver: compile(node.receiver)
     packet: compileArguments(node.arguments)
     (activation) => Calls.send(receiver(activation), name, packet(activation))

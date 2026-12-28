@@ -279,19 +279,32 @@ integer: (name, count, behavior) => {
 }
 
 // The host operation signals the Error of an argument that is not a number.
-integer("+", 1, (receiver, other) => receiver + other)
-integer("-", 1, (receiver, other) => receiver - other)
-integer("*", 1, (receiver, other) => receiver * other)
-integer("%", 1, (receiver, other) => receiver % other)
+arithmetic: %{
+    "+": (receiver, other) => receiver + other
+    "-": (receiver, other) => receiver - other
+    "*": (receiver, other) => receiver * other
+    "%": (receiver, other) => receiver % other
+}
+comparisons: %{
+    "==": (receiver, other) => receiver == other
+    "<": (receiver, other) => receiver < other
+    "<=": (receiver, other) => receiver <= other
+    ">": (receiver, other) => receiver > other
+    ">=": (receiver, other) => receiver >= other
+}
+arithmetic.each((name, operation) => { integer(name, 1, operation) })
+comparisons.each((name, operation) => { number(name, 1, operation) })
+
+/// The host operation that the message `name` runs between two Integers, or
+/// null. Programs cannot replace it, because the prototypes are frozen.
+integerOperation: (name) => {
+    arithmetic.atIfAbsent(name, () => comparisons.atIfAbsent(name, () => null))
+}
+
 integer("mod", 1, (receiver, other) => receiver.mod(other))
 integer("div", 1, (receiver, other) => receiver.div(other))
 integer("negated", 0, (receiver) => -receiver)
 number("hash", 0, (receiver) => receiver.hash())
-number("==", 1, (receiver, other) => receiver == other)
-number("<", 1, (receiver, other) => receiver < other)
-number("<=", 1, (receiver, other) => receiver <= other)
-number(">", 1, (receiver, other) => receiver > other)
-number(">=", 1, (receiver, other) => receiver >= other)
 integer("bitAnd", 1, (receiver, other) => receiver & other)
 integer("bitOr", 1, (receiver, other) => receiver | other)
 integer("bitXor", 1, (receiver, other) => receiver ~ other)
