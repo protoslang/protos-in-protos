@@ -353,7 +353,8 @@ boolean("or", 1, (receiver, run, activation, other) => {
 
 isInteger: (value) => Integer.recognizes(value)
 isFraction: (value) => Fraction.recognizes(value)
-isNumber: (value) => isInteger(value) || isFraction(value)
+isFloat: (value) => Float.recognizes(value)
+isNumber: (value) => isInteger(value) || isFloat(value) || isFraction(value)
 
 number: (name, count, behavior) => {
     define(Objects.numbers, isNumber, name, count, behavior)
@@ -375,6 +376,7 @@ arithmetic: (owner, accepts) => {
 
 arithmetic(Objects.integers, isInteger)
 arithmetic(Objects.fractions, isFraction)
+arithmetic(Objects.floats, isFloat)
 integer("%", 1, (receiver, other) => receiver % other)
 integer("mod", 1, (receiver, other) => receiver.mod(other))
 integer("div", 1, (receiver, other) => receiver.div(other))
@@ -391,10 +393,13 @@ integer("bitNot", 0, (receiver) => ~receiver)
 integer("shiftLeft", 1, (receiver, count) => receiver << count)
 integer("shiftRight", 1, (receiver, count) => receiver >> count)
 
-define(Objects.integers, (receiver) => receiver === Objects.integers, "construct", 1, (receiver, value) => {
-    Objects.require(isInteger(value))
-    value
-})
+// The host conversion signals the Error of a value that it does not admit.
+conversion: (owner, convert) => {
+    define(owner, (receiver) => receiver === owner, "construct", 1, (receiver, value) => convert(value))
+}
+
+conversion(Objects.integers, (value) => Integer(value))
+conversion(Objects.floats, (value) => Float(value))
 
 // ---- Strings -------------------------------------------------------------
 
@@ -435,6 +440,7 @@ recognizer(Objects.integers, isInteger)
 recognizer(Objects.smallIntegers, (value) => SmallInteger.recognizes(value))
 recognizer(Objects.bigIntegers, (value) => BigInteger.recognizes(value))
 recognizer(Objects.fractions, isFraction)
+recognizer(Objects.floats, isFloat)
 recognizer(Objects.arrays, Objects.isArray)
 
 // ---- Prelude -------------------------------------------------------------
@@ -453,4 +459,5 @@ prelude.slots["Integer"] = Objects.integers
 prelude.slots["SmallInteger"] = Objects.smallIntegers
 prelude.slots["BigInteger"] = Objects.bigIntegers
 prelude.slots["Fraction"] = Objects.fractions
+prelude.slots["Float"] = Objects.floats
 prelude.slots["Error"] = Objects.errors

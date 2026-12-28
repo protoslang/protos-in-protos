@@ -13,49 +13,50 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! The `print` of a program. It shows values as the `protos` command does.
+//! The `print` of a program. The host shows the values, so it receives a host value
+//! for each one.
 
 Arrays: import("std:collections/array")
-Text: import("std:text")
 Objects: import("./Objects.protos")
 Maps: import("./Maps.protos")
 
-/// A `print` that gives `write` each value as it is, or as a String when it is
-/// an object.
+/// A `print` that gives `write` the host value of each value: a copy of an Array
+/// or a Map, an empty object for any other object, and the others as they are.
 printer: (write) => Objects.native(1, (receiver, value) => {
-    shown: value
-    if(Objects.isObject(value)) { shown = render(value, []) }
-    write(shown)
+    write(hostValue(value, []))
     null
 })
 
-quoted: (text) => {
-    escaped: Text.join(Text.split(text, "\\"), "\\\\")
-    "\"" + Text.join(Text.split(escaped, "\""), "\\\"") + "\""
+// `parents` are the Arrays and Maps that contain `value`, from the outermost, with
+// their copies. A cycle leads to the copy. The host does not show the contents
+// of more than eight levels, so they are not copied.
+hostValue: (value, parents) => {
+    if(!Objects.isObject(value)) { return value }
+    if(parents.size() > 7) { return ({}) }
+    parent: Arrays.find(parents, (candidate) => candidate.original === value)
+    if(parent !== null) { return parent.copy }
+    if(Objects.isArray(value)) { return hostArray(value, parents) }
+    if(value.keyed !== null) { return hostMap(value, parents) }
+    ({})
 }
 
-// `parents` are the Arrays and Maps that contain `value`, from the outermost.
-render: (value, parents) => {
-    if(value === null) { return "null" }
-    if(value === true) { return "true" }
-    if(value === false) { return "false" }
-    if(Integer.recognizes(value)) { return Text.decimal(value) }
-    if(String.recognizes(value)) { return quoted(value) }
-    if(Fraction.recognizes(value)) { return "<object>" }
-    if(parents.size() > 7) { return "..." }
-    if(Arrays.any(parents, (parent) => parent === value)) { return "<cycle>" }
-    containers: [...parents, value]
-    if(Objects.isArray(value)) {
-        elements: Arrays.map(value.elements, (element) => render(element, containers))
-        return "[" + Text.join(elements, ", ") + "]"
-    }
-    if(value.keyed !== null) {
-        entries: Arrays.map(Maps.entriesOf(value), (entry) => {
-            render(entry.key, containers) + ": " + render(entry.value, containers)
-        })
-        opening: "{"
-        if(value.keyed.identity) { opening = "IdentityMap{" }
-        return opening + Text.join(entries, ", ") + "}"
-    }
-    "<object>"
+within: (parents, value, hostCopy) => [...parents, {
+    original: value
+    copy: hostCopy
+}]
+
+hostArray: (array, parents) => {
+    result: [...array.elements]
+    containers: within(parents, array, result)
+    for(index, 0, result.size()) { result[index] = hostValue(result[index], containers) }
+    result
+}
+
+hostMap: (map, parents) => {
+    result: if(map.keyed.identity) { IdentityMap() } else { Map() }
+    containers: within(parents, map, result)
+    Maps.eachEntry(map, (entry) => {
+        result[hostValue(entry.key, containers)] = hostValue(entry.value, containers)
+    })
+    result
 }

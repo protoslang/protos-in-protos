@@ -66,6 +66,7 @@ integers: create(numbers, null)
 smallIntegers: create(integers, null)
 bigIntegers: create(integers, null)
 fractions: create(numbers, null)
+floats: create(numbers, null)
 errors: create(root, null)
 
 newArray: (parent, elements) => {
@@ -92,7 +93,8 @@ requireBoolean: (value) => {
 
 isObject: (value) => !(
     Integer.recognizes(value) || String.recognizes(value) ||
-    (value === null) || (value === true) || (value === false) || Fraction.recognizes(value)
+    (value === null) || (value === true) || (value === false) ||
+    Float.recognizes(value) || Fraction.recognizes(value)
 )
 
 isClosure: (value) => isObject(value) && (value.function !== null)
@@ -125,6 +127,7 @@ parentOf: (value) => {
     if(SmallInteger.recognizes(value)) { return smallIntegers }
     if(BigInteger.recognizes(value)) { return bigIntegers }
     if(String.recognizes(value)) { return strings }
+    if(Float.recognizes(value)) { return floats }
     if(Fraction.recognizes(value)) { return fractions }
     root
 }

@@ -8,8 +8,8 @@ the compiler and the programs it compiles run on an existing Protos
 implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
-> modules of the Standard Library. Floats, Complex numbers, Futures, Actors and
-> input and output other than `print` are missing. To use Protos, go to
+> modules of the Standard Library. Complex numbers, Futures, Actors and input
+> and output other than `print` are missing. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
