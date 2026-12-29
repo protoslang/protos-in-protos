@@ -33,8 +33,6 @@ tests: [
         rejects("\"a\"", "a literal that is not an Integer")
         rejects("1.5", "a literal that is not an Integer")
         rejects("4611686018427387904", "an Integer of more than 63 bits")
-        rejects("{ x: 1 }.x", "Member")
-        rejects("a: { x: 1 }", "Object")
         rejects("%{}", "Map")
     }),
     Test("rejects names that the program does not create", () => {
@@ -51,10 +49,27 @@ tests: [
         rejects("x: 1; x: 2", "creating x twice")
         rejects("f: (x) => { x: 2 }", "creating x twice")
     }),
-    Test("rejects Closures that could capture variables", () => {
-        nested: "a Closure inside another one or a block"
-        rejects("f: (n) => () => n", nested)
-        rejects("if(true) { () => 1 }", nested)
+    Test("rejects names of slots that the program does not create", () => {
+        rejects("a: {}; a.x", "the slot x")
+        rejects("a: {}; a.x = 1", "the slot x")
+        rejects("a: {}; a.x()", "the message x")
+        rejects("a: {}; a.freeze()", "the message freeze")
+        rejects("a: { m: () => super.x() }", "the message x")
+        rejects("a: { m: () => x }", "the name x")
+    }),
+    Test("rejects names that Protos finds before the slots of this", () => {
+        rejects("a: { Path: 1; m: () => Path }", "the name Path")
+        rejects("a: { print: 1; m: () => print }", "the name print")
+    }),
+    Test("rejects slots with the names of messages that run in place", () => {
+        rejects("a: { not: () => 1 }", "a slot with the name not")
+        rejects("a: {}; a.ifTrue: 1", "a slot with the name ifTrue")
+    }),
+    Test("rejects an assignment to a register or a slot", () => {
+        rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
+    }),
+    Test("rejects composition", () => {
+        rejects("a: {}; b: { ...a }", "Compose")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
         rejects("7 % 2", "the message %")

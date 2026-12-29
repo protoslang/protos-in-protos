@@ -18,11 +18,17 @@
 //! A value is a 64-bit word. The Integer n is 2n+1, when it fits, and any other value
 //! is the address of its object, which is even. The word 0 is never a value: a function
 //! answers it when an Error leaves it, after storing the message, and its caller does
-//! the same.
+//! the same. `NativeRuntime.protos` describes the objects.
 //!
-//! A module variable is a global, with 0 before its creation. The other variables are
-//! registers. A block of `if`, `while`, `&&` or `||` runs in place, and creates its
-//! variables always in the same order, so their scopes are known here.
+//! A module variable is a global. The variables of functions and blocks are registers,
+//! except those that a Closure inside them uses, which are in a context: the address of
+//! the outer one, and then a word for each. Globals and contexts have 0 before the
+//! creation of the variable. A block of `if`, `while`, `&&` or `||` runs in place, and
+//! creates its variables always in the same order, so their scopes are known here.
+//!
+//! A program creates slots only with names that are written in it, so any other name
+//! is of something standard. Those that `sends` and `tests` have are for Integers,
+//! Booleans and Closures written in place, and no object can have a slot with that name.
 //!
 //! What has no rule here signals `Unsupported`.
 
@@ -31,6 +37,8 @@ Text: import("std:text")
 Parser: import("std:source/parser")
 Canonicalizer: import("./Canonicalizer.protos")
 Variables: import("./Variables.protos")
+Runtime: import("./NativeRuntime.protos")
+Standard: import("./Standard.protos")
 
 /// Signaled for a program that cannot be compiled to native code yet. `what` is what
 /// has no support.
@@ -45,8 +53,16 @@ unsupported: (reason) => {
 globals: null
 created: null
 
+// The names of the slots that the program creates, and of those that it creates from
+// outside the body of the object.
+slots: null
+added: null
+
 // The code of each Closure. The first one is the program.
 functions: null
+
+// The type of each global where the generated code remembers where a slot is.
+sites: null
 
 // The Error messages, with their positions.
 messages: null
@@ -56,26 +72,92 @@ messages: null
 width: 0
 
 // The function that is being compiled. `label` is that of its current block, and `scope`
-// is null where the module variables are created.
+// is null where the module variables are created. `outer` is the scope that it captures.
+// `receiver` and `home` are the words of `this` and of the object where the method was
+// found, which is 0 outside methods.
 current: null
 
 /// Answers the LLVM IR of the program `source`.
 compile: (source) => {
     program: Canonicalizer.canonicalize(Parser.parse(source).root)
-    globals = Variables.of(Canonicalizer.closure([], program)).names
+    globals = namesIn(program)
     created = %{}
+    slots = %{}
+    added = %{}
+    survey(program)
     functions = []
+    sites = []
     messages = %{}
     width = 0
     compileFunction(null, program)
     moduleText()
 }
 
+// ---- Survey ----------------------------------------------------------------
+
+// The nodes inside a node of each supported kind.
+children: %{}
+children["Literal"] = (node) => []
+children["Lookup"] = (node) => []
+children["This"] = (node) => []
+children["Member"] = (node) => [node.receiver]
+children["Test"] = (node) => [node.expression]
+children["Identical"] = (node) => [node.left, node.right]
+children["Send"] = (node) => [node.receiver, ...node.arguments]
+children["SuperSend"] = (node) => node.arguments
+children["Call"] = (node) => [node.target, ...node.arguments]
+children["Create"] = (node) => if(node.receiver === null) { [node.value] } else { [node.receiver, node.value] }
+children["Assign"] = children["Create"]
+children["Object"] = (node) => if(node.parent === null) { [node.body] } else { [node.parent, node.body] }
+children["Closure"] = (node) => [node.body]
+children["Sequence"] = (node) => node.expressions
+
+childrenOf: (node) => {
+    if(!children.containsKey(node.kind)) { unsupported(node.kind) }
+    inside: children[node.kind]
+    inside(node)
+}
+
+// The names that `body` creates where it runs, with their positions.
+namesIn: (body) => Variables.of(Canonicalizer.closure([], body)).names
+
+// Finds the slots of the program, and rejects the nodes without support.
+survey: (node) => {
+    if((node.kind == "Create") && (node.receiver !== null)) {
+        slots[node.name] = true
+        added[node.name] = true
+    }
+    for(child in childrenOf(node)) { survey(child) }
+    if(node.kind == "Object") {
+        namesIn(node.body).each((name, position) => { slots[name] = true })
+    }
+}
+
+// Whether `block`, a Closure inside the message `node`, runs without being created.
+runsInPlace: (node, block) => {
+    (node.kind == "Send") && blocks.containsKey(node.name) &&
+        ((block !== node.receiver) || (node.name == "whileTrue"))
+}
+
+// Adds to `found` the names that the Closures inside `node` use. `captures` is whether
+// `node` is already inside one.
+findCaptured: (node, captures, found) => {
+    if(captures && ((node.kind == "Lookup") || ((node.kind == "Assign") && (node.receiver === null)))) {
+        found[node.name] = true
+    }
+    for(child in childrenOf(node)) {
+        findCaptured(child, captures || ((child.kind == "Closure") && !runsInPlace(node, child)), found)
+    }
+}
+
 // ---- Text ----------------------------------------------------------------
 
-nullWord: "ptrtoint (ptr @null to i64)"
-trueWord: "ptrtoint (ptr @true to i64)"
-falseWord: "ptrtoint (ptr @false to i64)"
+wordOf: (global) => "ptrtoint (ptr " + global + " to i64)"
+nullWord: wordOf("@null")
+trueWord: wordOf("@true")
+falseWord: wordOf("@false")
+objectWord: wordOf("@object")
+moduleWord: wordOf("@module")
 
 numbered: (prefix, number) => prefix + Text.decimal(number)
 
@@ -104,36 +186,51 @@ jumpIf: (condition, whenTrue, whenFalse) => {
     emit("br i1 " + condition + ", label %" + whenTrue + ", label %" + whenFalse)
 }
 
+// The same, when `condition` is nearly always true.
+jumpUsually: (condition, whenTrue, whenFalse) => {
+    emit("br i1 " + condition + ", label %" + whenTrue + ", label %" + whenFalse + ", !prof !0")
+}
+
 // Continues only when `condition` is true, and otherwise in the block `label`.
 continueIf: (condition, label) => {
     next: newName("b")
-    emit("br i1 " + condition + ", label %" + next + ", label %" + label + ", !prof !0")
+    jumpUsually(condition, next, label)
     startBlock(next)
+}
+
+// The global with a message.
+messageOf: (message) => {
+    if(!messages.containsKey(message)) { messages[message] = messages.size() }
+    numbered("@m", messages[message])
 }
 
 // Continues only when `condition` is true, and otherwise an Error leaves the function.
 check: (condition, message) => {
-    if(!messages.containsKey(message)) { messages[message] = messages.size() }
+    messageOf(message)
     current.failures[message] = messages[message]
     continueIf(condition, numbered("fail", messages[message]))
 }
 
+// Continues unless a function answered 0, because an Error left it.
+continueWith: (word) => {
+    continueIf(result("icmp ne i64 " + word + ", 0"), "left")
+    word
+}
+
 moduleText: () => {
-    texts: [runtime]
+    texts: [Runtime.text]
     globals.each((name, position) => {
         texts = [...texts, numbered("@v", position) + " = internal global i64 0"]
     })
+    for(index, 0, sites.size()) {
+        texts = [...texts, numbered("@s", index) + " = internal global " + sites[index] + " zeroinitializer"]
+    }
     messages.each((message, position) => {
-        size: Text.decimal(message.size() + 1)
+        size: Text.decimal(Encoding.UTF8.encode(message).size() + 1)
         texts = [...texts, numbered("@m", position) + " = private constant [" + size + " x i8] c\"" + message + "\\00\""]
     })
     for(index, 0, functions.size()) {
-        name: numbered("@f", index)
-        // The Closure that a function of the program creates when the module runs.
-        if(index > 0) {
-            texts = [...texts, numbered("@c", index) + " = internal constant [2 x ptr] [ptr @closure_map, ptr " + name + "]"]
-        }
-        texts = [...texts, functionText(name, functions[index])]
+        texts = [...texts, functionText(numbered("@f", index), functions[index])]
     }
     Text.join(texts, "\n") + "\n"
 }
@@ -141,11 +238,13 @@ moduleText: () => {
 functionText: (name, function) => {
     accepted: []
     if(function.parameters !== null) {
+        accepted = ["i64 %closure", "i64 %this", "i64 %home"]
         for(index, 0, width) { accepted = [...accepted, numbered("i64 %a", index)] }
     }
     for(call in function.calls) {
         given: call.arguments
-        while(given.size() < width) { given = [...given, nullWord] }
+        // The Closure, `this` and the home come first.
+        while(given.size() < width + 3) { given = [...given, nullWord] }
         words: Arrays.map(given, (word) => "i64 " + word)
         function.lines[call.line] = call.text + "(" + Text.join(words, ", ") + ")"
     }
@@ -168,85 +267,24 @@ functionText: (name, function) => {
     ], "\n")
 }
 
-// The objects and functions that every program has, and its start.
-runtime: """
-    @closure_map = internal constant i64 0, align 8
-    @null = internal constant i64 1, align 8
-    @true = internal constant i64 2, align 8
-    @false = internal constant i64 3, align 8
-    @failure = internal global ptr null
-    @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
-    @null_text = private constant [5 x i8] c"null\\00"
-    @true_text = private constant [5 x i8] c"true\\00"
-    @false_text = private constant [6 x i8] c"false\\00"
-    @print_message = private constant [40 x i8] c"print of a Closure is not supported yet\\00"
-    @failure_format = private constant [11 x i8] c"Error: %s\\0A\\00"
-    !0 = !{!"branch_weights", i32 100000, i32 1}
+// ---- Functions and scopes ----------------------------------------------------
 
-    declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)
-    declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
-    declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
-    declare i32 @printf(ptr, ...)
-    declare i32 @puts(ptr)
-    declare i32 @dprintf(i32, ptr, ...)
-
-    define internal i64 @print(i64 %value) {
-      %bit = and i64 %value, 1
-      %integer = icmp ne i64 %bit, 0
-      br i1 %integer, label %number, label %object
-    number:
-      %n = ashr i64 %value, 1
-      call i32 (ptr, ...) @printf(ptr @integer_format, i64 %n)
-      br label %done
-    object:
-      %is_null = icmp eq i64 %value, ptrtoint (ptr @null to i64)
-      br i1 %is_null, label %null, label %not_null
-    not_null:
-      %is_true = icmp eq i64 %value, ptrtoint (ptr @true to i64)
-      br i1 %is_true, label %true, label %not_true
-    not_true:
-      %is_false = icmp eq i64 %value, ptrtoint (ptr @false to i64)
-      br i1 %is_false, label %false, label %other
-    null:
-      call i32 @puts(ptr @null_text)
-      br label %done
-    true:
-      call i32 @puts(ptr @true_text)
-      br label %done
-    false:
-      call i32 @puts(ptr @false_text)
-      br label %done
-    other:
-      store ptr @print_message, ptr @failure
-      ret i64 0
-    done:
-      ret i64 ptrtoint (ptr @null to i64)
-    }
-
-    define i32 @main() {
-      %answer = call i64 @f0()
-      %finished = icmp ne i64 %answer, 0
-      br i1 %finished, label %success, label %error
-    success:
-      ret i32 0
-    error:
-      %message = load ptr, ptr @failure
-      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr %message)
-      ret i32 1
-    }
-    """
-
-// ---- Functions and variables -----------------------------------------------
-
-// `formals` is null for the program.
-compileFunction: (formals, body) => {
+// `closure` is null for the program.
+compileFunction: (closure, body) => {
     outer: current
+    captured: null
+    if(outer !== null) { captured = lexicalScope() }
+    formals: null
+    if(closure !== null) { formals = closure.parameters }
     function: {
         parameters: formals
         lines: []
         count: 0
         label: null
-        scope: null
+        outer: captured
+        scope: captured
+        receiver: moduleWord
+        home: "0"
         calls: []
         failures: %{}
     }
@@ -255,11 +293,16 @@ compileFunction: (formals, body) => {
     startBlock("start")
     if(formals !== null) {
         width = largest(width, formals.size())
-        current.scope = newScope()
+        current.receiver = "%this"
+        current.home = "%home"
+        if(withContext(captured) !== null) {
+            emit("%context = load ptr, ptr " + field("%Closure", pointer("%closure"), 2))
+        }
+        enterScope(closure)
         for(index, 0, formals.size()) {
             formal: formals[index]
             if(formal.rest || (formal.default !== null)) { unsupported("a rest parameter or a default value") }
-            declare(formal.name, numbered("%a", index))
+            createVariable(formal.name, numbered("%a", index))
         }
     }
     emit("ret i64 " + compileNode(body))
@@ -268,32 +311,91 @@ compileFunction: (formals, body) => {
 
 largest: (first, second) => if(first < second) { second } else { first }
 
-// A scope has a Map from the name of each variable to a record with its current word.
-newScope: () => ({
+// The scope of a function, of a block or of the body of an object:
+//
+//     object     word of the object whose body it is, or null
+//     variables  Map from the name of each created variable in a register to a record
+//                with its current word
+//     cells      Map from the name of each captured variable to its position in `context`
+//     created    names of the cells or slots that exist when the code runs
+//     address    register with the address of the context, or null without cells
+newScope: (outerScope, body) => ({
+    function: current
+    outer: outerScope
+    object: body
     variables: %{}
-    outer: current.scope
+    cells: %{}
+    created: %{}
+    address: null
 })
 
-declare: (name, assigned) => {
-    if(current.scope.variables.containsKey(name)) { unsupported("creating " + name + " twice") }
-    current.scope.variables[name] = { word: assigned }
-}
-
-// The variable of the function that `name` reads now, or null.
-find: (name) => {
+// The scope that a Closure or an object created here has outside: never the body of an
+// object.
+lexicalScope: () => {
     scope: current.scope
-    while(scope !== null) {
-        if(scope.variables.containsKey(name)) { return scope.variables[name] }
-        scope = scope.outer
-    }
-    null
+    if((scope !== null) && (scope.object !== null)) { scope.outer } else { scope }
 }
 
-// The variables of the function that code can read now.
+// Starts the scope of the Closure `node`.
+enterScope: (node) => {
+    scope: newScope(lexicalScope(), null)
+    captured: %{}
+    findCaptured(node, false, captured)
+    Variables.of(node).names.each((name, position) => {
+        if(captured.containsKey(name)) { scope.cells[name] = scope.cells.size() + 1 }
+    })
+    if(scope.cells.size() > 0) {
+        outer: contextOf(scope.outer)
+        scope.address = result("call ptr @allocate(i64 " + Text.decimal(8 * (scope.cells.size() + 1)) + ")")
+        emit("store ptr " + outer + ", ptr " + scope.address)
+    }
+    current.scope = scope
+}
+
+// The nearest scope with a context, from `start`, or null.
+withContext: (start) => {
+    scope: start
+    while((scope !== null) && (scope.address === null)) { scope = scope.outer }
+    scope
+}
+
+// The address of the nearest context, from the scope `start`.
+contextOf: (start) => {
+    wanted: withContext(start)
+    if(wanted === null) { return "null" }
+    if(wanted.function === current) { return wanted.address }
+    scope: withContext(current.outer)
+    address: "%context"
+    while(scope !== wanted) {
+        address = result("load ptr, ptr " + address)
+        scope = withContext(scope.outer)
+    }
+    address
+}
+
+cellOf: (scope, name) => {
+    result("getelementptr i64, ptr " + contextOf(scope) + ", i64 " + Text.decimal(scope.cells[name]))
+}
+
+// Creates a variable in the current scope, that of a function or block.
+createVariable: (name, assigned) => {
+    scope: current.scope
+    if(scope.variables.containsKey(name) || scope.created.containsKey(name)) {
+        unsupported("creating " + name + " twice")
+    }
+    if(scope.cells.containsKey(name)) {
+        emit("store i64 " + assigned + ", ptr " + cellOf(scope, name))
+        scope.created[name] = true
+    } else {
+        scope.variables[name] = { word: assigned }
+    }
+}
+
+// The variables in registers that code can read now.
 visible: () => {
     found: []
     scope: current.scope
-    while(scope !== null) {
+    while((scope !== null) && (scope.function === current)) {
         scope.variables.each((name, variable) => { found = [...found, variable] })
         scope = scope.outer
     }
@@ -306,16 +408,187 @@ restore: (variables, words) => {
     for(index, 0, variables.size()) { variables[index].word = words[index] }
 }
 
-// The global of a module variable, after checking that the variable exists.
-globalOf: (name) => {
-    if(!globals.containsKey(name)) { unsupported("the name " + name) }
-    numbered("@v", globals[name])
+// ---- Names -------------------------------------------------------------------
+
+// Where a name can be found:
+//
+//     certain   whether it always exists when the code runs
+//     variable  record of the variable in a register, or null
+//     address   address of a global or cell, or null for a slot of `this`
+newPlace: (exists, register, cell) => ({
+    certain: exists
+    variable: register
+    address: cell
+})
+
+// The place of `name` in a scope, or null.
+placeIn: (scope, name) => {
+    exists: scope.created.containsKey(name)
+    if(scope.object !== null) {
+        if(exists || added.containsKey(name)) { return newPlace(exists, null, null) }
+        return null
+    }
+    if(scope.variables.containsKey(name)) { return newPlace(true, scope.variables[name], null) }
+    // Another function can run before the variable exists, but this one cannot.
+    if(scope.cells.containsKey(name) && (exists || (scope.function !== current))) {
+        return newPlace(exists, null, cellOf(scope, name))
+    }
+    null
 }
 
-readGlobal: (global) => {
-    word: result("load i64, ptr " + global)
-    check(result("icmp ne i64 " + word + ", 0"), "a variable was used before its creation")
-    word
+// The variables that `name` can be here, from the nearest to the first that is certain.
+// In the body of an object, its slots are the first ones.
+placesOf: (name) => {
+    places: []
+    scope: current.scope
+    while(scope !== null) {
+        place: placeIn(scope, name)
+        if(place !== null) {
+            places = [...places, place]
+            if(place.certain) { return places }
+        }
+        scope = scope.outer
+    }
+    if(created.containsKey(name) || (globals.containsKey(name) && (current.parameters !== null))) {
+        places = [...places, newPlace(created.containsKey(name), null, globalOf(name))]
+    }
+    places
+}
+
+globalOf: (name) => numbered("@v", globals[name])
+
+isStandard: (name) => {
+    Standard.prelude.slots.containsKey(name) || (name == "import") || (name == "print")
+}
+
+// The places of `name`, which can also be a slot of `this` when none is certain.
+requirePlaces: (name) => {
+    places: placesOf(name)
+    if((places.size() > 0) && places[places.size() - 1].certain) { return places }
+    if(isStandard(name) || ((places.size() == 0) && !slots.containsKey(name))) {
+        unsupported("the name " + name)
+    }
+    places
+}
+
+// The word in a place, or 0 when its variable does not exist.
+wordIn: (place, name) => {
+    if(place.address === null) {
+        result("call i64 @own(i64 " + current.receiver + ", ptr " + messageOf(missing(name)) + ")")
+    } else {
+        result("load i64, ptr " + place.address)
+    }
+}
+
+// Whether no other place can have `name` after the first of `places`.
+isLast: (places, name) => (places.size() == 1) && !slots.containsKey(name)
+
+readPlaces: (places, name) => {
+    if(places.size() == 0) { return readSlot(current.receiver, name) }
+    place: places[0]
+    if(place.variable !== null) { return place.variable.word }
+    word: wordIn(place, name)
+    if(place.certain) { return word }
+    exists: result("icmp ne i64 " + word + ", 0")
+    if(isLast(places, name)) {
+        check(exists, missing(name))
+        return word
+    }
+    chooseUsually(exists, "i64", () => word, () => readPlaces(Arrays.drop(places, 1), name))
+}
+
+// Chooses which of `places` an assignment changes. Answers its address, or "null" for a
+// slot of `this`.
+chooseAddress: (places, name) => {
+    place: newPlace(false, null, null)
+    if(places.size() > 0) { place = places[0] }
+    address: if(place.address === null) { "null" } else { place.address }
+    if(place.certain) { return address }
+    exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
+    if((places.size() == 0) || isLast(places, name)) {
+        check(exists, missing(name))
+        return address
+    }
+    chooseUsually(exists, "ptr", () => address, () => chooseAddress(Arrays.drop(places, 1), name))
+}
+
+// ---- Objects -------------------------------------------------------------------
+
+// The message of the Error for a slot that does not exist.
+missing: (name) => {
+    if(Object.hasSlot(name) || Number.hasSlot(name) || Integer.hasSlot(name)) {
+        "the standard " + name + " is not supported yet"
+    } else {
+        "there is no slot " + name
+    }
+}
+
+pointer: (word) => result("inttoptr i64 " + word + " to ptr")
+
+// The address of a field of one of the types of the runtime.
+field: (type, address, position) => {
+    result("getelementptr " + type + ", ptr " + address + ", i32 0, i32 " + Text.decimal(position))
+}
+
+newSite: (type) => {
+    sites = [...sites, type]
+    numbered("@s", sites.size() - 1)
+}
+
+// An Integer has no slots. `this` is never an Integer.
+requireObject: (word, name) => {
+    if(word != current.receiver) {
+        bit: result("and i64 " + word + ", 1")
+        check(result("icmp eq i64 " + bit + ", 0"), missing(name))
+    }
+}
+
+// Finds the slot `name` for the object `receiver` with `find`, a function of the runtime.
+// This place remembers the answer for objects with the same map, until `@epoch` changes.
+locate: (find, receiver, name) => {
+    site: newSite("%Site")
+    map: result("load ptr, ptr " + pointer(receiver))
+    sameMap: result("icmp eq ptr " + map + ", " + result("load ptr, ptr " + site))
+    epoch: result("load i64, ptr @epoch")
+    sameEpoch: result("icmp eq i64 " + epoch + ", " + result("load i64, ptr " + field("%Site", site, 1)))
+    known: newName("b")
+    unknown: newName("b")
+    jumpUsually(result("and i1 " + sameMap + ", " + sameEpoch), known, unknown)
+    startBlock(unknown)
+    found: result("call i1 " + find + "(ptr " + site + ", i64 " + receiver + ", ptr " + messageOf(missing(name)) + ")")
+    jumpUsually(found, known, "left")
+    startBlock(known)
+    remembered: result("load i64, ptr " + field("%Site", site, 2))
+    isOwn: result("icmp eq i64 " + remembered + ", 0")
+    ownerWord: result("select i1 " + isOwn + ", i64 " + receiver + ", i64 " + remembered)
+    values: result("load ptr, ptr " + field("%Object", pointer(ownerWord), 1))
+    index: result("load i64, ptr " + field("%Site", site, 3))
+    {
+        owner: ownerWord
+        address: result("getelementptr i64, ptr " + values + ", i64 " + index)
+    }
+}
+
+readSlot: (receiver, name) => {
+    requireObject(receiver, name)
+    place: locate("@find", receiver, name)
+    value: result("load i64, ptr " + place.address)
+    result("call i64 @read(i64 " + value + ", i64 " + receiver + ", i64 " + place.owner + ")")
+}
+
+createSlot: (receiver, name, word) => {
+    arguments: "ptr " + newSite("%Step") + ", i64 " + receiver + ", ptr " + messageOf(missing(name)) + ", i64 " + word
+    continueIf(result("call i1 @create(" + arguments + ")"), "left")
+}
+
+assignSlot: (receiver, name, word) => {
+    requireObject(receiver, name)
+    place: locate("@find_own", receiver, name)
+    emit("store i64 " + word + ", ptr " + place.address)
+}
+
+requireSlot: (what, name) => {
+    if(!slots.containsKey(name)) { unsupported("the " + what + " " + name) }
 }
 
 // ---- Control -----------------------------------------------------------------
@@ -324,20 +597,27 @@ readGlobal: (global) => {
 inBlock: (node, run) => {
     if((node.kind != "Closure") || (node.parameters.size() > 0)) { unsupported("a block that is not written in place") }
     outer: current.scope
-    current.scope = newScope()
+    enterScope(node)
     answer: run(node.body)
     current.scope = outer
     answer
 }
 
 // Runs one of two closures, and answers the register with what it answers.
-choose: (condition, type, whenTrue, whenFalse) => {
+choose: (condition, type, whenTrue, whenFalse) => chooseWith(jumpIf, condition, type, whenTrue, whenFalse)
+
+// The same, when `condition` is nearly always true.
+chooseUsually: (condition, type, whenTrue, whenFalse) => {
+    chooseWith(jumpUsually, condition, type, whenTrue, whenFalse)
+}
+
+chooseWith: (jumpOn, condition, type, whenTrue, whenFalse) => {
     variables: visible()
     before: wordsOf(variables)
     trueLabel: newName("b")
     falseLabel: newName("b")
     end: newName("b")
-    jumpIf(condition, trueLabel, falseLabel)
+    jumpOn(condition, trueLabel, falseLabel)
     startBlock(trueLabel)
     first: whenTrue()
     firstWords: wordsOf(variables)
@@ -539,6 +819,58 @@ sends["ifTrueIfFalse"] = (node) => {
 
 sends["whileTrue"] = (node) => compileWhile(node.receiver, argumentOf(node))
 
+// The messages whose arguments are blocks that run in place.
+blocks: %{ "and": true; "or": true; "ifTrue": true; "ifTrueIfFalse": true; "whileTrue": true }
+
+compileAll: (nodes) => Arrays.map(nodes, (node) => compileNode(node))
+
+// Runs the Closure `closure` with `this` and the home. `given` are the arguments.
+run: (closure, receiver, home, given) => {
+    width = largest(width, given.size())
+    code: result("load ptr, ptr " + field("%Closure", pointer(closure), 1))
+    answer: newName("%t")
+    // The other arguments are added when the width is known.
+    current.calls = [...current.calls, {
+        line: current.lines.size()
+        text: "  " + answer + " = call i64 " + code
+        arguments: [closure, receiver, home, ...given]
+    }]
+    addLine(null)
+    continueWith(answer)
+}
+
+// Runs the method in `place`, which `locate` answered.
+runMethod: (place, receiver, given) => {
+    method: result("load i64, ptr " + place.address)
+    notMethod: "only a slot with a Closure can answer a message"
+    bit: result("and i64 " + method + ", 1")
+    check(result("icmp eq i64 " + bit + ", 0"), notMethod)
+    map: result("load ptr, ptr " + pointer(method))
+    kind: result("load i64, ptr " + field("%Map", map, 1))
+    check(result("icmp eq i64 " + kind + ", 1"), notMethod)
+    run(method, receiver, place.owner, given)
+}
+
+// A Closure without slots, the usual target, runs itself. Any other one could have a
+// slot `call`.
+compileCall: (targetNode, argumentNodes) => {
+    target: compileNode(targetNode)
+    given: compileAll(argumentNodes)
+    bit: result("and i64 " + target + ", 1")
+    check(result("icmp eq i64 " + bit + ", 0"), "calling this value is not supported yet")
+    map: result("load ptr, ptr " + pointer(target))
+    closure: chooseUsually(
+        result("icmp eq ptr " + map + ", @closure_map"),
+        "i64",
+        () => target,
+        () => continueWith(result("call i64 @callable(i64 " + target + ", ptr " + messageOf(missing("call")) + ")"))
+    )
+    object: pointer(closure)
+    receiver: result("load i64, ptr " + field("%Closure", object, 3))
+    home: result("load i64, ptr " + field("%Closure", object, 4))
+    run(closure, receiver, home, given)
+}
+
 // ---- Nodes -----------------------------------------------------------------------
 
 rules: %{}
@@ -570,84 +902,138 @@ rules["Sequence"] = (node) => {
     word
 }
 
-rules["Lookup"] = (node) => {
-    variable: find(node.name)
-    if(variable === null) { readGlobal(globalOf(node.name)) } else { variable.word }
+rules["Lookup"] = (node) => readPlaces(requirePlaces(node.name), node.name)
+
+rules["This"] = (node) => {
+    if(current.receiver == moduleWord) { unsupported("This") }
+    if(current.receiver == "%this") {
+        check(result("icmp ne i64 %this, " + moduleWord), "the module is not supported as an object yet")
+    }
+    current.receiver
+}
+
+rules["Member"] = (node) => {
+    requireSlot("slot", node.name)
+    readSlot(compileNode(node.receiver), node.name)
 }
 
 rules["Create"] = (node) => {
-    if(node.receiver !== null) { unsupported("a slot of an object") }
+    name: node.name
+    if(sends.containsKey(name) || tests.containsKey(name)) {
+        if((node.receiver !== null) || inObject()) { unsupported("a slot with the name " + name) }
+    }
+    if(node.receiver !== null) {
+        receiver: compileNode(node.receiver)
+        assigned: compileNode(node.value)
+        createSlot(receiver, name, assigned)
+        return assigned
+    }
     word: compileNode(node.value)
+    if(inObject()) {
+        createSlot(current.scope.object, name, word)
+        current.scope.created[name] = true
+        return word
+    }
     if(current.scope !== null) {
-        declare(node.name, word)
+        createVariable(name, word)
     } else {
-        if(created.containsKey(node.name)) { unsupported("creating " + node.name + " twice") }
-        created[node.name] = true
-        emit("store i64 " + word + ", ptr " + globalOf(node.name))
+        if(created.containsKey(name)) { unsupported("creating " + name + " twice") }
+        created[name] = true
+        emit("store i64 " + word + ", ptr " + globalOf(name))
     }
     word
 }
+
+// Whether the code is directly in the body of an object.
+inObject: () => (current.scope !== null) && (current.scope.object !== null)
 
 // The variable is chosen before running the value.
 rules["Assign"] = (node) => {
-    if(node.receiver !== null) { unsupported("a slot of an object") }
-    variable: find(node.name)
-    if(variable !== null) {
-        word: compileNode(node.value)
-        variable.word = word
+    name: node.name
+    if(node.receiver !== null) {
+        requireSlot("slot", name)
+        receiver: compileNode(node.receiver)
+        assigned: compileNode(node.value)
+        assignSlot(receiver, name, assigned)
+        return assigned
+    }
+    places: requirePlaces(name)
+    if((places.size() > 0) && (places[0].variable !== null)) {
+        assigned: compileNode(node.value)
+        places[0].variable.word = assigned
+        return assigned
+    }
+    if(Arrays.any(places, (place) => place.variable !== null)) {
+        unsupported("assigning to " + name + ", a variable or a slot")
+    }
+    address: chooseAddress(places, name)
+    word: compileNode(node.value)
+    if(address == "null") {
+        assignSlot(current.receiver, name, word)
         return word
     }
-    global: globalOf(node.name)
-    readGlobal(global)
-    word: compileNode(node.value)
-    emit("store i64 " + word + ", ptr " + global)
-    word
+    store: () => {
+        emit("store i64 " + word + ", ptr " + address)
+        word
+    }
+    if(places[0].certain || !slots.containsKey(name)) { return store() }
+    choose(result("icmp ne ptr " + address + ", null"), "i64", store, () => {
+        assignSlot(current.receiver, name, word)
+        word
+    })
 }
 
-// Only the module creates Closures, once each, so they are constants and capture only
-// module variables.
+// The object is `this` in its body, which creates its slots.
+rules["Object"] = (node) => {
+    parent: objectWord
+    if(node.parent !== null) { parent = compileNode(node.parent) }
+    capacity: Text.decimal(namesIn(node.body).size())
+    object: result("call i64 @new_object(i64 " + parent + ", i64 " + capacity + ")")
+    outerScope: current.scope
+    outerReceiver: current.receiver
+    current.scope = newScope(lexicalScope(), object)
+    current.receiver = object
+    compileNode(node.body)
+    current.scope = outerScope
+    current.receiver = outerReceiver
+    object
+}
+
 rules["Closure"] = (node) => {
-    if(current.scope !== null) { unsupported("a Closure inside another one or a block") }
-    name: numbered("@c", functions.size())
-    compileFunction(node.parameters, node.body)
-    "ptrtoint (ptr " + name + " to i64)"
+    code: numbered("@f", functions.size())
+    compileFunction(node, node.body)
+    captured: "ptr " + code + ", ptr " + contextOf(lexicalScope())
+    result("call i64 @new_closure(" + captured + ", i64 " + current.receiver + ", i64 " + current.home + ")")
 }
 
 rules["Send"] = (node) => {
-    if(!sends.containsKey(node.name)) { unsupported("the message " + node.name) }
-    send: sends[node.name]
-    send(node)
+    name: node.name
+    if(sends.containsKey(name)) {
+        send: sends[name]
+        return send(node)
+    }
+    if(name == "call") { return compileCall(node.receiver, node.arguments) }
+    requireSlot("message", name)
+    receiver: compileNode(node.receiver)
+    given: compileAll(node.arguments)
+    requireObject(receiver, name)
+    runMethod(locate("@find", receiver, name), receiver, given)
 }
 
-isPrint: (node) => {
-    (node.kind == "Lookup") && (node.name == "print") && (find("print") === null) && !globals.containsKey("print")
+rules["SuperSend"] = (node) => {
+    name: node.name
+    requireSlot("message", name)
+    given: compileAll(node.arguments)
+    check(result("icmp ne i64 " + current.home + ", 0"), "super needs a method")
+    runMethod(locate("@find_super", current.home, name), current.receiver, given)
 }
+
+isPrint: (node) => (node.kind == "Lookup") && (node.name == "print") && (placesOf("print").size() == 0)
 
 rules["Call"] = (node) => {
     if(isPrint(node.target)) {
         if(node.arguments.size() != 1) { unsupported("this number of arguments for print") }
-        printed: result("call i64 @print(i64 " + compileNode(node.arguments[0]) + ")")
-        continueIf(result("icmp ne i64 " + printed + ", 0"), "left")
-        return printed
+        return continueWith(result("call i64 @print(i64 " + compileNode(node.arguments[0]) + ")"))
     }
-    target: compileNode(node.target)
-    given: Arrays.map(node.arguments, (argument) => compileNode(argument))
-    width = largest(width, given.size())
-    notClosure: "only a Closure can be called"
-    bit: result("and i64 " + target + ", 1")
-    check(result("icmp eq i64 " + bit + ", 0"), notClosure)
-    closure: result("inttoptr i64 " + target + " to ptr")
-    map: result("load ptr, ptr " + closure)
-    check(result("icmp eq ptr " + map + ", @closure_map"), notClosure)
-    code: result("load ptr, ptr " + result("getelementptr i8, ptr " + closure + ", i64 8"))
-    answer: newName("%t")
-    // The other arguments are added when the width is known.
-    current.calls = [...current.calls, {
-        line: current.lines.size()
-        text: "  " + answer + " = call i64 " + code
-        arguments: given
-    }]
-    addLine(null)
-    continueIf(result("icmp ne i64 " + answer + ", 0"), "left")
-    answer
+    compileCall(node.target, node.arguments)
 }

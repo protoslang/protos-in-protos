@@ -44,7 +44,9 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Printer](src/Printer.protos) shows values.
 
 [Native](src/Native.protos) is another backend, which has just started. It compiles the
-same canonical tree to LLVM IR, for programs that run without Protos:
+same canonical tree to LLVM IR, for programs that run without Protos.
+[NativeRuntime](src/NativeRuntime.protos) is the IR that every program has: its objects
+and its memory.
 
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> llc, cc -> executable
@@ -71,12 +73,25 @@ needs it.
     make native PROGRAM=program.protos
     target/native/program
 
-It needs `llc`, of LLVM, and `cc`. Only a small part of Protos works: Integers of up
-to 63 bits with `+`, `-`, `*` and comparisons, Booleans, `null`, `if`, `while`, `&&`,
-`||`, module variables, functions with their variables, and `print`. The compiler
-rejects any other program. An Integer that does not fit ends the program with an Error.
-Objects, Strings, Closures inside others, larger Integers, imports, `^` and handling
-Errors are missing. A recursion that is too deep ends the process without an Error.
+It needs `llc`, of LLVM, `cc`, and the Boehm collector, `libgc` with its development
+files, which manages the memory of the program. Only a part of Protos works:
+
+- Integers of up to 63 bits with `+`, `-`, `*` and comparisons, Booleans and `null`.
+- `if`, `while`, `&&`, `||` and `print`.
+- Objects with any parent, and the creation, reading and assignment of their slots.
+- Messages, `this`, `super`, and methods read as values.
+- Closures anywhere, with the variables that they capture and slots of their own.
+
+The compiler rejects any other program. Strings, Arrays, Maps, larger Integers, imports,
+`^`, handling Errors, `context`, composition and the standard messages of `Object`, such
+as `freeze`, are missing. The program must create, somewhere, a slot with each name that
+it reads or sends, and no slot can have the name of a message that the compiler runs in
+place, such as `not` or `ifTrue`.
+
+An Error ends the program with a message. Some come from what is missing: an Integer that
+does not fit, the module used as an object with `this`, and `Point()` to create an object
+that delegates to `Point`, unless it has its own `call`. A recursion that is too deep ends
+the process without an Error.
 
 ## Development
 
@@ -86,8 +101,10 @@ Errors are missing. A recursion that is too deep ends the process without an Err
 [a program](tests/Library.protos) that imports the Standard Library.
 `make test-files LIBRARY=...` runs [another one](tests/Files.protos) that uses files,
 streams and Actors, also with the compiler run by itself.
-`make test-native` runs a program directly in Protos and as native code, and
-`make benchmark-native` measures `fib` as native code.
+`make -j4 test-native` runs programs directly in Protos and as native code, and others that
+must end with an Error or use little memory. `make benchmark-native` measures `fib` as
+native code, and `PROGRAM=benchmarks/native/Sends.protos` or `Objects.protos` chooses
+sends or the creation of objects.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

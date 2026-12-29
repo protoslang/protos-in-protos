@@ -1,0 +1,522 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Compiles a canonical tree to LLVM IR, for a program that runs without Protos.
+//! The LLVM IR that every native program has: its standard objects, the functions
+//! that work with the memory of objects, and its start. `Native.protos` generates the
+//! rest.
+//!
+//! The first word of an object is its map, which objects with the same parent and
+//! slots share. A map has its last slot, and the map without it is `previous`. The maps
+//! with one more slot are a list: `extended` is the first one, and `sibling` the next.
+//! The `kind` of a map is 1 in Closures, 2 in objects that cannot have slots, and 0 in
+//! the others.
+//!
+//! `children` is the map of the objects without slots whose parent is the object, or
+//! null. When an object that has it gains a slot, `@epoch` changes, and the sites that
+//! remember where a slot is look for it again. The address of the message for a missing
+//! slot is also the name of the slot.
+//!
+//! Every object comes from `@allocate`. A function that fails stores the message in
+//! `@failure`, and answers 0 or false.
+
+text: """
+    %Object = type { ptr, ptr, i64, ptr }
+    ; map, slots, capacity, children
+    %Closure = type { %Object, ptr, ptr, i64, i64 }
+    ; object, code, context, this, home
+    %Map = type { i64, i64, ptr, ptr, i64, ptr, ptr }
+    ; parent, kind, previous, name, count, sibling, extended
+    %Site = type { ptr, i64, i64, i64 }
+    ; map, epoch, owner (0 for the receiver), index
+    %Step = type { ptr, ptr }
+    ; map, map with the new slot
+
+    @object_map = internal constant %Map { i64 0, i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @empty_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @object = internal global %Object { ptr @object_map, ptr null, i64 0, ptr @empty_map }
+    @null = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
+    @true = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
+    @false = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
+    @module = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
+    @epoch = internal global i64 1
+    @failure = internal global ptr null
+    @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
+    @null_text = private constant [5 x i8] c"null\\00"
+    @true_text = private constant [5 x i8] c"true\\00"
+    @false_text = private constant [6 x i8] c"false\\00"
+    @print_message = private constant [40 x i8] c"print of an object is not supported yet\\00"
+    @call_message = private constant [40 x i8] c"calling this value is not supported yet\\00"
+    @fixed_message = private constant [33 x i8] c"this value cannot have new slots\\00"
+    @exists_message = private constant [24 x i8] c"the slot already exists\\00"
+    @memory_message = private constant [18 x i8] c"no memory is left\\00"
+    @failure_format = private constant [11 x i8] c"Error: %s\\0A\\00"
+    !0 = !{!"branch_weights", i32 100000, i32 1}
+
+    declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)
+    declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
+    declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
+    declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+    declare i32 @printf(ptr, ...)
+    declare i32 @puts(ptr)
+    declare i32 @dprintf(i32, ptr, ...)
+    declare void @exit(i32)
+    declare void @GC_init()
+    declare ptr @GC_malloc(i64)
+
+    ; New memory, full of zeros.
+    define internal ptr @allocate(i64 %size) {
+      %memory = call ptr @GC_malloc(i64 %size)
+      %failed = icmp eq ptr %memory, null
+      br i1 %failed, label %full, label %done
+    done:
+      ret ptr %memory
+    full:
+      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr @memory_message)
+      call void @exit(i32 1)
+      unreachable
+    }
+
+    define internal ptr @map_of(i64 %word) {
+      %object = inttoptr i64 %word to ptr
+      %map = load ptr, ptr %object
+      ret ptr %map
+    }
+
+    define internal i64 @kind_of(i64 %word) {
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %number, label %object
+    number:
+      ret i64 2
+    object:
+      %map = call ptr @map_of(i64 %word)
+      %place = getelementptr %Map, ptr %map, i32 0, i32 1
+      %kind = load i64, ptr %place
+      ret i64 %kind
+    }
+
+    ; The position of a slot in the objects with this map, or -1.
+    define internal i64 @index_of(ptr %first, ptr %name) {
+    start:
+      br label %loop
+    loop:
+      %map = phi ptr [ %first, %start ], [ %previous, %compare ]
+      %previous_place = getelementptr %Map, ptr %map, i32 0, i32 2
+      %previous = load ptr, ptr %previous_place
+      %empty = icmp eq ptr %previous, null
+      br i1 %empty, label %absent, label %compare
+    compare:
+      %name_place = getelementptr %Map, ptr %map, i32 0, i32 3
+      %last = load ptr, ptr %name_place
+      %same = icmp eq ptr %last, %name
+      br i1 %same, label %found, label %loop
+    found:
+      %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
+      %count = load i64, ptr %count_place
+      %index = sub i64 %count, 1
+      ret i64 %index
+    absent:
+      ret i64 -1
+    }
+
+    ; The first object with the slot, from `start` through its parents, or 0, and the
+    ; position of the slot. An Integer has no slots, and neither has its parent.
+    define internal {i64, i64} @lookup(i64 %start, ptr %name) {
+    begin:
+      br label %loop
+    loop:
+      %word = phi i64 [ %start, %begin ], [ %parent, %next ]
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      %none = icmp eq i64 %word, 0
+      %ended = or i1 %integer, %none
+      br i1 %ended, label %absent, label %object
+    object:
+      %map = call ptr @map_of(i64 %word)
+      %index = call i64 @index_of(ptr %map, ptr %name)
+      %found = icmp sge i64 %index, 0
+      br i1 %found, label %present, label %next
+    next:
+      %parent = load i64, ptr %map
+      br label %loop
+    present:
+      %owner = insertvalue {i64, i64} zeroinitializer, i64 %word, 0
+      %answer = insertvalue {i64, i64} %owner, i64 %index, 1
+      ret {i64, i64} %answer
+    absent:
+      ret {i64, i64} zeroinitializer
+    }
+
+    ; Remembers in the site that objects with the map of `receiver` find the slot there.
+    define internal i1 @remember(ptr %site, i64 %receiver, i64 %owner, i64 %index) {
+      %map = call ptr @map_of(i64 %receiver)
+      %epoch = load i64, ptr @epoch
+      %epoch_place = getelementptr %Site, ptr %site, i32 0, i32 1
+      %owner_place = getelementptr %Site, ptr %site, i32 0, i32 2
+      %index_place = getelementptr %Site, ptr %site, i32 0, i32 3
+      store ptr %map, ptr %site
+      store i64 %epoch, ptr %epoch_place
+      store i64 %owner, ptr %owner_place
+      store i64 %index, ptr %index_place
+      ret i1 true
+    }
+
+    ; Finds the slot of `receiver`, or of its parents.
+    define internal i1 @find(ptr %site, i64 %receiver, ptr %name) {
+      %place = call {i64, i64} @lookup(i64 %receiver, ptr %name)
+      %owner = extractvalue {i64, i64} %place, 0
+      %index = extractvalue {i64, i64} %place, 1
+      %absent = icmp eq i64 %owner, 0
+      br i1 %absent, label %missing, label %found
+    missing:
+      store ptr %name, ptr @failure
+      ret i1 false
+    found:
+      %own = icmp eq i64 %owner, %receiver
+      %remembered = select i1 %own, i64 0, i64 %owner
+      %done = call i1 @remember(ptr %site, i64 %receiver, i64 %remembered, i64 %index)
+      ret i1 %done
+    }
+
+    ; Finds the slot only in `receiver`.
+    define internal i1 @find_own(ptr %site, i64 %receiver, ptr %name) {
+      %map = call ptr @map_of(i64 %receiver)
+      %index = call i64 @index_of(ptr %map, ptr %name)
+      %absent = icmp slt i64 %index, 0
+      br i1 %absent, label %missing, label %found
+    missing:
+      store ptr %name, ptr @failure
+      ret i1 false
+    found:
+      %done = call i1 @remember(ptr %site, i64 %receiver, i64 0, i64 %index)
+      ret i1 %done
+    }
+
+    ; Finds the slot only in the parents of `home`.
+    define internal i1 @find_super(ptr %site, i64 %home, ptr %name) {
+      %map = call ptr @map_of(i64 %home)
+      %parent = load i64, ptr %map
+      %place = call {i64, i64} @lookup(i64 %parent, ptr %name)
+      %owner = extractvalue {i64, i64} %place, 0
+      %index = extractvalue {i64, i64} %place, 1
+      %absent = icmp eq i64 %owner, 0
+      br i1 %absent, label %missing, label %found
+    missing:
+      store ptr %name, ptr @failure
+      ret i1 false
+    found:
+      %done = call i1 @remember(ptr %site, i64 %home, i64 %owner, i64 %index)
+      ret i1 %done
+    }
+
+    ; The value of a slot of the object itself, or 0.
+    define internal i64 @own(i64 %word, ptr %name) {
+      %map = call ptr @map_of(i64 %word)
+      %index = call i64 @index_of(ptr %map, ptr %name)
+      %absent = icmp slt i64 %index, 0
+      br i1 %absent, label %missing, label %found
+    missing:
+      ret i64 0
+    found:
+      %object = inttoptr i64 %word to ptr
+      %slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
+      %slots = load ptr, ptr %slots_place
+      %place = getelementptr i64, ptr %slots, i64 %index
+      %value = load i64, ptr %place
+      ret i64 %value
+    }
+
+    define internal ptr @new_map(i64 %parent, i64 %kind, ptr %previous, ptr %name, i64 %count, ptr %sibling) {
+      %map = call ptr @allocate(i64 56)
+      %kind_place = getelementptr %Map, ptr %map, i32 0, i32 1
+      %previous_place = getelementptr %Map, ptr %map, i32 0, i32 2
+      %name_place = getelementptr %Map, ptr %map, i32 0, i32 3
+      %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
+      %sibling_place = getelementptr %Map, ptr %map, i32 0, i32 5
+      store i64 %parent, ptr %map
+      store i64 %kind, ptr %kind_place
+      store ptr %previous, ptr %previous_place
+      store ptr %name, ptr %name_place
+      store i64 %count, ptr %count_place
+      store ptr %sibling, ptr %sibling_place
+      ret ptr %map
+    }
+
+    ; The map with one more slot.
+    define internal ptr @extended(ptr %map, ptr %name) {
+    start:
+      %extended_place = getelementptr %Map, ptr %map, i32 0, i32 6
+      %first = load ptr, ptr %extended_place
+      br label %loop
+    loop:
+      %next = phi ptr [ %first, %start ], [ %sibling, %other ]
+      %ended = icmp eq ptr %next, null
+      br i1 %ended, label %create, label %compare
+    compare:
+      %name_place = getelementptr %Map, ptr %next, i32 0, i32 3
+      %last = load ptr, ptr %name_place
+      %same = icmp eq ptr %last, %name
+      br i1 %same, label %found, label %other
+    other:
+      %sibling_place = getelementptr %Map, ptr %next, i32 0, i32 5
+      %sibling = load ptr, ptr %sibling_place
+      br label %loop
+    found:
+      ret ptr %next
+    create:
+      %parent = load i64, ptr %map
+      %kind_place = getelementptr %Map, ptr %map, i32 0, i32 1
+      %kind = load i64, ptr %kind_place
+      %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
+      %count = load i64, ptr %count_place
+      %more = add i64 %count, 1
+      %new = call ptr @new_map(i64 %parent, i64 %kind, ptr %map, ptr %name, i64 %more, ptr %first)
+      store ptr %new, ptr %extended_place
+      ret ptr %new
+    }
+
+    ; The map of the objects without slots and with this parent. An Integer does not
+    ; remember it.
+    define internal ptr @child_map(i64 %parent) {
+      %bit = and i64 %parent, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %number, label %object
+    number:
+      %other = call ptr @new_map(i64 %parent, i64 0, ptr null, ptr null, i64 0, ptr null)
+      ret ptr %other
+    object:
+      %pointer = inttoptr i64 %parent to ptr
+      %place = getelementptr %Object, ptr %pointer, i32 0, i32 3
+      %known = load ptr, ptr %place
+      %unknown = icmp eq ptr %known, null
+      br i1 %unknown, label %create, label %found
+    found:
+      ret ptr %known
+    create:
+      %new = call ptr @new_map(i64 %parent, i64 0, ptr null, ptr null, i64 0, ptr null)
+      store ptr %new, ptr %place
+      ret ptr %new
+    }
+
+    ; An object with place for `capacity` slots after it.
+    define internal i64 @new_object(i64 %parent, i64 %capacity) {
+      %map = call ptr @child_map(i64 %parent)
+      %bytes = mul i64 %capacity, 8
+      %size = add i64 %bytes, 32
+      %object = call ptr @allocate(i64 %size)
+      %slots = getelementptr %Object, ptr %object, i32 1
+      %slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
+      %capacity_place = getelementptr %Object, ptr %object, i32 0, i32 2
+      store ptr %map, ptr %object
+      store ptr %slots, ptr %slots_place
+      store i64 %capacity, ptr %capacity_place
+      %word = ptrtoint ptr %object to i64
+      ret i64 %word
+    }
+
+    define internal i64 @new_closure(ptr %code, ptr %context, i64 %this, i64 %home) {
+      %closure = call ptr @allocate(i64 64)
+      %code_place = getelementptr %Closure, ptr %closure, i32 0, i32 1
+      %context_place = getelementptr %Closure, ptr %closure, i32 0, i32 2
+      %this_place = getelementptr %Closure, ptr %closure, i32 0, i32 3
+      %home_place = getelementptr %Closure, ptr %closure, i32 0, i32 4
+      store ptr @closure_map, ptr %closure
+      store ptr %code, ptr %code_place
+      store ptr %context, ptr %context_place
+      store i64 %this, ptr %this_place
+      store i64 %home, ptr %home_place
+      %word = ptrtoint ptr %closure to i64
+      ret i64 %word
+    }
+
+    ; Gives the object place for `capacity` slots.
+    define internal void @reserve(ptr %object, i64 %count, i64 %capacity) {
+      %slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
+      %capacity_place = getelementptr %Object, ptr %object, i32 0, i32 2
+      %old = load ptr, ptr %slots_place
+      %size = mul i64 %capacity, 8
+      %used = mul i64 %count, 8
+      %new = call ptr @allocate(i64 %size)
+      call void @llvm.memcpy.p0.p0.i64(ptr %new, ptr %old, i64 %used, i1 false)
+      store ptr %new, ptr %slots_place
+      store i64 %capacity, ptr %capacity_place
+      ret void
+    }
+
+    define internal i1 @create(ptr %step, i64 %word, ptr %name, i64 %value) {
+      %kind = call i64 @kind_of(i64 %word)
+      %fixed = icmp eq i64 %kind, 2
+      br i1 %fixed, label %reject, label %open
+    reject:
+      store ptr @fixed_message, ptr @failure
+      ret i1 false
+    open:
+      %object = inttoptr i64 %word to ptr
+      %map = load ptr, ptr %object
+      %known = load ptr, ptr %step
+      %new_place = getelementptr %Step, ptr %step, i32 0, i32 1
+      %same = icmp eq ptr %map, %known
+      br i1 %same, label %add, label %search, !prof !0
+    search:
+      %index = call i64 @index_of(ptr %map, ptr %name)
+      %present = icmp sge i64 %index, 0
+      br i1 %present, label %exists, label %extend
+    exists:
+      store ptr @exists_message, ptr @failure
+      ret i1 false
+    extend:
+      %extended = call ptr @extended(ptr %map, ptr %name)
+      store ptr %map, ptr %step
+      store ptr %extended, ptr %new_place
+      br label %add
+    add:
+      %new = load ptr, ptr %new_place
+      %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
+      %count = load i64, ptr %count_place
+      %capacity_place = getelementptr %Object, ptr %object, i32 0, i32 2
+      %capacity = load i64, ptr %capacity_place
+      %fits = icmp slt i64 %count, %capacity
+      br i1 %fits, label %store, label %grow, !prof !0
+    grow:
+      %twice = mul i64 %count, 2
+      %more = add i64 %twice, 2
+      call void @reserve(ptr %object, i64 %count, i64 %more)
+      br label %store
+    store:
+      %slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
+      %slots = load ptr, ptr %slots_place
+      %place = getelementptr i64, ptr %slots, i64 %count
+      store i64 %value, ptr %place
+      store ptr %new, ptr %object
+      %children_place = getelementptr %Object, ptr %object, i32 0, i32 3
+      %children = load ptr, ptr %children_place
+      %alone = icmp eq ptr %children, null
+      br i1 %alone, label %done, label %parent
+    parent:
+      %epoch = load i64, ptr @epoch
+      %next = add i64 %epoch, 1
+      store i64 %next, ptr @epoch
+      br label %done
+    done:
+      ret i1 true
+    }
+
+    ; What reading a slot of `owner` with this value answers: a Closure becomes a new
+    ; one for `receiver`, with the same slots.
+    define internal i64 @read(i64 %value, i64 %receiver, i64 %owner) {
+      %kind = call i64 @kind_of(i64 %value)
+      %is_closure = icmp eq i64 %kind, 1
+      br i1 %is_closure, label %extract, label %done
+    extract:
+      %stored = inttoptr i64 %value to ptr
+      %code_place = getelementptr %Closure, ptr %stored, i32 0, i32 1
+      %context_place = getelementptr %Closure, ptr %stored, i32 0, i32 2
+      %code = load ptr, ptr %code_place
+      %context = load ptr, ptr %context_place
+      %new = call i64 @new_closure(ptr %code, ptr %context, i64 %receiver, i64 %owner)
+      %map = load ptr, ptr %stored
+      %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
+      %count = load i64, ptr %count_place
+      %empty = icmp eq i64 %count, 0
+      br i1 %empty, label %extracted, label %copy
+    copy:
+      %object = inttoptr i64 %new to ptr
+      %slots_place = getelementptr %Object, ptr %stored, i32 0, i32 1
+      %slots = load ptr, ptr %slots_place
+      %new_slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
+      store ptr %slots, ptr %new_slots_place
+      store ptr %map, ptr %object
+      call void @reserve(ptr %object, i64 %count, i64 %count)
+      br label %extracted
+    extracted:
+      ret i64 %new
+    done:
+      ret i64 %value
+    }
+
+    ; The Closure that a call of `target` runs, or 0. `name` is that of the slot `call`.
+    define internal i64 @callable(i64 %target, ptr %name) {
+      %place = call {i64, i64} @lookup(i64 %target, ptr %name)
+      %owner = extractvalue {i64, i64} %place, 0
+      %absent = icmp eq i64 %owner, 0
+      br i1 %absent, label %itself, label %method
+    itself:
+      %kind = call i64 @kind_of(i64 %target)
+      %is_closure = icmp eq i64 %kind, 1
+      br i1 %is_closure, label %run, label %reject
+    run:
+      ret i64 %target
+    method:
+      %value = call i64 @own(i64 %owner, ptr %name)
+      %value_kind = call i64 @kind_of(i64 %value)
+      %runs = icmp eq i64 %value_kind, 1
+      br i1 %runs, label %bind, label %reject
+    bind:
+      %bound = call i64 @read(i64 %value, i64 %target, i64 %owner)
+      ret i64 %bound
+    reject:
+      store ptr @call_message, ptr @failure
+      ret i64 0
+    }
+
+    define internal i64 @print(i64 %value) {
+      %bit = and i64 %value, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %number, label %object
+    number:
+      %n = ashr i64 %value, 1
+      call i32 (ptr, ...) @printf(ptr @integer_format, i64 %n)
+      br label %done
+    object:
+      %is_null = icmp eq i64 %value, ptrtoint (ptr @null to i64)
+      br i1 %is_null, label %null, label %not_null
+    not_null:
+      %is_true = icmp eq i64 %value, ptrtoint (ptr @true to i64)
+      br i1 %is_true, label %true, label %not_true
+    not_true:
+      %is_false = icmp eq i64 %value, ptrtoint (ptr @false to i64)
+      br i1 %is_false, label %false, label %other
+    null:
+      call i32 @puts(ptr @null_text)
+      br label %done
+    true:
+      call i32 @puts(ptr @true_text)
+      br label %done
+    false:
+      call i32 @puts(ptr @false_text)
+      br label %done
+    other:
+      store ptr @print_message, ptr @failure
+      ret i64 0
+    done:
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    define i32 @main() {
+      call void @GC_init()
+      %answer = call i64 @f0()
+      %finished = icmp ne i64 %answer, 0
+      br i1 %finished, label %success, label %error
+    success:
+      ret i32 0
+    error:
+      %message = load ptr, ptr @failure
+      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr %message)
+      ret i32 1
+    }
+    """

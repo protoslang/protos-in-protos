@@ -1,0 +1,238 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Compiles a canonical tree to LLVM IR, for a program that runs without Protos.
+// Objects, sends and Closures in native code. It must print the same directly in Protos
+// and compiled to an executable.
+
+// The milestone: a factory of counters whose methods change a captured variable, and an
+// object that overrides a method of the one that it delegates to.
+makeCounter: (start) => {
+    n: start
+    {
+        next: () => { n = n + 1 }
+        value: () => n
+        twice: () => { this.next(); this.next() }
+    }
+}
+first: makeCounter(0)
+second: makeCounter(10)
+first.next()
+first.next()
+second.next()
+print(first.value())
+print(second.value())
+print(first.twice())
+double: first { next: () => { super.next(); super.next() } }
+print(double.next())
+print(double.twice())
+print(first.value())
+
+// Slots: creation, reading and assignment, with and without a parent.
+animal: { legs: 4; age: 1; describe: () => legs * 100 + this.age }
+dog: animal { age: 7 }
+print(dog.legs)
+print(dog.describe())
+print(animal.describe())
+dog.age = 8
+print(dog.age)
+print(animal.age)
+print(dog.legs: 3)
+print(dog.describe())
+print(animal.legs)
+empty: {}
+empty.a: 1; empty.b: 2; empty.c: 3; empty.d: 4; empty.e: 5
+print(empty.a * 10000 + empty.b * 1000 + empty.c * 100 + empty.d * 10 + empty.e)
+print((null) { x: 5 }.x)
+print((42) { x: 6 }.x)
+print({ x: null }.x)
+
+// Identity.
+print(dog === dog)
+print(dog == animal)
+print({} === {})
+print(dog != null)
+print(1 == dog)
+
+// The body of an object reads its slots first, then the variables, and then its parents.
+x: 1
+y: 2
+body: { x: 10; sum: x + y; self: this; inner: { x: 20; outer: y } }
+print(body.sum)
+print(body.self === body)
+print(body.inner.outer)
+child: body { more: sum + 1; x = 5 }
+print(child.more)
+print(x)
+added: { this.x: 30; seen: x; x = 31 }
+print(added.seen)
+print(added.x)
+conditional: { if(true) { x = x + 1 }; seen: x }
+print(conditional.seen)
+
+// A slot added to a parent after a send has used its cache.
+grand: { who: () => 1 }
+middle: grand {}
+low: middle {}
+ask: (o) => o.who()
+print(ask(low))
+print(ask(low))
+middle.who: () => 2
+print(ask(low))
+low.who: () => super.who() * 10
+print(ask(low))
+middle.who = () => 3
+print(ask(low))
+grand.who = () => 4
+print(ask(grand))
+print(ask(middle {}))
+
+// One send with several kinds of receiver.
+shapes: (o) => o.area() + o.area()
+square: { side: 3; area: () => side * side }
+circle: { other: 0; side: 2; area: () => side * side * 3 }
+i: 0
+total: 0
+while(i < 6) {
+    total = total + shapes(if(i < 3) { square } else { circle })
+    i = i + 1
+}
+print(total)
+
+// `this` and `super`, also in Closures inside a method and with several levels.
+a: { name: 1; level: () => name; later: () => () => this.level() * 10 + name }
+b: a { name: 2; level: () => super.level() + 100 }
+c: b { name: 3; level: () => { f: () => super.level() + 1000; f() } }
+print(a.level())
+print(b.level())
+print(c.level())
+print(c.later()())
+receiver: () => this
+holder: { get: receiver }
+print(holder.get() === holder)
+
+// A method read from an object keeps its receiver, and each reading is another Closure.
+speak: c.level
+print(speak())
+print(c.level === c.level)
+alias: speak
+print(alias === speak)
+other: { name: 50; again: 0 }
+other.again = a.level
+print(other.name)
+print((other.again)())
+rebound: { name: 9; read: a.level }
+print(rebound.read())
+bound: a.level
+print(bound())
+
+// Closures have slots, which their readings copy.
+counted: () => 7
+counted.times: 3
+print(counted())
+print(counted.times)
+box: { f: counted }
+copy: box.f
+copy.times = 4
+print(copy.times)
+print(box.f.times)
+print(copy())
+print((counted { extra: 1 }).times)
+
+// Objects and Closures with their own `call`.
+callable: { base: 5; call: (n) => base + n }
+print(callable(1))
+print((callable { base: 6 })(1))
+print(callable.call(2))
+print(counted.call())
+counted.call: () => 8
+print(counted())
+
+// Captured variables: shared, one for each call or iteration, and created late.
+pair: (v) => ({ set: (w) => { v = w }; get: () => v })
+p: pair(1)
+q: pair(2)
+p.set(5)
+print(p.get() * 10 + q.get())
+nested: (a) => (b) => (c) => { a = a + 1; a * 100 + b * 10 + c }
+f: nested(1)(2)
+print(f(3))
+print(f(4))
+loop: () => {
+    kept: null
+    index: 0
+    while(index < 3) {
+        local: index * 10
+        previous: kept
+        kept = () => { local = local + 1; if(previous === null) { local } else { local + previous() } }
+        index = index + 1
+    }
+    kept
+}
+chain: loop()
+print(chain())
+print(chain())
+early: () => {
+    g: () => late
+    before: g()
+    late: 5
+    before * 10 + g()
+}
+late: 3
+print(early())
+recursive: (n) => {
+    down: (k) => { if(k == 0) { n } else { down(k - 1) } }
+    down(n)
+}
+print(recursive(5))
+inside: (n) => {
+    if(n > 0) {
+        m: n * 2
+        change: () => { m = m + n }
+        change()
+        change()
+        m
+    }
+}
+print(inside(4))
+swap: () => {
+    value: 1
+    set: (v) => { value = v }
+    (value = 2) * 10 + set(7) + value
+}
+print(swap())
+
+// A bare name is a variable before it is a slot of `this`, once the variable exists.
+shadow: { color: 1; get: () => color; paint: () => { color = color + 1 } }
+print(shadow.get())
+print(shadow.paint())
+print(shadow.color)
+color: 100
+print(shadow.get())
+print(shadow.paint())
+print(shadow.color)
+print(color)
+
+// The value of an assignment is computed after choosing the variable, and can change
+// the object.
+grow: { v: 1; run: () => { v = widen(); v }; widen: () => { this.v1: 1; this.v2: 2; this.v3: 3; this.v1 + v2 + v3 } }
+print(grow.run())
+print(grow.v)
+
+// Methods with missing and further arguments, and more arguments than registers.
+many: { sum: (a, b, c, d, e, g, h) => a + b * 2 + c * 3 + d * 4 + e * 5 + g * 6 + h * 7; second: (a, b) => b }
+print(many.sum(1, 2, 3, 4, 5, 6, 7))
+print(many.second(1))
+print(many.second(1, 2, 3))

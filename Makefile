@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -41,21 +41,47 @@ native:
 	mkdir -p target/native
 	$(PROTOS) src/NativeMain.protos $(PROGRAM) $(EXECUTABLE).ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).ll -o $(EXECUTABLE).o
-	cc $(EXECUTABLE).o -o $(EXECUTABLE)
+	cc $(EXECUTABLE).o -lgc -o $(EXECUTABLE)
 
 test:
 	$(PROTOS) test --project .
 
-# The same program must print the same directly in Protos and compiled to an executable.
-# An Integer that does not fit must end the other one with an Error.
-test-native:
-	$(MAKE) native PROGRAM=tests/Native.protos
+# The parts do not depend on each other, so `make -j4 test-native` runs them at once.
+test-native: test-native-rejected test-native-same test-native-errors test-native-limits
+
+test-native-rejected:
+	$(PROTOS) test --project . --file tests/NativeTest.protos
+
+# The same programs must print the same directly in Protos and compiled to an executable.
+test-native-same: test-native-same-Native test-native-same-NativeObjects
+
+test-native-same-%:
+	$(MAKE) native PROGRAM=tests/$*.protos
+	$(PROTOS) tests/$*.protos > target/native/$*.direct
+	target/native/$* > target/native/$*.compiled
+	cmp target/native/$*.direct target/native/$*.compiled
+
+# Each line of the file has the message of an Error and the program that it must end.
+ERRORS = tests/NativeErrors.txt
+
+test-native-errors: $(addprefix test-native-error-,$(shell seq $$(wc -l < $(ERRORS))))
+
+test-native-error-%:
+	mkdir -p target/native
+	sed -n '$*p' $(ERRORS) | cut -d '|' -f 2- > target/native/Error$*.protos
+	$(MAKE) native PROGRAM=target/native/Error$*.protos
+	! target/native/Error$* 2> target/native/Error$*.message
+	echo "Error: $$(sed -n '$*p' $(ERRORS) | cut -d '|' -f 1)" | cmp - target/native/Error$*.message
+
+# An Integer that does not fit must end the program with an Error, and a program that
+# creates many objects must finish with 16 MB for them.
+test-native-limits:
 	$(MAKE) native PROGRAM=tests/NativeOverflow.protos
-	$(PROTOS) tests/Native.protos > target/native/direct
-	target/native/Native > target/native/compiled
-	cmp target/native/direct target/native/compiled
 	! target/native/NativeOverflow > target/native/overflow
 	echo 4611686018427387902 | cmp - target/native/overflow
+	$(MAKE) native PROGRAM=tests/NativeMemory.protos
+	GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
+	printf '1000\n999\n' | cmp - target/native/memory
 
 # The same program must finish directly in Protos and with this compiler.
 test-library:
@@ -80,7 +106,7 @@ test-conformance:
 benchmark:
 	$(PROTOS) run benchmarks
 
-# The time of 20,000 times `fib(18)`, without Protos.
+# The time of PROGRAM without Protos: 20,000 times `fib(18)`, if it is not given.
 benchmark-native: native
 	bash -c 'time $(EXECUTABLE)'
 
