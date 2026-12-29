@@ -90,7 +90,7 @@ files, which manages the memory of the program. Only a part of Protos works:
 - Integers of up to 63 bits with `+`, `-`, `*`, `div`, `%` and comparisons, Booleans and
   `null`.
 - Strings, with `+`, `==`, `size`, `at` and `each`.
-- Arrays, with `[...]` and `Array(...)`, spread inside them, `size`, `at`, `atPut` and
+- Arrays, with `[...]` and `Array(...)`, `size`, `at`, `atPut` and
   `each`, and also `a[i]` and `a[i] = value`.
 - Maps, with `%{...}` and `Map()`, `size`, `at`, `atPut`, `containsKey`, `atIfAbsent`,
   `remove` and `each`, and also `m[k]` and `m[k] = value`.
@@ -99,15 +99,17 @@ files, which manages the memory of the program. Only a part of Protos works:
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
 - Messages, `this`, `super`, and methods read as values.
+- `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
+- Default values, rest parameters, and spread in any call.
 - Closures anywhere, with the variables that they capture and slots of their own.
 - `^` and `return` in any function, also from the Closures inside it.
 - `Error`, `SlotNotFound`, `InvalidReturn`, `InvalidSuper` and the prototypes that the
-  program makes from them, with `signal` and `handle`, and `ensure`.
+  program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
 The compiler rejects any other program. `IdentityMap`, larger Integers, other numbers, their
 conversion to text, imports, `^` outside a function, the other prototypes of Errors,
-`Error()`, `fail()`, `context`, composition, spread in other calls, rest and default parameters, and the other standard
-messages, such as `freeze`, `concat` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+`context`, composition, named arguments, a default value that creates a variable, and the
+other standard messages, such as `freeze`, `concat` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`.
 
@@ -116,10 +118,9 @@ An Error that nothing handles ends the program with a message, after its cleanup
 
 What is missing also ends the program with a message when it runs, but no handler
 receives it and no cleanup runs: an Integer that does not fit, `print` of an object, the
-module used as an object with `this`, and `Point()` to create an object that delegates to
-`Point`, unless it has its own `call`. That includes objects that delegate to `Array` or
-`Map`. So does a key of a Map with its own `hash`. Spread needs that no variable of the
-program can hide `Array`, and `%{...}` needs the same for `Map`. A recursion that is too deep
+module used as an object with `this`, a call of an object that delegates to `Array`, `Map`
+or an Integer, and `init` of an Integer. So does a key of a Map
+with its own `hash`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
 ends the process without an Error.
 
 ## Development
@@ -135,7 +136,7 @@ must end with an Error or use little memory. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
-`Errors.protos` and `Cleanups.protos` measure what their names say.
+`Errors.protos`, `Cleanups.protos`, `Construction.protos` and `Arguments.protos` measure what their names say.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

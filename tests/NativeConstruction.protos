@@ -1,0 +1,279 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Construction, spread, rest parameters and default values. `make test-native` compares
+//! what this prints directly in Protos and as native code.
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+
+// The name of the prototype of the Error that leaves `body`.
+kindOf: (body) => {
+    Error.handle(() => {
+        SlotNotFound.handle(() => {
+            InvalidReturn.handle(() => { body(); "none" }, (error) => "InvalidReturn")
+        }, (error) => "SlotNotFound")
+    }, (error) => "Error")
+}
+
+// Joins the elements of an Array of Strings.
+joined: (texts) => {
+    text: ""
+    for(part in texts) { text = text + part }
+    text
+}
+
+// ---- Milestone ------------------------------------------------------------------
+
+Point: {
+    init: (x, y: x + 1, ...labels) => {
+        this.x: x
+        this.y: y
+        this.labels: labels
+    }
+    sum: () => x + y
+}
+makePoint: (...given) => Point(...given)
+InvalidPoint: Error {
+    init: (reason) => { this.reason: reason }
+}
+require: (point) => {
+    if(point.sum() > 10) { InvalidPoint("too far").signal() }
+    point
+}
+check("one argument", makePoint(1).sum(), 3)
+check("two arguments", makePoint(1, 5).sum(), 6)
+check("the rest", joined(makePoint(1, 2, "a", "b", "c").labels), "abc")
+check("an Error of its own", InvalidPoint.handle(() => require(makePoint(9, 9)), (error) => error.reason), "too far")
+
+// ---- Default values ---------------------------------------------------------------
+
+add: (a: 1, b: a + 1, c: a + b) => a * 100 + b * 10 + c
+check("no arguments", add(), 123)
+check("defaults see earlier parameters", add(2), 235)
+check("two given", add(2, 5), 257)
+check("all given", add(2, 5, 9), 259)
+check("extra arguments", add(2, 5, 9, 4, 4, 4, 4), 259)
+nullable: (a: 1) => a
+check("null is an argument", nullable(null) === null, true)
+later: (a: 1, b) => if(b === null) { a } else { b }
+check("without a default after one", later(5), 5)
+count: 0
+next: () => { count = count + 1; count }
+once: (a: next()) => a + a
+check("a default runs once", once(), 2)
+check("a default that is not used", once(5), 10)
+check("the count", count, 1)
+first: (a: ^7) => 1
+check("^ in a default", first(), 7)
+check("^ in a default that is not used", first(1), 1)
+closing: (a, b: () => a + 1) => { a = a + 1; b() }
+check("a Closure in a default", closing(1), 3)
+replaced: (a, b: (a = 5)) => a
+check("a default that assigns", replaced(1), 5)
+check("a default that does not assign", replaced(1, 2), 1)
+capturing: (a: 1, b: a) => () => a * 10 + b
+check("captured parameters", capturing(3)(), 33)
+self: { base: 4; m: (a: this.base, b: base) => a + b }
+check("this in a default", self.m(), 8)
+check("a default that signals", kindOf(() => { f: (a: fail(), b: next()) => 1; f() }), "Error")
+check("later defaults do not run", count, 1)
+outerReturn: () => {
+    inner: (a: ^9) => 1
+    inner()
+    1
+}
+check("^ of the outer function in a default", outerReturn(), 9)
+endedReturn: () => (a: ^9) => 1
+check("^ of a function that has ended", kindOf(() => endedReturn()()), "InvalidReturn")
+
+// ---- Rest parameters ------------------------------------------------------------------
+
+rest: (...values) => values
+tail: (a, b: 5, ...values) => values
+check("an empty rest", rest().size(), 0)
+check("a rest", rest(1, 2, 3)[2], 3)
+check("a rest without values", tail(1).size(), 0)
+check("a rest after its parameters", tail(1, 2, 3, 4).size(), 2)
+check("defaults are not in the rest", tail().size(), 0)
+check("each rest is new", rest() === rest(), false)
+check("a rest is frozen", kindOf(() => { rest(1)[0] = 2 }), "Error")
+check("a rest has no new slots", kindOf(() => { values: rest(1); values.x: 2 }), "Error")
+restParent: rest(1)
+restChild: restParent {}
+restChild.x: 2
+check("a rest as a parent", restChild.x, 2)
+total: (...numbers) => {
+    sum: 0
+    for(number in numbers) { sum = sum + number }
+    sum
+}
+check("for over a rest", total(1, 2, 3, 4), 10)
+captured: (...values) => () => values.size()
+check("a captured rest", captured(1, 2)(), 2)
+
+// ---- Spread --------------------------------------------------------------------------
+
+three: (a, b, c) => [a, b, c]
+nothing: []
+some: [1, 2]
+check("spread", total(...some), 3)
+check("an empty spread", total(...nothing), 0)
+check("spreads and values", total(1, ...some, 2, ...some, ...nothing, 3), 12)
+check("a spread that gives too few", three(...some)[2] === null, true)
+check("a default after a spread", add(...[2]), 235)
+hundred: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+hundred = [...hundred, ...hundred, ...hundred, ...hundred, ...hundred]
+hundred = [...hundred, ...hundred]
+check("more arguments than any function has", total(...hundred), 100)
+check("a spread that gives too many", add(...hundred), 111)
+check("a rest spread again", total(...rest(...hundred), 1), 101)
+// The default calls a function that receives other arguments in memory.
+busy: (a, b: total(...hundred, 5), ...values) => b + values.size()
+check("a default before a long rest", busy(1), 105)
+forward: (f, ...given) => f(...given)
+check("forwarding", forward(forward, forward, total, ...hundred), 100)
+order: ""
+mark: (text) => { order = order + text; text }
+joinAll: (...texts) => joined(texts)
+check("the order", joinAll(mark("a"), ...[mark("b"), mark("c")], mark("d")) + order, "abcdabcd")
+growing: [1]
+grow: () => { growing[0] = 5; 1 }
+check("a spread is a copy", total(...growing, grow()), 2)
+receiver: { factor: 3; scale: (...values) => total(...values) * factor }
+check("spread in a message", receiver.scale(...some, 1), 12)
+child: receiver { scale: (...values) => super.scale(...values, 1) }
+check("spread in a super message", child.scale(...some), 12)
+check("spread of something else", kindOf(() => total(...null)), "Error")
+check("spread runs before the name is found", kindOf(() => { o: {}; o.sum(...[fail()]) }), "Error")
+check("a slot that does not exist", kindOf(() => { o: {}; o.sum(...some) }), "SlotNotFound")
+makeArray: Array
+check("Array as a value", makeArray(...hundred, 7)[100], 7)
+check("exact arguments", kindOf(() => some.at(...some)), "Error")
+leavingSpread: () => { total(1, ...[^4]); 1 }
+check("a spread with ^", leavingSpread(), 4)
+
+// ---- Construction -------------------------------------------------------------------
+
+Empty: { kind: "empty" }
+check("without init", Empty().kind, "empty")
+check("each object is new", Empty() === Empty(), false)
+check("too many arguments", kindOf(() => Empty(1)), "Error")
+Ignoring: { init: () => 5; v: 6 }
+check("the result of init is ignored", Ignoring().v, 6)
+Named: Point {
+    init: (name, ...given) => {
+        super.init(...given)
+        this.name: name
+    }
+}
+check("super.init", Named("p", 3, 4).sum(), 7)
+check("super.init with a default", Named("p", 3).sum(), 7)
+check("an object of an object", Point(1, 2)(3, 4).sum(), 7)
+check("an Error in init", kindOf(() => { o: { init: () => fail() }; o() }), "Error")
+leaving: () => {
+    o: { init: () => { [1].each((x) => { ^x }); 2 } }
+    o()
+    3
+}
+check("^ in init", leaving(), 3)
+badInit: { init: 1 }
+check("init that is not a Closure", kindOf(() => badInit()), "Error")
+
+Custom: { construct: (a, b: 2) => a * b }
+check("construct", Custom(5), 10)
+CustomChild: Custom {}
+check("an inherited construct", CustomChild(5, 3), 15)
+Cached: {
+    made: 0
+    construct: (...given) => {
+        Cached.made = Cached.made + 1
+        super.construct(...given)
+    }
+    init: (value) => { this.value: value }
+}
+check("super.construct", Cached(8).value, 8)
+check("super.construct ran once", Cached.made, 1)
+badConstruct: { construct: 1 }
+check("construct that is not a Closure", kindOf(() => badConstruct()), "Error")
+Called: { call: (a) => a + 1; construct: () => 0 }
+check("call before construct", Called(1), 2)
+check("construct as a message", Called.construct(), 0)
+check("the standard construct as a message", Point.construct(1, 2).sum(), 3)
+build: Point.construct
+check("construct as a value", build(1, 3).sum(), 4)
+borrowed: { construct: Range.construct; init: (a) => { this.a: a } }
+check("construct of a range in another object", borrowed(4).a, 4)
+standardInit: {}
+check("the standard init answers this", standardInit.init() === standardInit, true)
+check("the standard init in a value", null.init() === null, true)
+check("construct of null", kindOf(() => null.construct()), "Error")
+check("construct of an Integer", kindOf(() => 5.construct()), "Error")
+check("a call of null", kindOf(() => null()), "Error")
+check("a call of a String", kindOf(() => "a"()), "Error")
+check("a callback that is an object", kindOf(() => [1].each({})), "Error")
+Taking: { init: (value) => { total(value) } }
+check("a callback that constructs", [1, 2].each(Taking).size(), 2)
+changing: {}
+change: () => { changing.construct: (x) => 6; 1 }
+check("arguments run before the names are found", changing(change()), 6)
+
+// ---- Object, Errors and fail -----------------------------------------------------------
+
+plain: Object()
+plain.x: 1
+check("Object()", plain.x, 1)
+derived: Object { y: 2 }
+check("Object {}", derived.y, 2)
+check("Object(1)", kindOf(() => Object(1)), "Error")
+check("Object is frozen", kindOf(() => { Object.z: 1 }), "Error")
+check("Error()", kindOf(() => Error().signal()), "Error")
+check("SlotNotFound()", kindOf(() => SlotNotFound().signal()), "SlotNotFound")
+check("Error(1)", kindOf(() => Error(1)), "Error")
+made: Error()
+check("the same Error", Error.handle(() => made.signal(), (error) => error === made), true)
+check("fail()", kindOf(() => fail()), "Error")
+check("fail(1)", kindOf(() => fail(1)), "Error")
+check("fail with a spread", kindOf(() => fail(...some)), "Error")
+failing: fail
+check("fail as a value", kindOf(failing), "Error")
+check("fail is always the same", fail === failing, true)
+check("each Error is new", Error.handle(fail, (e) => e) === Error.handle(fail, (e) => e), false)
+hidden: () => { fail: () => 5; fail() }
+check("a variable named fail", hidden(), 5)
+hiddenError: () => { Error: 5; fail() }
+check("a variable named Error", kindOf(hiddenError), "Error")
+
+// ---- Ranges ----------------------------------------------------------------------------
+
+check("a range", Range(1, 4).stop, 4)
+check("an inverted range", Range(4, 1).stop, 1)
+check("a range from InvertedRange", InvertedRange(1, 4).stop, 4)
+check("a range with a spread", Range(...[2, 6]).start, 2)
+check("construct of a range", Range.construct(1, 4).stop, 4)
+check("a derived range", kindOf(() => { r: Range {}; r(0, 1) }), "Error")
+Sized: Range { init: (size) => { this.start: 0; this.stop: size } }
+steps: 0
+for(i in Sized(4)) { steps = steps + i }
+check("a derived range with init", steps, 6)
+late: Range {}
+late.init(0, 3)
+check("init of a range", late.stop, 3)
+check("init freezes a range", kindOf(() => { late.x: 1 }), "Error")
+check("init of Range", kindOf(() => Range.init(0, 1)), "Error")
+check("a range with one argument", kindOf(() => Range(1)), "Error")
+check("a range with a spread of three", kindOf(() => Range(1, 2, ...[3])), "Error")
+check("a range of a range", kindOf(() => { r: Range(0, 1); r(0, 1) }), "Error")

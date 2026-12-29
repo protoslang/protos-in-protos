@@ -50,6 +50,7 @@ tests: [
         rejects("Array = 1", "the name Array")
         rejects("Map = 1", "the name Map")
         rejects("Error = 1", "the name Error")
+        rejects("fail = 1", "the name fail")
         rejects("f: () => { Range = 1 }; Range: 2", "the name Range")
     }),
     Test("rejects creating a variable twice", () => {
@@ -86,10 +87,11 @@ tests: [
         rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("b: () => 1; true.ifTrue(b)", "a block that is not written in place")
         rejects("print(1, 2)", "this number of arguments for print")
-        rejects("f: (...a) => 1", "a rest parameter or a default value")
-        rejects("f: (a: 1) => 1", "a rest parameter or a default value")
-        rejects("f: (a) => a; f(...f)", "Spread")
-        rejects("Array: (a) => a; [...Array]", "Spread")
+        rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")
+        rejects("f: (a: b, b: 1) => a", "the name b")
+        rejects("print(...[1])", "Spread")
+        rejects("7.div(...[1])", "Spread")
+        rejects("f: (a) => a; f(a: 1)", "Named")
         rejects("f: () => %{}; Map: 1", "a Map where a variable can hide its name")
         rejects("[a: 1]", "Named")
         rejects("^ 1", "^ outside a function")

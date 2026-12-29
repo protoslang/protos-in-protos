@@ -21,8 +21,9 @@
 //! slots share. A map has its last slot, and the map without it is `previous`. The maps
 //! with one more slot are a list: `extended` is the first one, and `sibling` the next.
 //! The `kind` of a map is 1 in Closures, 2 in objects whose slots cannot change, 3 in
-//! Arrays, 4 in Maps of the program, and 0 in the others. Freezing an object adds to its map a slot that has no
-//! place, so objects with the same slots still share the map.
+//! Arrays, 7 in frozen Arrays, 4 in Maps of the program, and 0 in the others. Freezing an
+//! object adds to its map a slot that has no place, so objects with the same slots still
+//! share the map.
 //!
 //! The octets of a String, in UTF-8, come after it. When it has as many octets as
 //! scalars, all are ASCII, and the position of a scalar is that of its octet. Every
@@ -37,6 +38,9 @@
 //! added. The number of each one, from 1, is in `positions`, which has twice as many places
 //! as there are for entries, a power of two: in the place that its hash says, or in the next
 //! free one. A removed entry keeps its place, with the key 0, until there is no place left.
+//!
+//! A function receives `@width` arguments in registers. When a spread gives more, all of them
+//! are in `@given`, until another function is called.
 //!
 //! Every object comes from `@allocate`, except Strings and `positions`.
 //!
@@ -76,6 +80,7 @@ text: """
     @empty_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr null }
     @array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 3, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @frozen_array_map = internal constant %Map { i64 ptrtoint (ptr @array to i64), i64 7, ptr null, ptr null, i64 0, ptr null, ptr null }
     @table_map = internal global %Map { i64 ptrtoint (ptr @table to i64), i64 4, ptr null, ptr null, i64 0, ptr null, ptr null }
     @error_map = internal global %Map { i64 ptrtoint (ptr @error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @string_map = internal constant %Map { i64 ptrtoint (ptr @string to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
@@ -96,6 +101,7 @@ text: """
     @epoch = internal global i64 1
     @destination = internal global i64 0
     @carried = internal global i64 0
+    @given = internal global ptr null
     @failure_step = internal global %Step zeroinitializer
     @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
     @null_text = private constant [5 x i8] c"null\\00"
@@ -241,6 +247,15 @@ text: """
       ret i64 %kind
     }
 
+    ; Whether the slots, and the elements of an Array, cannot change.
+    define internal i1 @is_frozen(i64 %word) {
+      %kind = call i64 @kind_of(i64 %word)
+      %object = icmp eq i64 %kind, 2
+      %array = icmp eq i64 %kind, 7
+      %frozen = or i1 %object, %array
+      ret i1 %frozen
+    }
+
     ; The position of a slot in the objects with this map, or -1.
     define internal i64 @index_of(ptr %first, ptr %name) {
     start:
@@ -334,8 +349,7 @@ text: """
       call void @fail_as(ptr %name, i64 ptrtoint (ptr @error to i64))
       ret i1 false
     found:
-      %kind = call i64 @kind_of(i64 %receiver)
-      %frozen = icmp eq i64 %kind, 2
+      %frozen = call i1 @is_frozen(i64 %receiver)
       br i1 %frozen, label %reject, label %open
     reject:
       call void @fail(ptr @frozen_message)
@@ -493,10 +507,11 @@ text: """
       ret void
     }
 
+    ; Adds a slot to an object. The step remembers the map of an object that could have it.
     define internal i1 @create(ptr %step, i64 %word, ptr %name, i64 %value) {
-      %kind = call i64 @kind_of(i64 %word)
-      %fixed = icmp eq i64 %kind, 2
-      br i1 %fixed, label %reject, label %open
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %reject, label %open
     reject:
       call void @fail(ptr @fixed_message)
       ret i1 false
@@ -510,6 +525,10 @@ text: """
       %same = icmp eq ptr %map, %known
       br i1 %same, label %add, label %search, !prof !0
     search:
+      %kind = call i64 @kind_of(i64 %word)
+      %fixed = call i1 @is_frozen(i64 %word)
+      br i1 %fixed, label %reject, label %look
+    look:
       %index = call i64 @index_of(ptr %map, ptr %name)
       %present = icmp sge i64 %index, 0
       br i1 %present, label %exists, label %extend
@@ -585,41 +604,72 @@ text: """
       ret i64 %value
     }
 
-    ; The Closure that a call of `target` runs, or 0, and whether it is a method, 1 or 0.
-    ; `name` is that of the slot `call`.
-    define internal {i64, i64} @callable(i64 %target, ptr %name) {
-      %place = call {i64, i64} @lookup(i64 %target, ptr %name)
-      %owner = extractvalue {i64, i64} %place, 0
-      %absent = icmp eq i64 %owner, 0
-      br i1 %absent, label %itself, label %method
-    itself:
+    ; The Closure that a call of `target` runs, or 0, and the object where it was found as a
+    ; method, which is 0 when `target` runs itself. The names are those of the slots `call`
+    ; and `construct`. The site remembers the slot for objects with the same map.
+    define internal {i64, i64} @callable(ptr %site, i64 %target, ptr %call, ptr %construct) {
+      %map = call ptr @map_of(i64 %target)
+      %known_map = load ptr, ptr %site
+      %same_map = icmp eq ptr %map, %known_map
+      %epoch = load i64, ptr @epoch
+      %epoch_place = getelementptr %Site, ptr %site, i32 0, i32 1
+      %known_epoch = load i64, ptr %epoch_place
+      %same_epoch = icmp eq i64 %epoch, %known_epoch
+      %known = and i1 %same_map, %same_epoch
+      br i1 %known, label %method, label %search
+    search:
+      %place = call {i64, i64} @lookup(i64 %target, ptr %call)
+      %caller = extractvalue {i64, i64} %place, 0
+      %absent = icmp eq i64 %caller, 0
+      br i1 %absent, label %standard, label %found
+    standard:
       %kind = call i64 @kind_of(i64 %target)
       %is_closure = icmp eq i64 %kind, 1
-      br i1 %is_closure, label %run, label %other
-    run:
+      br i1 %is_closure, label %itself, label %object
+    itself:
       %function = insertvalue {i64, i64} zeroinitializer, i64 %target, 0
       ret {i64, i64} %function
-    other:
-      %constructs = call i1 @constructs(i64 %target)
-      %reason = select i1 %constructs, ptr @call_message, ptr @value_message
-      call void @fail(ptr %reason)
+    object:
+      %maker_place = call {i64, i64} @lookup(i64 %target, ptr %construct)
+      %maker = extractvalue {i64, i64} %maker_place, 0
+      %unknown = icmp eq i64 %maker, 0
+      br i1 %unknown, label %limit, label %found
+    limit:
+      call void @fail(ptr @call_message)
       ret {i64, i64} zeroinitializer
+    found:
+      %slot = phi {i64, i64} [ %place, %search ], [ %maker_place, %object ]
+      %slot_owner = extractvalue {i64, i64} %slot, 0
+      %slot_index = extractvalue {i64, i64} %slot, 1
+      %own = icmp eq i64 %slot_owner, %target
+      %remembered = select i1 %own, i64 0, i64 %slot_owner
+      call i1 @remember(ptr %site, i64 %target, i64 %remembered, i64 %slot_index)
+      br label %method
     method:
-      %value = call i64 @own(i64 %owner, ptr %name)
+      %owner_place = getelementptr %Site, ptr %site, i32 0, i32 2
+      %index_place = getelementptr %Site, ptr %site, i32 0, i32 3
+      %known_owner = load i64, ptr %owner_place
+      %index = load i64, ptr %index_place
+      %is_own = icmp eq i64 %known_owner, 0
+      %owner = select i1 %is_own, i64 %target, i64 %known_owner
+      %owner_object = inttoptr i64 %owner to ptr
+      %slots_place = getelementptr %Object, ptr %owner_object, i32 0, i32 1
+      %slots = load ptr, ptr %slots_place
+      %value_place = getelementptr i64, ptr %slots, i64 %index
+      %value = load i64, ptr %value_place
       %value_kind = call i64 @kind_of(i64 %value)
       %runs = icmp eq i64 %value_kind, 1
-      br i1 %runs, label %bind, label %reject
-    bind:
-      %bound = call i64 @read(i64 %value, i64 %target, i64 %owner)
-      %first = insertvalue {i64, i64} zeroinitializer, i64 %bound, 0
-      %answer = insertvalue {i64, i64} %first, i64 1, 1
-      ret {i64, i64} %answer
+      br i1 %runs, label %answer, label %reject
+    answer:
+      %first = insertvalue {i64, i64} zeroinitializer, i64 %value, 0
+      %both = insertvalue {i64, i64} %first, i64 %owner, 1
+      ret {i64, i64} %both
     reject:
       call void @fail(ptr @method_message)
       ret {i64, i64} zeroinitializer
     }
 
-    ; Whether calling an object without a slot `call` creates another one.
+    ; Whether the standard `construct` can create an object with this parent.
     define internal i1 @constructs(i64 %word) {
       %bit = and i64 %word, 1
       %integer = icmp ne i64 %bit, 0
@@ -704,17 +754,63 @@ text: """
       ret i1 true
     }
 
-    ; An Array with the arguments of a function. `length` is an Integer of the program.
-    define internal i64 @array_of(i64 %length, ptr %arguments) {
-      %count = ashr i64 %length, 1
+    ; An Array with the arguments of a function after the first `skipped`. `length` is the
+    ; word with their number, and `registers` has those that are in registers.
+    define internal i64 @array_of(i64 %length, ptr %registers, i64 %skipped) {
+      %all = lshr i64 %length, 1
+      %width = load i64, ptr @width
+      %fits = icmp ule i64 %all, %width
+      %memory = load ptr, ptr @given
+      %source = select i1 %fits, ptr %registers, ptr %memory
+      %first = getelementptr i64, ptr %source, i64 %skipped
+      %left = sub i64 %all, %skipped
+      %some = icmp sgt i64 %left, 0
+      %count = select i1 %some, i64 %left, i64 0
       %word = call i64 @new_array(i64 %count)
       %array = inttoptr i64 %word to ptr
       %elements = getelementptr %Array, ptr %array, i32 1
       %size_place = getelementptr %Array, ptr %array, i32 0, i32 2
       %bytes = mul i64 %count, 8
-      call void @llvm.memcpy.p0.p0.i64(ptr %elements, ptr %arguments, i64 %bytes, i1 false)
+      call void @llvm.memcpy.p0.p0.i64(ptr %elements, ptr %first, i64 %bytes, i1 false)
       store i64 %count, ptr %size_place
       ret i64 %word
+    }
+
+    ; The same, frozen.
+    define internal i64 @rest_of(i64 %length, ptr %registers, i64 %skipped) {
+      %word = call i64 @array_of(i64 %length, ptr %registers, i64 %skipped)
+      %array = inttoptr i64 %word to ptr
+      store ptr @frozen_array_map, ptr %array
+      ret i64 %word
+    }
+
+    ; The elements of a new Array, with null after them up to the width.
+    define internal ptr @padded(i64 %word) {
+      %array = inttoptr i64 %word to ptr
+      %elements_place = getelementptr %Array, ptr %array, i32 0, i32 1
+      %elements = load ptr, ptr %elements_place
+      %size_place = getelementptr %Array, ptr %array, i32 0, i32 2
+      %size = load i64, ptr %size_place
+      %width = load i64, ptr @width
+      %enough = icmp uge i64 %size, %width
+      br i1 %enough, label %done, label %copy
+    done:
+      ret ptr %elements
+    copy:
+      %bytes = mul i64 %width, 8
+      %new = call ptr @allocate(i64 %bytes)
+      %used = mul i64 %size, 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %new, ptr %elements, i64 %used, i1 false)
+      br label %loop
+    loop:
+      %index = phi i64 [ %size, %copy ], [ %next, %loop ]
+      %place = getelementptr i64, ptr %new, i64 %index
+      store i64 ptrtoint (ptr @null to i64), ptr %place
+      %next = add i64 %index, 1
+      %ended = icmp eq i64 %next, %width
+      br i1 %ended, label %padded, label %loop
+    padded:
+      ret ptr %new
     }
 
     ; Whether `each` accepts the value, which is null or 0. `name` is that of the slot `call`.
@@ -1020,7 +1116,8 @@ text: """
     ; The size of an Array.
     define internal i64 @length(i64 %word) {
       %kind = call i64 @kind_of(i64 %word)
-      %is_array = icmp eq i64 %kind, 3
+      %open_kind = and i64 %kind, 3
+      %is_array = icmp eq i64 %open_kind, 3
       br i1 %is_array, label %answer, label %reject
     answer:
       %array = inttoptr i64 %word to ptr

@@ -55,7 +55,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/$*.protos
@@ -86,7 +86,7 @@ test-native-limits:
 	@echo "passed: tests/NativeOverflow.protos"
 	@$(MAKE) -s native PROGRAM=tests/NativeMemory.protos
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
-	@printf '1000\n999\n' | cmp - target/native/memory
+	@printf '1000\n999\n1000000\n' | cmp - target/native/memory
 	@echo "passed: tests/NativeMemory.protos"
 	@$(MAKE) -s native PROGRAM=tests/NativeTexts.protos
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts

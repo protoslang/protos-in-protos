@@ -16,11 +16,12 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Array`, `Map`, `String`, `Range`, `InvertedRange` and the prototypes of Errors exist
+//! `Object`, `Array`, `Map`, `String`, `Range`, `InvertedRange` and the prototypes of Errors exist
 //! already, without slots. Here, `Runtime` is not an object: each of its messages is a
 //! function of `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an
 //! Error unless its condition is true, and `support` ends the program. `count` is the
 //! number of arguments that the method received, and `arguments` is an Array with them.
+//! `initialize` sends `init` with the same arguments to an object, and answers the object.
 //! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
 //! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
 //! `leave` continues to there.
@@ -53,6 +54,10 @@ text: """
     calling: (block) => () => block()
     runnable: (block) => if(Runtime.isPlain(block)) { block } else { calling(block) }
 
+    fail: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        signal(Error {})
+    }
     Error.signal: () => {
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         Runtime.require(delegates(this, Error), "an Error was expected")
@@ -79,7 +84,7 @@ text: """
     Runtime.freeze(InvalidSuper)
 
     // What leaves `cleanup` replaces what was leaving this Closure.
-    Runtime.object().ensure: (cleanup) => {
+    Object.ensure: (cleanup) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         Runtime.require(Runtime.isClosure(this) && Runtime.isClosure(cleanup), "a Closure was expected")
         answer: Runtime.attempt(runnable(this))
@@ -89,9 +94,19 @@ text: """
         if(Runtime.isLeft(answer)) { Runtime.leave(destination, carried) }
         answer
     }
-    Runtime.freeze(Runtime.object())
+    // The standard `call` sends this to anything that is not a Closure.
+    Object.construct: () => {
+        Runtime.require(!Runtime.isClosure(this), "a Closure cannot construct")
+        Runtime.require(Runtime.constructs(this), "this value cannot be called")
+        Runtime.initialize(this {})
+    }
+    Object.init: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        this
+    }
+    Runtime.freeze(Object)
 
-    Array.call: () => {
+    Array.construct: () => {
         Runtime.support(this === Array, "calling this value is not supported yet")
         Runtime.arguments()
     }
@@ -109,6 +124,7 @@ text: """
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
         size: Runtime.length(this)
         Runtime.require((0 <= index) && (index < size), "the index is out of range")
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
         Runtime.replace(this, index, value)
     }
     // The block can change the Array, so this visits a copy.
@@ -126,7 +142,7 @@ text: """
     }
     Runtime.freeze(Array)
 
-    Map.call: () => {
+    Map.construct: () => {
         Runtime.support(this === Map, "calling this value is not supported yet")
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         Runtime.newTable()
@@ -212,15 +228,24 @@ text: """
     }
     Runtime.freeze(String)
 
-    Range.call: (first, last) => {
-        Runtime.support(this === Range, "calling this value is not supported yet")
+    Range.construct: (first, last) => {
+        if(this !== Range) { return super.construct(...Runtime.arguments()) }
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
         Runtime.require(Runtime.isInteger(first), "an Integer was expected")
         if(first <= last) {
             Runtime.freeze(Range { start: first; stop: last })
         } else {
-            InvertedRange(first, last)
+            InvertedRange.construct(first, last)
         }
+    }
+    Range.init: (first, last) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(Runtime.parent(this) === Range, "only a new range can receive init")
+        Runtime.require(Runtime.isInteger(first), "an Integer was expected")
+        Runtime.require(first <= last, "the limits of this range are in the wrong order")
+        this.start: first
+        this.stop: last
+        Runtime.freeze(this)
     }
     Range.each: (block) => this.eachStep(1, block)
     Range.eachStep: (step, block) => {
@@ -234,15 +259,24 @@ text: """
     }
     Runtime.freeze(Range)
 
-    InvertedRange.call: (first, last) => {
-        Runtime.support(this === InvertedRange, "calling this value is not supported yet")
+    InvertedRange.construct: (first, last) => {
+        if(this !== InvertedRange) { return super.construct(...Runtime.arguments()) }
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
         Runtime.require(Runtime.isInteger(first), "an Integer was expected")
         if(first >= last) {
             Runtime.freeze(InvertedRange { start: first; stop: last })
         } else {
-            Range(first, last)
+            Range.construct(first, last)
         }
+    }
+    InvertedRange.init: (first, last) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(Runtime.parent(this) === InvertedRange, "only a new range can receive init")
+        Runtime.require(Runtime.isInteger(first), "an Integer was expected")
+        Runtime.require(first >= last, "the limits of this range are in the wrong order")
+        this.start: first
+        this.stop: last
+        Runtime.freeze(this)
     }
     InvertedRange.each: (block) => this.eachStep(-1, block)
     InvertedRange.eachStep: (step, block) => {
