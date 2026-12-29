@@ -138,11 +138,11 @@ compile: (path, read) => {
     if(Specifiers.fileName(path) == Specifiers.initializer) { unsupported("a " + Specifiers.initializer) }
     // An unsupported program can have left its function here.
     current = null
-    functions = []
-    sites = []
+    functions = newCollector()
+    sites = newCollector()
     messages = %{}
     slotNames = %{}
-    lists = []
+    lists = newCollector()
     usesNames = false
     strings = %{}
     width = 0
@@ -380,7 +380,24 @@ errorWord: wordOf("@error")
 
 numbered: (prefix, number) => prefix + Text.decimal(number)
 
-addLine: (line) => { current.lines = [...current.lines, line] }
+// Collects the items of a list that can be long. The buffer doubles, because adding an item
+// to an Array copies it every time.
+newCollector: () => {
+    buffer: [null]
+    count: 0
+    {
+        add: (item) => {
+            if(count == buffer.size()) { buffer = [...buffer, ...buffer] }
+            buffer[count] = item
+            count = count + 1
+        }
+        replace: (index, item) => { buffer[index] = item }
+        size: () => count
+        toArray: () => Arrays.take(buffer, count)
+    }
+}
+
+addLine: (line) => { current.lines.add(line) }
 emit: (instruction) => addLine("  " + instruction)
 
 newName: (prefix) => {
@@ -470,35 +487,35 @@ continueWith: (word) => {
 
 moduleText: () => {
     calling: callValueText()
-    codes: Arrays.map(functions, functionText)
-    texts: [Runtime.text]
+    codes: Arrays.map(functions.toArray(), functionText)
+    texts: newCollector()
+    texts.add(Runtime.text)
     for(module in modules) {
         code: numbered("{ ptr @body", module.number)
         map: "%Map { i64 " + objectWord + ", i64 10, ptr null, ptr null, i64 0, ptr null, ptr null }"
-        texts = [...texts, recordOf(module) + " = internal global %Module " + code + ", i64 0, " + map + " }"]
+        texts.add(recordOf(module) + " = internal global %Module " + code + ", i64 0, " + map + " }")
         if(!module.repeats) {
             type: "[" + Text.decimal(module.names.size() + 1) + " x i64]"
-            texts = [...texts, numbered("@context", module.number) + " = internal global " + type + " zeroinitializer"]
+            texts.add(numbered("@context", module.number) + " = internal global " + type + " zeroinitializer")
         }
     }
-    for(index, 0, sites.size()) {
-        texts = [...texts, numbered("@s", index) + " = internal global " + sites[index] + " zeroinitializer"]
+    siteTypes: sites.toArray()
+    for(index, 0, siteTypes.size()) {
+        texts.add(numbered("@s", index) + " = internal global " + siteTypes[index] + " zeroinitializer")
     }
-    for(index, 0, lists.size()) { texts = [...texts, numbered("@l", index) + " = internal constant " + lists[index]] }
+    constants: lists.toArray()
+    for(index, 0, constants.size()) { texts.add(numbered("@l", index) + " = internal constant " + constants[index]) }
     entries: []
     slotNames.each((name, global) => { entries = [...entries, "%Name { i64 " + stringWord(name) + ", ptr " + global + " }"] })
     count: Text.decimal(entries.size())
-    texts = [
-        ...texts,
-        "@names = internal constant [" + count + " x %Name] [ " + Text.join(entries, ", ") + " ]",
-        "@name_count = internal constant i64 " + count
-    ]
+    texts.add("@names = internal constant [" + count + " x %Name] [ " + Text.join(entries, ", ") + " ]")
+    texts.add("@name_count = internal constant i64 " + count)
     messages.each((key, message) => {
-        texts = [...texts, failureText(numbered("@m", message.position), message.failure)]
+        texts.add(failureText(numbered("@m", message.position), message.failure))
     })
-    strings.each((text, position) => { texts = [...texts, stringText(numbered("@t", position), text)] })
-    texts = [
-        ...texts,
+    strings.each((text, position) => { texts.add(stringText(numbered("@t", position), text)) })
+    Text.join([
+        ...texts.toArray(),
         ...codes,
         installedText("@signal", "@signaler", ["%error"]),
         installedText("@work", "@worker", []),
@@ -506,8 +523,7 @@ moduleText: () => {
         applyText(),
         calling,
         "@width = internal constant i64 " + Text.decimal(width)
-    ]
-    Text.join(texts, "\n") + "\n"
+    ], "\n") + "\n"
 }
 
 failureText: (name, reason) => {
@@ -602,13 +618,18 @@ stringText: (name, text) => {
     size: Text.decimal(octets.size())
     sizes: "i64 " + size + ", i64 " + Text.decimal(text.size())
     type: "[" + size + " x i8]"
-    written: []
-    for(octet in octets) { written = [...written, "\\" + digits[octet.div(16)] + digits[octet % 16]] }
+    // The octet of `\` and two digits for each one.
+    written: Encoding.UTF8.encode("")
+    for(octet in octets) {
+        written.add(92)
+        written.add(digits[octet.div(16)])
+        written.add(digits[octet % 16])
+    }
     name + " = private constant { %String, " + type + " } { %String { ptr @string_map, " + sizes + " }, " +
-        type + " c\"" + Text.join(written, "") + "\" }"
+        type + " c\"" + Encoding.UTF8.decode(written) + "\" }"
 }
 
-digits: "0123456789ABCDEF"
+digits: Encoding.UTF8.encode("0123456789ABCDEF")
 
 // What comes before the code of a function: where its parameters are, if some call needs it.
 prefixOf: (function) => {
@@ -639,7 +660,7 @@ prefixWith: (function, parameters) => {
 newList: (type, elements) => {
     count: Text.decimal(elements.size())
     array: "[" + count + " x " + type + "]"
-    lists = [...lists, "{ i64, " + array + " } { i64 " + count + ", " + array + " [ " + Text.join(elements, ", ") + " ] }"]
+    lists.add("{ i64, " + array + " } { i64 " + count + ", " + array + " [ " + Text.join(elements, ", ") + " ] }")
     numbered("@l", lists.size() - 1)
 }
 
@@ -659,9 +680,9 @@ functionText: (function) => {
                 numbered("  store i64 %a", index) + ", ptr " + place
             ]
         }
-        function.lines[function.gathered] = Text.join(stored, "\n")
+        function.lines.replace(function.gathered, Text.join(stored, "\n"))
     }
-    for(call in function.calls) { function.lines[call.line] = callText(call.text, call.arguments, call.other) }
+    for(call in function.calls) { function.lines.replace(call.line, callText(call.text, call.arguments, call.other)) }
     ends: function.rejections
     function.failures.each((position, reject) => {
         ends = [...ends, numbered("fail", position) + ":", "  " + reject, "  br label %left"]
@@ -680,7 +701,7 @@ functionText: (function) => {
     }
     Text.join([
         "define internal i64 " + function.name + "(" + Text.join(accepted, ", ") + ")" + prefixOf(function) + " {",
-        ...function.lines,
+        ...function.lines.toArray(),
         ...ends,
         "left:",
         ...left,
@@ -700,7 +721,7 @@ compileFunction: (global, closure, body) => {
     function: {
         name: global
         parameters: formals
-        lines: []
+        lines: newCollector()
         count: 0
         label: null
         outer: captured
@@ -717,7 +738,7 @@ compileFunction: (global, closure, body) => {
         forwards: false
         labels: null
     }
-    functions = [...functions, function]
+    functions.add(function)
     current = function
     if(module.owner == "std") {
         Unsupported.handle(() => compileCode(closure, body), (error) => { rejectWhenRun(function, error.what) })
@@ -729,7 +750,10 @@ compileFunction: (global, closure, body) => {
 
 // Changes the code of a function to a failure that ends the program.
 rejectWhenRun: (function, what) => {
-    function.lines = ["start:", "  call void @stop(ptr " + messageOf(limit(what + " is not supported yet")) + ")", "  unreachable"]
+    function.lines = newCollector()
+    function.lines.add("start:")
+    function.lines.add("  call void @stop(ptr " + messageOf(limit(what + " is not supported yet")) + ")")
+    function.lines.add("  unreachable")
     function.calls = []
     function.gathered = null
     function.failures = %{}
@@ -1193,7 +1217,7 @@ field: (type, address, position) => {
 }
 
 newSite: (type) => {
-    sites = [...sites, type]
+    sites.add(type)
     numbered("@s", sites.size() - 1)
 }
 
@@ -1333,7 +1357,7 @@ compileWhile: (test, body) => {
     words: [...wordsOf(variables), last]
     for(index, 0, registers.size()) {
         value: phi("i64", before[index], start, words[index], current.label)
-        current.lines[line + index] = "  " + registers[index] + " = " + value
+        current.lines.replace(line + index, "  " + registers[index] + " = " + value)
     }
     jump(loop)
     restore(variables, after)
@@ -2001,7 +2025,7 @@ rules["Compose"] = (node) => {
     count: Text.decimal(names.size())
     reserved: "null"
     if(names.size() > 0) {
-        lists = [...lists, "[" + count + " x ptr] [ " + Text.join(names, ", ") + " ]"]
+        lists.add("[" + count + " x ptr] [ " + Text.join(names, ", ") + " ]")
         reserved = numbered("@l", lists.size() - 1)
     }
     operands: "i64 " + current.receiver + ", i64 " + source + ", ptr " + reserved + ", i64 " + count

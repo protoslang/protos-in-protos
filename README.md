@@ -174,7 +174,7 @@ must end with an Error or use little memory, also with Tasks that wait. When all
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
-and does the same with a small program. It takes about two minutes. `make benchmark-native` measures `fib` as
+and does the same with a small program. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos` and `Futures.protos` measure what
