@@ -25,6 +25,7 @@ Maps: import("./Maps.protos")
 Matching: import("./Matching.protos")
 Errors: import("./Errors.protos")
 Futures: import("./Futures.protos")
+Parallel: import("./Parallel.protos")
 
 isBoolean: (value) => (value === true) || (value === false)
 
@@ -224,6 +225,10 @@ define(Objects.errors, Errors.isError, "handle", 2, Errors.handle)
 // ---- Futures -------------------------------------------------------------
 
 define(Objects.root, Objects.isClosure, "future", 0, Futures.start)
+Objects.createSlot(Objects.root, "parallel", Objects.forwarding((receiver, packet) => {
+    Objects.require(Objects.isClosure(receiver) && (packet.named === null))
+    Parallel.start(receiver, packet.positional, packet.module)
+}))
 define(Objects.futures, Futures.isFuture, "value", 0, Futures.valueOf)
 define(Objects.futures, Futures.isFuture, "then", 1, Futures.andThen)
 define(Objects.futures, Futures.isFuture, "cancel", 0, Futures.cancel)

@@ -27,6 +27,7 @@ Standard: import("./Standard.protos")
 Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
+Parallel: import("./Parallel.protos")
 Printer: import("./Printer.protos")
 Variables: import("./Variables.protos")
 
@@ -534,6 +535,8 @@ compileCode: (node) => {
     current = outerCurrent
     captured = outerCaptured
     homeNeeded: usesHome
+    written: node
+    compiledModule: compiling
     usesHome = outerUsesHome || homeNeeded
     plain: Arrays.all(formals, (parameter) => !parameter.rest && (parameter.default === null))
     count: null
@@ -552,6 +555,8 @@ compileCode: (node) => {
         template: initial
         needsHome: homeNeeded
         native: null
+        tree: written
+        module: compiledModule
     }
 }
 
@@ -588,6 +593,32 @@ rules["Sequence"] = (node) => {
     }
 }
 
+// ---- Parallel ------------------------------------------------------------
+
+/// The modules of a worker, which has only `sources`, a Map from "owner:path" to a
+/// text, or null for a file that cannot be read. It calls `miss` with the key of
+/// another one.
+newWorkerLoader: (sources, miss) => {
+    read: (owner, path) => {
+        key: owner + ":" + path
+        if(!sources.containsKey(key)) { miss(key) }
+        Objects.require(sources[key] !== null)
+        sources[key]
+    }
+    loader: Modules.newLoader(read, (module, text) => runModule(module, text, null))
+    loader.sources = sources
+    loader
+}
+
+/// Compiles the tree of a Closure of another domain, written in the file `path` of
+/// `owner`.
+compileProjected: (tree, loader, owner, path) => {
+    compiling = Modules.newModule(loader, owner, path)
+    current = layoutOf(preludeScope)
+    captured = current
+    Objects.newFunction(compileCode(tree), preludeScope, null, null, null)
+}
+
 // ---- Prelude -------------------------------------------------------------
 
 freeze: (object) => {
@@ -603,3 +634,9 @@ Standard.prelude.slots["import"] = Modules.importer
 Standard.prelude.slots.each((name, value) => { freeze(value) })
 freeze(Objects.bytes)
 freeze(Standard.prelude)
+
+Parallel.register(Standard.prelude)
+Parallel.register(Objects.bytes)
+Standard.facilities.each((path, facilities) => {
+    facilities.each((name, facility) => { Parallel.register(facility) })
+})

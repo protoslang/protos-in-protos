@@ -1262,6 +1262,58 @@ tests: [
         }
         fails(Error, "o: Array { construct: Map.slotValue(\"construct\") }; o()")
     }),
+    Test("parallel runs a Closure in another domain", () => {
+        expect("((n) => n + 1).parallel(84).value()", 85)
+        expect("((a, b: a + 1) => b).parallel(1).value()", 2)
+        expect("((f, x) => f(x)).parallel((x) => x * 2, 21).value()", 42)
+        expect("(() => ((x) => x + 1).parallel(1).value()).parallel().value()", 2)
+        expect("(() => (() => 3).future().value()).parallel().value()", 3)
+        expect("f: () => 1; a: f.parallel(); b: f.parallel(); Future.all(a, b).value().size()", 2)
+        fails(Error, "o: { p: f }; f: () => 1; 1.parallel()")
+        fails(Error, "[1, 2].slotValue(\"size\").parallel().value()")
+    }),
+    Test("a Closure that crosses finds only the prelude", () => {
+        fails(SlotNotFound, "x: 1; (() => x).parallel().value()")
+        expect("o: { m: () => (() => this === null).parallel().value() }; o.m()", true)
+        expect("o: { m: () => { ((f) => { f(); 2 }).parallel(() => { ^1 }).value() } }; o.m()", 2)
+        expect("f: () => 1; f.note: 7; ((g) => g.note).parallel(f).value()", 7)
+    }),
+    Test("values cross parallel as copies of one graph", () => {
+        expect("a: [1]; r: ((b) => { b[0] = 9; b }).parallel(a).value(); a[0] * 10 + r[0]", 19)
+        expect("a: [0]; r: ((x, y) => { x[0] = x; x === y }).parallel(a, a).value(); r", true)
+        expect("r: (() => { a: [0]; a[0] = a; a }).parallel().value(); r[0] === r", true)
+        expect("P: { x: 1; get: () => this.x }; r: ((o) => { o.x = 6; o }).parallel(P { x: 5 }).value(); (r.get() == 6) && (r.parent() !== P) && (r.parent().x == 1)", true)
+        expect("((b) => b[0]).parallel(Encoding.UTF8.encode(\"A\")).value()", 65)
+        expect("one: 1; ((n) => n.parent()).parallel(one {}).value()", 1)
+        fails(Error, "a: [1]; a.freeze(); r: ((b) => b).parallel(a).value(); r[0] = 2")
+        expect("a: []; for(i, 0, 3000) { a = [a] }; r: ((b) => b).parallel(a).value(); n: 0; while(r.size() == 1) { r = r[0]; n = n + 1 }; n", 3000)
+    }),
+    Test("Maps cross parallel with the hashes of their keys", () => {
+        expect("k: {}; m: Map(); m[\"a\"] = 1; m[2] = k; m[k] = 9; r: ((o) => o).parallel(m).value(); r[\"a\"] * 10 + r[r[2]]", 19)
+        expect("k: {}; m: IdentityMap(); m[k] = 3; m.freeze(); ((o, i) => o[i]).parallel(m, k).value()", 3)
+        expect("n: 0; k: { hash: () => { n = n + 1; 7 } }; m: Map(); m[k] = 1; r: ((o) => o).parallel(m).value(); r.size() * 10 + n", 11)
+    }),
+    Test("Errors and values that cannot cross parallel", () => {
+        fails(SlotNotFound, "(() => SlotNotFound().signal()).parallel().value()")
+        expect("E: Error { code: 5 }; f: ((X) => X {}.signal()).parallel(E); Error.handle(() => f.value(), (e) => (e.code == 5) && (e.parent() !== E))", true)
+        expect("t: (() => 1).future(); NonParallelValue.handle(() => { (() => 1).parallel(t); 1 }, (e) => 2)", 2)
+        expect("f: (() => (() => 1).future()).parallel(); NonParallelValue.handle(() => f.value(), (e) => 2)", 2)
+        expect("f: () => { e: context; NonParallelValue.handle(() => { (() => 1).parallel(e); 1 }, (e) => 2) }; f()", 2)
+    }),
+    Test("a parallel computation can be cancelled", () => {
+        fails(Cancelled, "f: (() => 5).parallel(); f.cancel(); f.value()")
+        expect("f: (() => 5).parallel(); f.value(); f.cancel(); f.value()", 5)
+    }),
+    Test("a Closure that crosses imports the files of its program", () => {
+        sources: %{
+            "program:lib/A.protos": "B: import(\"./B.protos\"); x: B.x + 1; run: () => (() => import(\"./B.protos\").x).parallel().value()"
+            "program:lib/B.protos": "x: 1"
+        }
+        imports("(() => import(\"./lib/A.protos\").x).parallel().value()", sources, 2)
+        imports("A: import(\"./lib/A.protos\"); A.x * 10 + A.run()", sources, 21)
+        imports("(() => (() => import(\"./lib/A.protos\").x).parallel().value()).parallel().value()", sources, 2)
+        importFails(Error, "(() => import(\"./None.protos\")).parallel().value()", sources)
+    }),
     Test("print gives the host copies of Arrays and Maps", () => {
         shown: null
         show: (source) => { Compiler.run(source, (value) => { shown = value }) }

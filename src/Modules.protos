@@ -29,11 +29,13 @@ Text: import("std:text")
 Objects: import("./Objects.protos")
 
 /// The modules of one run of a program. `readSource(owner, path)` answers the
-/// text of a file or signals an Error, and `runBody(module, text)` runs it.
+/// text of a file or signals an Error, and `runBody(module, text)` runs it. `sources`
+/// has the texts that were read, by the same key as `modules`.
 newLoader: (readSource, runBody) => ({
     read: readSource
     run: runBody
     modules: %{}
+    sources: %{}
 })
 
 /// For programs without modules.
@@ -131,6 +133,7 @@ load: (loader, owner, path) => {
     key: owner + ":" + path
     if(!loader.modules.containsKey(key)) {
         source: loader.read(owner, path)
+        loader.sources[key] = source
         // Another task can import the module while `read` waits for its file.
         if(!loader.modules.containsKey(key)) {
             initialize(newModule(loader, owner, path), (created) => loader.run(created, source))

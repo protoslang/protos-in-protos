@@ -8,8 +8,8 @@ the compiler and the programs it compiles run on an existing Protos
 implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
-> modules of the Standard Library. `parallel`, Actors and input and output other
-> than `print` are missing. To use Protos, go to
+> modules of the Standard Library. Actors and input and output other than `print`
+> are missing. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
@@ -29,6 +29,8 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Maps](src/Maps.protos), [Matching](src/Matching.protos) and
   [Errors](src/Errors.protos) implement what their names say.
 - [Futures](src/Futures.protos) gives each Future of the program one of the host.
+- [Parallel](src/Parallel.protos) runs `parallel` in another domain of the host, which
+  compiles again the Closures that it receives.
 - [Standard](src/Standard.protos) defines the standard behavior and the prelude.
 - [Modules](src/Modules.protos) finds and loads what a program imports.
 - [Printer](src/Printer.protos) shows values.
@@ -63,9 +65,10 @@ with itself.
 `make test-conformance LIBRARY=... CONFORMANCE=/path/to/protos/tests/conformance`
 runs the tests of the language in a copy of
 [protoslang/protos](https://github.com/protoslang/protos) with this compiler, and
-shows those that fail. `AREAS="library/json/ string/"` chooses others. Most failures
-need `parallel`. `Vector`, `Matrix` and the properties of Unicode for regular
-expressions, which Protos itself provides to its Standard Library, are missing too.
+shows those that fail. `AREAS="library/json/ string/"` chooses others. The
+failures need what is missing: input and output, or `Vector`, `Matrix` and the
+properties of Unicode for regular expressions, which Protos itself provides to its
+Standard Library.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

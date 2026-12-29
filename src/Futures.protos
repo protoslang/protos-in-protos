@@ -59,7 +59,10 @@ andThen: (future, transform) => {
     newFuture(future.pending.then((value) => outcomeOf(Calls.invoke(transform, programValueOf(value)))))
 }
 
+// `cancelSource` cancels what the task waits for, which the host would not do before
+// the task starts.
 cancel: (future) => {
+    if(future.hasSlot("cancelSource")) { future.slotValue("cancelSource")() }
     future.pending.cancel()
     future
 }
