@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-native-library test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-native-library test-native-self test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -122,6 +122,18 @@ test-native-library:
 	@diff -r --no-dereference target/native/files-direct target/native/files-compiled
 	@cmp target/native/files-direct.output target/native/files-compiled.output
 	@echo "passed: tests/NativeFiles.protos"
+
+# The executable of the compiler must give the same LLVM IR as the compiler on Protos, for
+# the compiler itself and for a program that does not import the Standard Library.
+test-native-self:
+	@$(MAKE) -s native PROGRAM=src/NativeMain.protos
+	@target/native/NativeMain src/NativeMain.protos target/native/NativeMain.self.ll $(LIBRARY)
+	@cmp target/native/NativeMain.ll target/native/NativeMain.self.ll
+	@echo "passed: src/NativeMain.protos"
+	@$(MAKE) -s native PROGRAM=benchmarks/native/Fibonacci.protos LIBRARY=
+	@target/native/NativeMain benchmarks/native/Fibonacci.protos target/native/Fibonacci.self.ll
+	@cmp target/native/Fibonacci.ll target/native/Fibonacci.self.ll
+	@echo "passed: benchmarks/native/Fibonacci.protos"
 
 # Runs a program in a new directory with some files, and keeps what it prints and its status.
 # The pipe must not stop who reads it.

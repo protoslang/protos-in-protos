@@ -65,6 +65,9 @@ written in Protos and compiled with the program.
 source -> std:source/parser -> canonicalize -> LLVM IR -> llc, cc -> executable
 ```
 
+The compiler compiles itself. The executable that results runs without Protos and gives
+the same LLVM IR as the compiler on Protos, also for its own sources.
+
 [PLAT091](https://github.com/protoslang/protos/issues/1888) records why, and
 [PLAT093](https://github.com/protoslang/protos/issues/1967) the native backend.
 The idea comes from [INC005](https://github.com/protoslang/protos/issues/1031)
@@ -169,7 +172,9 @@ streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
 must end with an Error or use little memory, also with Tasks that wait. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
-Standard Library, and with a program that uses files. `make benchmark-native` measures `fib` as
+Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
+the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
+and does the same with a small program. It takes about two minutes. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos` and `Futures.protos` measure what
