@@ -23,7 +23,7 @@ Specifiers: import("../src/frontend/Specifiers.protos")
 Closures: import("../src/closures/Compiler.protos")
 
 // Compiles a program whose files are those of a Map.
-compile: (files) => Native.compile("program.protos", (path) => files.atIfAbsent(path, () => null))
+compile: (files) => Native.compile("program.protos", (owner, path) => files.atIfAbsent(path, () => null))
 
 rejectsFiles: (files, reason) => {
     error: Assertions.signals(Native.Unsupported, () => compile(files))
@@ -51,6 +51,8 @@ tests: [
         rejects("if(true) { x: 1 }; x", "the name x")
         rejects("f: (n) => n; n", "the name n")
         rejects("context", "Context")
+        rejects("context.close()", "Context")
+        rejects("x: 1; context.removeSlot(\"x\")", "Context")
     }),
     Test("knows the names of the prelude", () => {
         names: Closures.Standard.prelude.slots
@@ -75,6 +77,10 @@ tests: [
         text: compile(%{ "program.protos": "a: import(\"./b/a.protos\"); a.c"; "b/a.protos": "c: 1" })
         Assertions.require(String.recognizes(text))
     }),
+    Test("compiles a file of the Standard Library with something without support", () => {
+        text: compile(%{ "program.protos": "import(\"std:a\").f()"; "a/module.protos": "this.f: () => 1.5" })
+        Assertions.require(String.recognizes(text))
+    }),
     Test("rejects imports without support", () => {
         rejects("import(\"std:text\")", "import of std:text")
         rejects("import(\"./a.protos\")", "import of ./a.protos")
@@ -89,7 +95,7 @@ tests: [
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "1.5" }, "a number that is not an Integer")
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "print(1)" }, "the name print")
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "import(\"./b.protos\")" }, "import of ./b.protos")
-        error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (path) => ""))
+        error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (owner, path) => ""))
         Assertions.require(error.what == "a module.protos")
     }),
     Test("rejects changing the standard names", () => {
@@ -123,9 +129,6 @@ tests: [
     }),
     Test("rejects an assignment to a register or a slot", () => {
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
-    }),
-    Test("rejects composition", () => {
-        rejects("a: {}; b: { ...a }", "Compose")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
         rejects("7 / 2", "the message /")

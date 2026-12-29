@@ -53,7 +53,6 @@ the step of this range must be less than 0|for(i, 3, 0, 1) { i }
 there is no slot each|for(i in {}) { i }
 there is no slot each|for(i in 5) { i }
 there is no slot atPut|"a"[0] = "b"
-the standard concat is not supported yet|o: { concat: 1 }; "a".concat("b")
 this value cannot have new slots|Array.x: 1
 this value cannot have new slots|"a".x: 1
 this value cannot have new slots|r: Range(0, 1); r.x: 1
@@ -113,3 +112,12 @@ there is no slot b|a: { b: 1 }; o: {}; o.b(...[1])
 the standard init is not supported yet|Error.handle(() => 5.init(), (e) => 1)
 calling this value is not supported yet|five: 5; a: five {}; Error.handle(() => a(), (e) => 1)
 a Closure cannot construct|(() => 1).construct()
+this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("freeze"), (e) => 1)
+the parent of a module is not supported yet|Error.handle(() => this.parent(), (e) => 1)
+only an object with slots can be composed|a: { ...5 }
+the slot already exists|b: { c: 1 }; a: { ...b; ...b }
+Object has no parent|Object.parent()
+the object does not have this slot|{}.slotValue("a")
+a String was expected|"a".concat(1)
+new slots of a module from outside are not supported yet|this.b: 1
+the standard recognizes is not supported yet|Error.handle(() => ({}).recognizes(1), (e) => 1)

@@ -57,14 +57,22 @@ unsupported: (reason) => {
     occurrence.signal()
 }
 
-// The modules: the prelude, the program, and the files that they import. Each one has its
-// number, its path, its code, the names of its variables with their positions, and whether
-// it can run again after it fails. The prelude and the program cannot, so their contexts
-// have a fixed address.
+// The modules: the prelude, the program, and the files that they import. Each one has:
+//
+//     number    its position here
+//     owner     "program" or "std"
+//     path      its file inside the owner
+//     body      its code
+//     names     the names of its variables, with their positions
+//     removed   the names of the variables that it removes
+//     isPublic  whether its variables are the slots of its object. Those of a `module.protos`
+//               are not
+//     repeats   whether it can run again after it fails. The prelude and the program cannot,
+//               so their contexts have a fixed address
 modules: null
 
-// The modules by their path, or null for a file that cannot be read. `readText` answers the
-// text of a path, or null.
+// The modules by their owner and path, or null for a file that cannot be read. `readText`
+// answers the text of a file, or null.
 loaded: null
 readText: null
 
@@ -90,6 +98,12 @@ functions: null
 // The type of each global where the generated code remembers where a slot is.
 sites: null
 
+// The names of slots, with the globals that identify them.
+slotNames: null
+
+// The names that each composition does not create.
+lists: null
+
 // The messages of failures, with their positions and the failures.
 messages: null
 
@@ -108,8 +122,12 @@ width: 0
 // found, which is 0 outside methods.
 current: null
 
-/// Answers the LLVM IR of the program in the file `path`. `read` answers the text of a file,
-/// or null when it cannot be read. Their paths are relative to the directory of the program.
+/// Answers the LLVM IR of the program in the file `path`. `read` answers the text of a file of
+/// an owner, "program" or "std", or null when it cannot be read. The paths of the program are
+/// relative to its directory.
+///
+/// What has no support in a file of the Standard Library ends the program when it runs, and
+/// in one of the program signals `Unsupported`.
 compile: (path, read) => {
     if(Specifiers.fileName(path) == Specifiers.initializer) { unsupported("a " + Specifiers.initializer) }
     // An unsupported program can have left its function here.
@@ -117,6 +135,8 @@ compile: (path, read) => {
     functions = []
     sites = []
     messages = %{}
+    slotNames = %{}
+    lists = []
     strings = %{}
     width = 0
     modules = []
@@ -126,7 +146,7 @@ compile: (path, read) => {
     slots = %{}
     added = %{}
     provided = %{}
-    module = addModule("", Prelude.text)
+    module = addModule("prelude", "", Prelude.text)
     survey(module.body)
     slots.each((name, known) => { provided[name] = known })
     inPrelude = true
@@ -134,7 +154,7 @@ compile: (path, read) => {
     inPrelude = false
     // The prelude creates slots only in its own objects.
     added = %{}
-    entry = load(path)
+    entry = load("program", path)
     first: entry.number
     // The survey of a module adds those that it imports.
     index: first
@@ -151,29 +171,44 @@ treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source).root)
 
 // ---- Modules -----------------------------------------------------------------
 
-addModule: (file, text) => {
+// The variables that some modules of the Standard Library find, and remove, with those of the
+// prelude that have their values.
+facilities: %{
+    "text/module.protos": %{ "_textRangeFacility": "textRanges" }
+}
+
+facilitiesOf: (module) => {
+    if(module.owner == "std") { facilities.atIfAbsent(module.path, () => %{}) } else { %{} }
+}
+
+addModule: (owningName, file, text) => {
     tree: treeOf(text)
     new: {
         number: modules.size()
+        owner: owningName
         path: file
         body: tree
         names: namesIn(tree)
+        removed: %{}
+        isPublic: Specifiers.fileName(file) != Specifiers.initializer
         repeats: entry !== null
     }
+    facilitiesOf(new).each((name, origin) => { new.names[name] = new.names.size() })
     modules = [...modules, new]
     new
 }
 
-// The module in the file `path`, or null.
-load: (path) => {
-    if(!loaded.containsKey(path)) {
-        text: readText(path)
-        loaded[path] = if(text === null) { null } else { addModule(path, text) }
-        if((loaded[path] !== null) && (entry !== null)) {
-            loaded[path].names.each((name, position) => { slots[name] = true })
+// The module in a file, or null.
+load: (owner, path) => {
+    key: owner + ":" + path
+    if(!loaded.containsKey(key)) {
+        text: readText(owner, path)
+        loaded[key] = if(text === null) { null } else { addModule(owner, path, text) }
+        if((loaded[key] !== null) && (entry !== null) && loaded[key].isPublic) {
+            loaded[key].names.each((name, position) => { slots[name] = true })
         }
     }
-    loaded[path]
+    loaded[key]
 }
 
 // The String that the call `node` gives to `import`, or null.
@@ -186,8 +221,8 @@ specifierOf: (node) => {
 
 // The module that `specifier` names in the current one, or null.
 importedAs: (specifier) => {
-    place: Specifiers.resolve("program", module.path, specifier)
-    if((place === null) || (place[0] != "program")) { null } else { load(place[1]) }
+    place: Specifiers.resolve(module.owner, module.path, specifier)
+    if((place === null) || (place[0] == "modules")) { null } else { load(place[0], place[1]) }
 }
 
 compileModule: (chosen) => {
@@ -211,6 +246,8 @@ compileImport: (node) => {
 children: %{}
 children["Literal"] = (node) => []
 children["Lookup"] = (node) => []
+children["Context"] = (node) => []
+children["Compose"] = (node) => [node.source]
 children["This"] = (node) => []
 children["Member"] = (node) => [node.receiver]
 children["Test"] = (node) => [node.expression]
@@ -236,7 +273,11 @@ children["Closure"] = (node) => {
 children["Sequence"] = (node) => node.expressions
 
 childrenOf: (node) => {
-    if(!children.containsKey(node.kind)) { unsupported(node.kind) }
+    if(!children.containsKey(node.kind)) {
+        // The function that has this node is rejected when it is compiled.
+        if(module.owner == "std") { return [] }
+        unsupported(node.kind)
+    }
     inside: children[node.kind]
     inside(node)
 }
@@ -248,6 +289,7 @@ namesIn: (body) => Variables.of(Canonicalizer.closure([], body)).names
 survey: (node) => {
     specifier: specifierOf(node)
     if(specifier !== null) { importedAs(specifier) }
+    if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) {
         slots[node.name] = true
         added[node.name] = true
@@ -256,6 +298,12 @@ survey: (node) => {
     if(node.kind == "Object") {
         namesIn(node.body).each((name, position) => { slots[name] = true })
     }
+}
+
+// Whether `node` removes a variable of the context with a name that is written.
+isRemoval: (node) => {
+    (node.kind == "Send") && (node.receiver.kind == "Context") && (node.name == "removeSlot") &&
+        (node.arguments.size() == 1) && (node.arguments[0].kind == "Literal")
 }
 
 // Whether `block`, a Closure inside the message `node`, runs without being created.
@@ -349,6 +397,12 @@ positionOf: (reason) => {
 // The global with a failure.
 messageOf: (reason) => numbered("@m", positionOf(reason))
 
+// The global that is the name of a slot: the failure for a missing one.
+slotNamed: (name) => {
+    if(!slotNames.containsKey(name)) { slotNames[name] = messageOf(missing(name)) }
+    slotNames[name]
+}
+
 // Continues only when `condition` is true, and otherwise a failure leaves the function.
 check: (condition, reason) => {
     position: positionOf(reason)
@@ -384,6 +438,15 @@ moduleText: () => {
     for(index, 0, sites.size()) {
         texts = [...texts, numbered("@s", index) + " = internal global " + sites[index] + " zeroinitializer"]
     }
+    for(index, 0, lists.size()) { texts = [...texts, numbered("@l", index) + " = internal constant " + lists[index]] }
+    entries: []
+    slotNames.each((name, global) => { entries = [...entries, "%Name { i64 " + stringWord(name) + ", ptr " + global + " }"] })
+    count: Text.decimal(entries.size())
+    texts = [
+        ...texts,
+        "@names = internal constant [" + count + " x %Name] [ " + Text.join(entries, ", ") + " ]",
+        "@name_count = internal constant i64 " + count
+    ]
     messages.each((key, message) => {
         texts = [...texts, failureText(numbered("@m", message.position), message.failure)]
     })
@@ -440,7 +503,7 @@ applyText: () => {
 callValueText: () => {
     accepted: ["i64 %target", "i64 %site", "i64 %none", "i64 %count"]
     for(index, 0, width) { accepted = [...accepted, numbered("i64 %a", index)] }
-    names: "ptr " + messageOf(missing("call")) + ", ptr " + messageOf(missing("construct"))
+    names: "ptr " + slotNamed("call") + ", ptr " + slotNamed("construct")
     Text.join([
         "define internal i64 @call_value(" + Text.join(accepted, ", ") + ") {",
         "  %address = inttoptr i64 %site to ptr",
@@ -564,6 +627,27 @@ compileFunction: (global, closure, body) => {
     }
     functions = [...functions, function]
     current = function
+    if(module.owner == "std") {
+        Unsupported.handle(() => compileCode(closure, body), (error) => { rejectWhenRun(function, error.what) })
+    } else {
+        compileCode(closure, body)
+    }
+    current = outer
+}
+
+// Changes the code of a function to a failure that ends the program.
+rejectWhenRun: (function, what) => {
+    function.lines = ["start:", "  call void @stop(ptr " + messageOf(limit(what + " is not supported yet")) + ")", "  unreachable"]
+    function.calls = []
+    function.gathered = null
+    function.failures = %{}
+    function.rejections = []
+    function.ending = null
+}
+
+compileCode: (closure, body) => {
+    formals: current.parameters
+    captured: current.outer
     startBlock("start")
     if(formals === null) {
         enterModule()
@@ -584,7 +668,6 @@ compileFunction: (global, closure, body) => {
         if(rest !== null) { createVariable(formals[count].name, rest) }
     }
     returnFrom(compileNode(body))
-    current = outer
 }
 
 // The value of a parameter. Its default runs only when the call did not give it.
@@ -647,6 +730,7 @@ largest: (first, second) => if(first < second) { second } else { first }
 //     cells      Map from the name of each captured variable to its position in `context`
 //     created    names of the cells or slots that exist when the code runs
 //     address    register with the address of the context, or null without cells
+//     composes   whether the body has a composition, which creates slots with any name
 //     isFixed    whether the address is a global, which any function can use
 //
 // That of a module has nothing outside.
@@ -659,6 +743,7 @@ newScope: (outerScope, body) => ({
     created: %{}
     address: null
     isFixed: false
+    composes: false
 })
 
 // The scope that a Closure or an object created here has outside: never the body of an
@@ -694,6 +779,8 @@ newContext: (scope) => {
 enterModule: () => {
     scope: newScope(null, null)
     module.names.each((name, position) => { scope.cells[name] = position + 1 })
+    // No variable has this name.
+    if(!module.isPublic) { scope.cells["this"] = module.names.size() + 1 }
     if(module.repeats) {
         scope.address = newContext(scope)
     } else {
@@ -701,7 +788,17 @@ enterModule: () => {
         scope.isFixed = true
     }
     current.scope = scope
-    current.receiver = result("call i64 @new_module(ptr " + recordOf(module) + ", ptr " + scope.address + ")")
+    if(module.isPublic) {
+        current.receiver = result("call i64 @new_module(ptr " + recordOf(module) + ", ptr " + scope.address + ")")
+    } else {
+        current.receiver = result("call i64 @new_object(i64 " + objectWord + ", i64 0)")
+        emit("store i64 " + current.receiver + ", ptr " + cellOf(scope, "this"))
+        emit("call void @present(ptr " + recordOf(module) + ", i64 " + current.receiver + ")")
+    }
+    facilitiesOf(module).each((name, origin) => {
+        cell: "getelementptr (i64, ptr @context0, i64 " + Text.decimal(modules[0].names[origin] + 1) + ")"
+        createVariable(name, result("load i64, ptr " + cell))
+    })
 }
 
 inModule: () => current.scope.outer === null
@@ -739,8 +836,8 @@ createVariable: (name, assigned) => {
     if(scope.cells.containsKey(name)) {
         emit("store i64 " + assigned + ", ptr " + cellOf(scope, name))
         scope.created[name] = true
-        if(inModule()) {
-            slot: "ptr " + messageOf(missing(name)) + ", i64 " + Text.decimal(scope.cells[name])
+        if(inModule() && module.isPublic) {
+            slot: "ptr " + slotNamed(name) + ", i64 " + Text.decimal(scope.cells[name])
             emit("call void @publish(i64 " + current.receiver + ", " + slot + ")")
         }
     } else {
@@ -771,22 +868,26 @@ restore: (variables, words) => {
 //
 //     certain   whether it always exists when the code runs
 //     variable  record of the variable in a register, or null
-//     address   address of a cell or global, or null for a slot of `this`
+//     address   address of a cell or global, or null for a slot of an object
+//     holder    address of the cell with that object, or null for `this`
 newPlace: (exists, register, cell) => ({
     certain: exists
     variable: register
     address: cell
+    holder: null
 })
 
 // The place of `name` in a scope, or null.
 placeIn: (scope, name) => {
     exists: scope.created.containsKey(name)
     if(scope.object !== null) {
-        if(exists || added.containsKey(name)) { return newPlace(exists, null, null) }
+        if(exists || added.containsKey(name) || (scope.composes && slots.containsKey(name))) { return newPlace(exists, null, null) }
         return null
     }
     if(scope.variables.containsKey(name)) { return newPlace(true, scope.variables[name], null) }
-    // Another function can run before the variable exists, but this one cannot.
+    // Another function can run before the variable exists, or after the module removes it,
+    // but this one cannot.
+    if((scope.outer === null) && (scope.function !== current) && module.removed.containsKey(name)) { exists = false }
     if(scope.cells.containsKey(name) && (exists || (scope.function !== current))) {
         return newPlace(exists, null, cellOf(scope, name))
     }
@@ -803,6 +904,12 @@ placesOf: (name) => {
         if(place !== null) {
             places = [...places, place]
             if(place.certain) { return places }
+        }
+        // The public object of a module is next to its context.
+        if((scope.outer === null) && !module.isPublic && added.containsKey(name)) {
+            published: newPlace(false, null, null)
+            published.holder = cellOf(scope, "this")
+            places = [...places, published]
         }
         scope = scope.outer
     }
@@ -825,6 +932,7 @@ for(name in [
 standardWords: %{
     "Object": objectWord
     "Array": wordOf("@array")
+    "Integer": wordOf("@integer")
     "Map": wordOf("@table")
     "String": wordOf("@string")
     "Range": wordOf("@range")
@@ -833,6 +941,9 @@ standardWords: %{
     "SlotNotFound": wordOf("@slot_not_found")
     "InvalidReturn": wordOf("@invalid_return")
     "InvalidSuper": wordOf("@invalid_super")
+    "InvalidPredicateResult": wordOf("@invalid_predicate_result")
+    "InvalidComparatorResult": wordOf("@invalid_comparator_result")
+    "InvalidComparatorOrder": wordOf("@invalid_comparator_order")
 }
 
 isCertain: (places) => (places.size() > 0) && places[places.size() - 1].certain
@@ -869,7 +980,9 @@ requirePlaces: (name) => {
 // The word in a place, or 0 when its variable does not exist.
 wordIn: (place, name) => {
     if(place.address === null) {
-        result("call i64 @own(i64 " + current.receiver + ", ptr " + messageOf(missing(name)) + ")")
+        object: current.receiver
+        if(place.holder !== null) { object = result("load i64, ptr " + place.holder) }
+        result("call i64 @own(i64 " + object + ", ptr " + slotNamed(name) + ")")
     } else {
         result("load i64, ptr " + place.address)
     }
@@ -903,6 +1016,7 @@ readPlaces: (places, name) => {
 chooseAddress: (places, name) => {
     place: newPlace(false, null, null)
     if(places.size() > 0) { place = places[0] }
+    if(place.holder !== null) { unsupported("assigning to " + name + ", a slot of a module") }
     address: if(place.address === null) { "null" } else { place.address }
     if(place.certain) { return address }
     exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
@@ -923,6 +1037,8 @@ integerFailures: %{
 
 // The failure for a slot that does not exist.
 missing: (name) => {
+    // Only the prototypes have it.
+    if(name == "recognizes") { return limit("the standard recognizes is not supported yet") }
     if(integerFailures.containsKey(name)) { return failure(integerFailures[name]) }
     isMissing: (owner) => owner.hasSlot(name)
     others: [Number, Integer, Array, String, Range]
@@ -965,7 +1081,7 @@ locate: (find, receiver, name) => {
     unknown: newName("b")
     jumpUsually(result("and i1 " + sameMap + ", " + sameEpoch), known, unknown)
     startBlock(unknown)
-    found: result("call i1 " + find + "(ptr " + site + ", i64 " + receiver + ", ptr " + messageOf(missing(name)) + ")")
+    found: result("call i1 " + find + "(ptr " + site + ", i64 " + receiver + ", ptr " + slotNamed(name) + ")")
     jumpUsually(found, known, "left")
     startBlock(known)
     remembered: result("load i64, ptr " + field("%Site", site, 2))
@@ -987,7 +1103,7 @@ readSlot: (receiver, name) => {
 }
 
 createSlot: (receiver, name, word) => {
-    arguments: "ptr " + newSite("%Step") + ", i64 " + receiver + ", ptr " + messageOf(missing(name)) + ", i64 " + word
+    arguments: "ptr " + newSite("%Step") + ", i64 " + receiver + ", ptr " + slotNamed(name) + ", i64 " + word
     continueIf(result("call i1 @create(" + arguments + ")"), "left")
 }
 
@@ -1268,6 +1384,12 @@ sends["ifTrue"] = (node) => {
     choose(condition, "i64", () => inBlock(block, compileNode), () => nullWord)
 }
 
+sends["ifFalse"] = (node) => {
+    block: argumentOf(node)
+    condition: compileCondition(node.receiver)
+    choose(condition, "i64", () => nullWord, () => inBlock(block, compileNode))
+}
+
 sends["ifTrueIfFalse"] = (node) => {
     requireCount(node, 2)
     condition: compileCondition(node.receiver)
@@ -1282,7 +1404,7 @@ sends["ifTrueIfFalse"] = (node) => {
 sends["whileTrue"] = (node) => compileWhile(node.receiver, argumentOf(node))
 
 // The messages whose arguments are blocks that run in place.
-blocks: %{ "and": true; "or": true; "ifTrue": true; "ifTrueIfFalse": true; "whileTrue": true }
+blocks: %{ "and": true; "or": true; "ifTrue": true; "ifFalse": true; "ifTrueIfFalse": true; "whileTrue": true }
 
 // The word of an Integer of the program.
 integerWord: (value) => Text.decimal(value * 2 + 1)
@@ -1451,6 +1573,30 @@ question("isPlain", (word) => {
 question("isFrozen", (word) => result("call i1 @is_frozen(i64 " + word + ")"))
 question("constructs", (word) => result("call i1 @constructs(i64 " + word + ")"))
 
+question("isString", (word) => result("call i1 @is_string(i64 " + word + ")"))
+question("isArray", (word) => {
+    kind: result("call i64 @kind_of(i64 " + word + ")")
+    result("icmp eq i64 " + result("and i64 " + kind + ", 3") + ", 3")
+})
+question("isModule", (word) => {
+    result("icmp eq i64 " + result("call i64 @kind_of(i64 " + word + ")") + ", 8")
+})
+
+primitives["stored"] = (node) => result("call i64 @stored(" + Text.join(operandsOf(node), ", ") + ")")
+primitives["holds"] = (node) => {
+    stored: primitives["stored"]
+    booleanOf(result("icmp ne i64 " + stored(node) + ", 0"))
+}
+
+// An Array without elements, with place for some.
+primitives["newArray"] = (node) => {
+    result("call i64 @new_array(i64 " + result("ashr i64 " + compileNode(node.arguments[0]) + ", 1") + ")")
+}
+primitives["append"] = (node) => {
+    emit("call void @append(" + Text.join(operandsOf(node), ", ") + ")")
+    nullWord
+}
+
 primitives["arguments"] = (node) => gather("@array_of", 0)
 
 // Sends `init` to a new object with all the arguments that this method received.
@@ -1462,13 +1608,13 @@ primitives["initialize"] = (node) => {
 
 primitives["invokable"] = (node) => {
     block: compileNode(node.arguments[0])
-    continueWith(result("call i64 @accept(i64 " + block + ", ptr " + messageOf(missing("call")) + ")"))
+    continueWith(result("call i64 @accept(i64 " + block + ", ptr " + slotNamed("call") + ")"))
 }
 
 primitives["newTable"] = (node) => result("call i64 @new_table()")
 
 // The name of the slot `hash`, with which the runtime finds keys that have their own.
-hashName: () => "ptr " + messageOf(missing("hash"))
+hashName: () => "ptr " + slotNamed("hash")
 
 for(name in ["search", "put"]) {
     primitives[name] = (node) => callRuntime(name, [...operandsOf(node), hashName()])
@@ -1508,13 +1654,15 @@ rules["Literal"] = (node) => {
     if(value === null) { return nullWord }
     if(value === true) { return trueWord }
     if(value === false) { return falseWord }
-    if(String.recognizes(value)) {
-        if(!strings.containsKey(value)) { strings[value] = strings.size() }
-        return wordOf(numbered("@t", strings[value]))
-    }
+    if(String.recognizes(value)) { return stringWord(value) }
     if(!Integer.recognizes(value)) { unsupported("a number that is not an Integer") }
     if(value >= (1 << 62)) { unsupported("an Integer of more than 63 bits") }
     integerWord(value)
+}
+
+stringWord: (text) => {
+    if(!strings.containsKey(text)) { strings[text] = strings.size() }
+    wordOf(numbered("@t", strings[text]))
 }
 
 // The code after `^` never runs, but it needs a block.
@@ -1629,11 +1777,39 @@ rules["Object"] = (node) => {
     outerScope: current.scope
     outerReceiver: current.receiver
     current.scope = newScope(lexicalScope(), object)
+    current.scope.composes = Arrays.any(childrenOf(node.body), (item) => item.kind == "Compose")
     current.receiver = object
     compileNode(node.body)
     current.scope = outerScope
     current.receiver = outerReceiver
     object
+}
+
+rules["Compose"] = (node) => {
+    source: compileNode(node.source)
+    names: Arrays.map(node.reserved, (name) => "ptr " + slotNamed(name))
+    count: Text.decimal(names.size())
+    reserved: "null"
+    if(names.size() > 0) {
+        lists = [...lists, "[" + count + " x ptr] [ " + Text.join(names, ", ") + " ]"]
+        reserved = numbered("@l", lists.size() - 1)
+    }
+    operands: "i64 " + current.receiver + ", i64 " + source + ", ptr " + reserved + ", i64 " + count
+    continueIf(result("call i1 @compose(" + operands + ")"), "left")
+    nullWord
+}
+
+// The value of the variable that a module with a private context removes.
+compileRemoval: (node) => {
+    if(!isRemoval(node)) { unsupported("Context") }
+    name: node.arguments[0].value
+    scope: current.scope
+    if(!inModule() || module.isPublic || !scope.created.containsKey(name)) { unsupported("Context") }
+    cell: cellOf(scope, name)
+    word: result("load i64, ptr " + cell)
+    emit("store i64 0, ptr " + cell)
+    scope.created.remove(name)
+    word
 }
 
 rules["Map"] = (node) => {
@@ -1664,6 +1840,7 @@ rules["Send"] = (node) => {
         send: sends[name]
         return send(node)
     }
+    if(node.receiver.kind == "Context") { return compileRemoval(node) }
     if(name == "call") { return compileCall(node.receiver, node.arguments) }
     requireSlot("message", name)
     receiver: compileNode(node.receiver)

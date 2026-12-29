@@ -24,14 +24,16 @@
 //! `initialize` sends `init` with the same arguments to an object, and answers the object.
 //! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
 //! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
-//! `leave` continues to there. `install` gives `signal` and `fail` to the runtime.
+//! `leave` continues to there. `holds` and `stored` find a slot by a String. `install` gives `signal` and `fail` to the runtime.
 //!
 //! The variables of this module are not visible in the program. The failures of the
 //! language call `signal`. An operator with a wrong first operand signals
 //! `SlotNotFound`, and with a wrong second one, `Error`.
 //!
 //! A method that Protos defines without code of its own accepts only its number of
-//! arguments. Those of the ranges are ordinary Closures, which accept any other one.
+//! arguments. No function here has more than two parameters without a rest, because every
+//! function of a program receives as many arguments as the one that has the most. Those of
+//! the ranges are ordinary Closures, which accept any other one.
 
 text: """
     // The handlers that are installed, from the nearest one.
@@ -83,6 +85,9 @@ text: """
     Runtime.freeze(SlotNotFound)
     Runtime.freeze(InvalidReturn)
     Runtime.freeze(InvalidSuper)
+    Runtime.freeze(InvalidPredicateResult)
+    Runtime.freeze(InvalidComparatorResult)
+    Runtime.freeze(InvalidComparatorOrder)
 
     // What leaves `cleanup` replaces what was leaving this Closure.
     Object.ensure: (cleanup) => {
@@ -105,11 +110,49 @@ text: """
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         this
     }
+    Object.parent: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(this !== Object, "Object has no parent")
+        Runtime.support(!Runtime.isModule(this), "the parent of a module is not supported yet")
+        Runtime.parent(this)
+    }
+    // The standard objects do not have all their slots here.
+    isStandard: (object) => {
+        (object === Object) || (object === Array) || (object === Map) || (object === String) ||
+            (object === Integer) || (object === Range) || (object === InvertedRange) || (object === Error)
+    }
+    holds: (object, name) => {
+        Runtime.require(Runtime.isString(name), "a String was expected")
+        found: Runtime.holds(object, name)
+        Runtime.support(found || !isStandard(object), "this slot of a standard object is not supported yet")
+        found
+    }
+    Object.hasSlot: (name) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        holds(this, name)
+    }
+    Object.slotValue: (name) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(holds(this, name), "the object does not have this slot")
+        Runtime.stored(this, name)
+    }
     Runtime.freeze(Object)
+
+    Integer.recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(this === Integer, "only the prototype recognizes its values")
+        Runtime.isInteger(value)
+    }
+    Runtime.freeze(Integer)
 
     Array.construct: () => {
         Runtime.support(this === Array, "calling this value is not supported yet")
         Runtime.arguments()
+    }
+    Array.recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(this === Array, "only the prototype recognizes its values")
+        Runtime.isArray(value)
     }
     Array.size: () => {
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
@@ -196,6 +239,22 @@ text: """
     }
     Runtime.freeze(Map)
 
+    // The octet where the scalar at `index` begins.
+    octetOf: (text, index) => {
+        position: 0
+        left: index
+        while(left > 0) {
+            position = position + Runtime.span(text, position)
+            left = left - 1
+        }
+        position
+    }
+    String.recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(this === String, "only the prototype recognizes its values")
+        Runtime.isString(value)
+    }
+    String.concat: (...parts) => Runtime.concat([this, ...parts])
     String.size: () => {
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         Runtime.scalars(this)
@@ -205,14 +264,7 @@ text: """
         size: Runtime.scalars(this)
         Runtime.require((0 <= index) && (index < size), "the index is out of range")
         position: index
-        if(size != Runtime.octets(this)) {
-            position = 0
-            before: index
-            while(before > 0) {
-                position = position + Runtime.span(this, position)
-                before = before - 1
-            }
-        }
+        if(size != Runtime.octets(this)) { position = octetOf(this, index) }
         Runtime.scalar(this, position)
     }
     String.each: (block) => {
@@ -228,6 +280,44 @@ text: """
         this
     }
     Runtime.freeze(String)
+
+    // What `std:text` receives.
+    textRanges: {
+        // It receives a String and two positions.
+        between: (...given) => {
+            text: Runtime.element(given, 0)
+            start: Runtime.element(given, 1)
+            end: Runtime.element(given, 2)
+            first: start
+            last: end
+            if(Runtime.scalars(text) != Runtime.octets(text)) {
+                first = octetOf(text, start)
+                last = octetOf(text, end)
+            }
+            Runtime.part(text, first, last, end - start)
+        }
+        scalars: (text) => {
+            found: Runtime.newArray(Runtime.scalars(text))
+            position: 0
+            while(position < Runtime.octets(text)) {
+                span: Runtime.span(text, position)
+                scalar: Runtime.octet(text, position)
+                // The first octet of a longer scalar also says how many it has.
+                if(span == 2) { scalar = scalar - 192 }
+                if(span == 3) { scalar = scalar - 224 }
+                if(span == 4) { scalar = scalar - 240 }
+                next: position + 1
+                position = position + span
+                while(next < position) {
+                    scalar = scalar * 64 + Runtime.octet(text, next) - 128
+                    next = next + 1
+                }
+                Runtime.append(found, scalar)
+            }
+            found
+        }
+    }
+    Runtime.freeze(textRanges)
 
     Range.construct: (first, last) => {
         if(this !== Range) { return super.construct(...Runtime.arguments()) }

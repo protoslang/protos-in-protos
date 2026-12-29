@@ -57,6 +57,7 @@ visitors["Lookup"] = nothing
 visitors["This"] = nothing
 visitors["Closure"] = nothing
 visitors["Context"] = (node, found) => { found.usesContext = true }
+visitors["Compose"] = (node, found) => visit(node.source, found)
 visitors["Spread"] = ofExpression
 visitors["Named"] = ofExpression
 visitors["Test"] = ofExpression

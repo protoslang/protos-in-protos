@@ -77,6 +77,8 @@ text: """
     ; map, map with the new slot
     %Failure = type { i64 }
     ; prototype
+    %Name = type { i64, ptr }
+    ; String, address that is the name of the slot
     %Module = type { ptr, i64, %Map }
     ; code, the object of the module or 0, map of the module without variables
 
@@ -96,12 +98,16 @@ text: """
     @array = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @string = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @integer = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @inverted_range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @error = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr @error_map }
     @slot_not_found = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @invalid_return = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @invalid_super = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @invalid_predicate_result = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @invalid_comparator_result = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @invalid_comparator_order = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @epoch = internal global i64 1
     @destination = internal global i64 0
     @carried = internal global i64 0
@@ -125,6 +131,7 @@ text: """
     @join_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"two Integers or two Strings were expected\\00" }
     @exists_message = private constant { %Failure, [24 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [24 x i8] c"the slot already exists\\00" }
     @module_message = private constant { %Failure, [57 x i8] } { %Failure { i64 0 }, [57 x i8] c"new slots of a module from outside are not supported yet\\00" }
+    @compose_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"only an object with slots can be composed\\00" }
     @memory_message = private constant { %Failure, [18 x i8] } { %Failure { i64 0 }, [18 x i8] c"no memory is left\\00" }
     @value_message = private constant { %Failure, [28 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [28 x i8] c"this value cannot be called\\00" }
     @method_message = private constant { %Failure, [48 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [48 x i8] c"only a slot with a Closure can answer a message\\00" }
@@ -584,6 +591,96 @@ text: """
       ret i1 true
     }
 
+    ; The slot of the object itself whose name is a String, or 0.
+    define internal i64 @stored(i64 %word, i64 %text) {
+    start:
+      %count = load i64, ptr @name_count
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %absent, label %loop
+    loop:
+      %index = phi i64 [ 0, %start ], [ %next, %other ]
+      %ended = icmp eq i64 %index, %count
+      br i1 %ended, label %absent, label %compare
+    compare:
+      %entry = getelementptr %Name, ptr @names, i64 %index
+      %known = load i64, ptr %entry
+      %same = call i1 @same_string(i64 %known, i64 %text)
+      br i1 %same, label %found, label %other
+    other:
+      %next = add i64 %index, 1
+      br label %loop
+    found:
+      %name_place = getelementptr %Name, ptr %entry, i32 0, i32 1
+      %name = load ptr, ptr %name_place
+      %value = call i64 @own(i64 %word, ptr %name)
+      ret i64 %value
+    absent:
+      ret i64 0
+    }
+
+    ; Creates in `target` the slots of `source`, except those with the names in `reserved`.
+    define internal i1 @compose(i64 %target, i64 %source, ptr %reserved, i64 %count) {
+    start:
+      %step = alloca %Step
+      %accepted = call i1 @constructs(i64 %source)
+      br i1 %accepted, label %object, label %reject
+    reject:
+      call void @fail(ptr @compose_message)
+      ret i1 false
+    object:
+      %pointer = inttoptr i64 %source to ptr
+      %first = load ptr, ptr %pointer
+      %slots_place = getelementptr %Object, ptr %pointer, i32 0, i32 1
+      %slots = load ptr, ptr %slots_place
+      br label %loop
+    loop:
+      %map = phi ptr [ %first, %object ], [ %previous, %next ]
+      %previous_place = getelementptr %Map, ptr %map, i32 0, i32 2
+      %previous = load ptr, ptr %previous_place
+      %ended = icmp eq ptr %previous, null
+      br i1 %ended, label %done, label %slot
+    slot:
+      %name_place = getelementptr %Map, ptr %map, i32 0, i32 3
+      %name = load ptr, ptr %name_place
+      %mark = icmp eq ptr %name, @frozen_message
+      br i1 %mark, label %next, label %search
+    search:
+      %index = phi i64 [ 0, %slot ], [ %following, %other ]
+      %free = icmp eq i64 %index, %count
+      br i1 %free, label %copy, label %compare
+    compare:
+      %entry = getelementptr ptr, ptr %reserved, i64 %index
+      %taken = load ptr, ptr %entry
+      %same = icmp eq ptr %taken, %name
+      br i1 %same, label %next, label %other
+    other:
+      %following = add i64 %index, 1
+      br label %search
+    copy:
+      %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
+      %position = load i64, ptr %count_place
+      %offset = sub i64 %position, 1
+      %place = getelementptr i64, ptr %slots, i64 %offset
+      %value = load i64, ptr %place
+      store ptr null, ptr %step
+      %created = call i1 @create(ptr %step, i64 %target, ptr %name, i64 %value)
+      br i1 %created, label %next, label %left
+    next:
+      br label %loop
+    done:
+      ret i1 true
+    left:
+      ret i1 false
+    }
+
+    ; The object of a module with a private context starts to be that of the module.
+    define internal void @present(ptr %module, i64 %word) {
+      %instance_place = getelementptr %Module, ptr %module, i32 0, i32 1
+      store i64 %word, ptr %instance_place
+      ret void
+    }
+
     ; The object of a module that starts, whose slots are the variables in `context`.
     define internal i64 @new_module(ptr %module, ptr %context) {
       %object = call ptr @allocate(i64 32)
@@ -592,8 +689,7 @@ text: """
       store ptr %map, ptr %object
       store ptr %context, ptr %slots_place
       %word = ptrtoint ptr %object to i64
-      %instance_place = getelementptr %Module, ptr %module, i32 0, i32 1
-      store i64 %word, ptr %instance_place
+      call void @present(ptr %module, i64 %word)
       ret i64 %word
     }
 
@@ -1387,6 +1483,91 @@ text: """
       %offset = ashr i64 %position, 1
       %place = getelementptr i8, ptr %text, i64 %offset
       call void @llvm.memcpy.p0.p0.i64(ptr %new_text, ptr %place, i64 %count, i1 false)
+      %answer = ptrtoint ptr %new to i64
+      ret i64 %answer
+    }
+
+    ; A String with the octets from `first` to `last`, which have `scalars` scalars.
+    define internal i64 @part(i64 %word, i64 %first, i64 %last, i64 %scalars) {
+      %from = ashr i64 %first, 1
+      %to = ashr i64 %last, 1
+      %number = ashr i64 %scalars, 1
+      %count = sub i64 %to, %from
+      %new = call ptr @new_string(i64 %count, i64 %number)
+      %new_text = getelementptr %String, ptr %new, i32 1
+      %string = inttoptr i64 %word to ptr
+      %text = getelementptr %String, ptr %string, i32 1
+      %place = getelementptr i8, ptr %text, i64 %from
+      call void @llvm.memcpy.p0.p0.i64(ptr %new_text, ptr %place, i64 %count, i1 false)
+      %answer = ptrtoint ptr %new to i64
+      ret i64 %answer
+    }
+
+    define internal i64 @octet(i64 %word, i64 %position) {
+      %string = inttoptr i64 %word to ptr
+      %text = getelementptr %String, ptr %string, i32 1
+      %offset = ashr i64 %position, 1
+      %place = getelementptr i8, ptr %text, i64 %offset
+      %octet = load i8, ptr %place
+      %value = zext i8 %octet to i64
+      %twice = shl i64 %value, 1
+      %answer = or i64 %twice, 1
+      ret i64 %answer
+    }
+
+    ; A String with those of an Array, one after another. The size is known before copying.
+    define internal i64 @concat(i64 %word) {
+    start:
+      %array = inttoptr i64 %word to ptr
+      %elements_place = getelementptr %Array, ptr %array, i32 0, i32 1
+      %elements = load ptr, ptr %elements_place
+      %size_place = getelementptr %Array, ptr %array, i32 0, i32 2
+      %size = load i64, ptr %size_place
+      br label %measure
+    measure:
+      %index = phi i64 [ 0, %start ], [ %next, %string ]
+      %octets = phi i64 [ 0, %start ], [ %more_octets, %string ]
+      %scalars = phi i64 [ 0, %start ], [ %more_scalars, %string ]
+      %measured = icmp eq i64 %index, %size
+      br i1 %measured, label %create, label %check
+    check:
+      %place = getelementptr i64, ptr %elements, i64 %index
+      %part = load i64, ptr %place
+      %is_text = call i1 @is_string(i64 %part)
+      br i1 %is_text, label %string, label %reject
+    reject:
+      call void @fail(ptr @string_message)
+      ret i64 0
+    string:
+      %object = inttoptr i64 %part to ptr
+      %octets_place = getelementptr %String, ptr %object, i32 0, i32 1
+      %part_octets = load i64, ptr %octets_place
+      %scalars_place = getelementptr %String, ptr %object, i32 0, i32 2
+      %part_scalars = load i64, ptr %scalars_place
+      %more_octets = add i64 %octets, %part_octets
+      %more_scalars = add i64 %scalars, %part_scalars
+      %next = add i64 %index, 1
+      br label %measure
+    create:
+      %new = call ptr @new_string(i64 %octets, i64 %scalars)
+      %text = getelementptr %String, ptr %new, i32 1
+      br label %loop
+    loop:
+      %copied = phi i64 [ 0, %create ], [ %following, %copy ]
+      %target = phi ptr [ %text, %create ], [ %end, %copy ]
+      %ended = icmp eq i64 %copied, %size
+      br i1 %ended, label %done, label %copy
+    copy:
+      %source_place = getelementptr i64, ptr %elements, i64 %copied
+      %source = load ptr, ptr %source_place
+      %source_octets_place = getelementptr %String, ptr %source, i32 0, i32 1
+      %count = load i64, ptr %source_octets_place
+      %source_text = getelementptr %String, ptr %source, i32 1
+      call void @llvm.memcpy.p0.p0.i64(ptr %target, ptr %source_text, i64 %count, i1 false)
+      %end = getelementptr i8, ptr %target, i64 %count
+      %following = add i64 %copied, 1
+      br label %loop
+    done:
       %answer = ptrtoint ptr %new to i64
       ret i64 %answer
     }

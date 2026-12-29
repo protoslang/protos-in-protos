@@ -1,0 +1,118 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Composition, `parent`, `hasSlot`, `slotValue` and `recognizes`. `make test-native` compares
+//! what this prints directly in Protos and as native code.
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+
+// The name of the prototype of the Error that leaves `body`.
+kindOf: (body) => {
+    Error.handle(() => {
+        SlotNotFound.handle(() => { body(); "none" }, (error) => "SlotNotFound")
+    }, (error) => "Error")
+}
+
+// ---- Composition ----------------------------------------------------------------
+
+o: { a: 1; m: () => this.a; other: (n) => n + 1 }
+c: { b: 2; ...o }
+check("a composed slot", c.a + c.b, 3)
+check("a composed method", c.m(), 1)
+check("a composed method has its own this", { ...o; a: 5 }.m(), 5)
+check("a slot declared before", { a: 9; ...o }.a, 9)
+check("a slot declared after", { ...o; a: 8 }.a, 8)
+check("two compositions with one name", kindOf(() => ({ ...o; ...o })), "Error")
+check("two compositions", { ...{ x: 1 }; ...{ y: 2 } }.y, 2)
+check("a composed name in the body", { ...o; z: a }.z, 1)
+a: 7
+check("a composed name before an outer one", { ...o; z: a }.z, 1)
+check("an outer name without the slot", { ...{ q: 1 }; z: a }.z, 7)
+child: o { d: 4 }
+check("only its own slots", { ...child }.hasSlot("a"), false)
+check("its own slot", { ...child }.d, 4)
+check("composing does not share", (() => { x: { ...o }; x.a = 3; o.a })(), 1)
+check("composing an Integer", kindOf(() => ({ ...5 })), "Error")
+check("composing null", kindOf(() => ({ ...null })), "Error")
+check("composing a String", kindOf(() => ({ ..."a" })), "Error")
+check("composing an Array", { ...[1, 2] }.hasSlot("size"), false)
+array: [1]
+array.extra: 5
+check("composing an Array with a slot", { ...array }.extra, 5)
+check("composing a Map", { w: 1; ...%{} }.w, 1)
+check("composing a Closure", { w: 1; ...(() => 1) }.w, 1)
+module: this
+check("composing a module", { ...module }.a, 7)
+check("a parent and a composition", { ...o { e: 1 } }.e, 1)
+check("many slots", { ...{ a: 1; b: 2; c: 3; d: 4; e: 5 }; f: 6 }.d, 4)
+
+// ---- Reflection -------------------------------------------------------------------
+
+check("parent", child.parent() === o, true)
+check("parent of an object", o.parent() === Object, true)
+check("parent of Object", kindOf(() => Object.parent()), "Error")
+check("parent of null", null.parent() === Object, true)
+check("parent of an Array", [1].parent() === Array, true)
+check("parent of a String", "a".parent() === String, true)
+check("parent of a Closure", (() => 1).parent() === Object, true)
+check("parent with an argument", kindOf(() => o.parent(1)), "Error")
+check("hasSlot", o.hasSlot("a"), true)
+check("hasSlot of a parent", child.hasSlot("a"), false)
+check("hasSlot of a new name", o.hasSlot("nobody has it"), false)
+name: "ot"
+check("hasSlot with a computed name", o.hasSlot(name + "her"), true)
+check("hasSlot of a value", [1].hasSlot("size"), false)
+check("hasSlot without a String", kindOf(() => o.hasSlot(5)), "Error")
+check("hasSlot with two arguments", kindOf(() => o.hasSlot("a", 1)), "Error")
+check("hasSlot of a module", this.hasSlot("child"), true)
+check("hasSlot before the creation", this.hasSlot("later"), false)
+later: 1
+check("hasSlot after the creation", this.hasSlot("later"), true)
+check("slotValue", o.slotValue("a"), 1)
+check("slotValue does not extract", o.slotValue("m") === o.slotValue("m"), true)
+check("slotValue of a missing slot", kindOf(() => o.slotValue("z")), "Error")
+check("slotValue of a parent", kindOf(() => child.slotValue("a")), "Error")
+copied: {}
+copied.m: o.slotValue("m")
+copied.a: 6
+check("a method from slotValue", copied.m(), 6)
+
+// ---- Recognition --------------------------------------------------------------------
+
+text: "a"
+check("Integer", Integer.recognizes(5), true)
+check("Integer and null", Integer.recognizes(null), false)
+check("Integer and itself", Integer.recognizes(Integer), false)
+check("String", String.recognizes(text), true)
+check("String and a child", String.recognizes(text {}), false)
+check("String and an Integer", String.recognizes(5), false)
+check("Array", Array.recognizes([]), true)
+check("Array and a frozen one", ((...all) => Array.recognizes(all))(), true)
+check("Array and itself", Array.recognizes(Array), false)
+check("Array and a child", Array.recognizes(array {}), false)
+check("Array and a Map", Array.recognizes(%{}), false)
+check("Array and a module", Array.recognizes(this), false)
+check("recognizes of a value", kindOf(() => array.recognizes(array)), "Error")
+check("recognizes without arguments", kindOf(() => Array.recognizes()), "Error")
+check("ifFalse", false.ifFalse(() => 3), 3)
+check("ifFalse of true", true.ifFalse(() => 3), null)
+check("concat", "a".concat("é", "", "b"), "aéb")
+check("concat has its size", "a".concat("é", "b").size(), 3)
+check("concat of nothing", text.concat(), "a")
+check("concat of an Integer", kindOf(() => "a".concat(1)), "Error")
+check("concat of a child", kindOf(() => (text {}).concat("b")), "Error")
+check("InvalidPredicateResult", InvalidPredicateResult.handle(() => InvalidPredicateResult().signal(), (error) => 1), 1)

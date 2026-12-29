@@ -82,15 +82,17 @@ needs it.
 
 ### Native code
 
-    make native PROGRAM=program.protos
+    make native PROGRAM=program.protos [LIBRARY=/path/to/protos/lib]
     target/native/program
+
+`LIBRARY` is only for programs that import the Standard Library.
 
 It needs `llc`, of LLVM, `cc`, and the Boehm collector, `libgc` with its development
 files, which manages the memory of the program. Only a part of Protos works:
 
 - Integers of up to 63 bits with `+`, `-`, `*`, `div`, `%` and comparisons, Booleans and
   `null`.
-- Strings, with `+`, `==`, `size`, `at` and `each`.
+- Strings, with `+`, `==`, `size`, `at`, `each` and `concat`.
 - Arrays, with `[...]` and `Array(...)`, `size`, `at`, `atPut` and
   `each`, and also `a[i]` and `a[i] = value`.
 - Maps, with `%{...}` and `Map()`, `size`, `at`, `atPut`, `containsKey`, `atIfAbsent`,
@@ -99,6 +101,8 @@ files, which manages the memory of the program. Only a part of Protos works:
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
+- Composition of objects, with `{ ...other }`, and `parent`, `hasSlot` and `slotValue`.
+- `recognizes` of `Array`, `Integer` and `String`.
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
 - Default values, rest parameters, and spread in any call.
@@ -107,14 +111,20 @@ files, which manages the memory of the program. Only a part of Protos works:
 - `import("./file.protos")` of the program's own files, also with cycles. All of them are in
   the executable, and each one runs in its first `import`. A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
-- `Error`, `SlotNotFound`, `InvalidReturn`, `InvalidSuper` and the prototypes that the
+- `import` of `std:collections/array`, without its parallel functions, and of `std:text`,
+  without `integer` and, for Strings with a different scalar, `precedes`. They are the files
+  of the distribution.
+- `Error`, `SlotNotFound`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
+  `InvalidComparatorResult`, `InvalidComparatorOrder` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
-The compiler rejects any other program. `IdentityMap`, larger Integers, other numbers, their
-conversion to text, `import` of `std:`, of a computed name or of a file that cannot be read,
+The compiler rejects any other program. In a file of the Standard Library, a function with
+something without support ends the program with a message when it runs, so another module of
+the library works only as far as its functions do. `IdentityMap`, larger Integers, other numbers, their
+conversion to text, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
-`context`, composition, named arguments, a default value that creates a variable, and the
-other standard messages, such as `freeze`, `concat` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+`context`, named arguments, a default value that creates a variable, and the
+other standard messages, such as `freeze`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`.
 
@@ -123,7 +133,9 @@ An Error that nothing handles ends the program with a message, after its cleanup
 
 What is missing also ends the program with a message when it runs, but no handler
 receives it and no cleanup runs: an Integer that does not fit, `print` of an object, a new
-slot of a module created with `this.name: value` or from outside, a call of an object that delegates to `Array`, `Map`
+slot of a module created with `this.name: value` or from outside, except in a
+`module.protos`, `parent` of a module, `hasSlot` of a standard object for a slot that is
+missing here, a call of an object that delegates to `Array`, `Map`
 or an Integer, and `init` of an Integer. So does a key of a Map
 with its own `hash`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
 ends the process without an Error.
@@ -138,10 +150,12 @@ ends the process without an Error.
 streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
 must end with an Error or use little memory. When all pass, its last line is
-`ALL NATIVE TESTS PASSED`. `make benchmark-native` measures `fib` as
+`ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
+Standard Library. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
-`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos` and `Modules.protos` measure what their names say.
+`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos` and `Modules.protos` measure what their names say, and so does
+`Library.protos`, which needs `LIBRARY`.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

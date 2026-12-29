@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-native-library test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -39,7 +39,7 @@ EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
 
 native:
 	mkdir -p target/native
-	$(PROTOS) src/NativeMain.protos $(PROGRAM) $(EXECUTABLE).ll
+	$(PROTOS) src/NativeMain.protos $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).ll -o $(EXECUTABLE).o
 	cc $(EXECUTABLE).o -lgc -o $(EXECUTABLE)
 
@@ -55,7 +55,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/$*.protos
@@ -92,6 +92,16 @@ test-native-limits:
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts
 	@printf '1000\n999\nétext\n' | cmp - target/native/texts
 	@echo "passed: tests/NativeTexts.protos"
+
+# The same for programs that import the Standard Library, and what it has without support
+# must end the program with a message, only when it runs.
+test-native-library:
+	@$(MAKE) -s test-native-same-NativeLibrary
+	@$(MAKE) -s native PROGRAM=tests/NativeParallel.protos
+	@! target/native/NativeParallel > target/native/parallel 2> target/native/parallel.message
+	@echo before | cmp - target/native/parallel
+	@echo "Error: the message future is not supported yet" | cmp - target/native/parallel.message
+	@echo "passed: tests/NativeParallel.protos"
 
 # The same program must finish directly in Protos and with this compiler.
 test-library:

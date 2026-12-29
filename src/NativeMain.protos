@@ -16,7 +16,10 @@
 //! Compiles the Protos program in a file, with the files that it imports, to LLVM IR in
 //! another one:
 //!
-//!     protos src/NativeMain.protos program.protos program.ll
+//!     protos src/NativeMain.protos program.protos program.ll [library]
+//!
+//! `library` is the directory of the Standard Library, for programs that import it. A
+//! distribution of Protos has it in `protos/lib`.
 //!
 //! `llc` and `cc` make an executable of it, as `make native` does.
 
@@ -30,10 +33,17 @@ names: Text.split(arguments[0], "/")
 name: names[names.size() - 1]
 directory: Text.slice(arguments[0], 0, arguments[0].size() - name.size())
 
-read: (path) => HostFiles.readText(hostPaths, directory + path, Encoding.UTF8).value()
+readText: (path) => HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
 
 // An import of a file that cannot be read is rejected.
-readImported: (path) => if(path == name) { read(path) } else { IOError.handle(() => read(path), (error) => null) }
+read: (owner, path) => {
+    if(owner == "std") {
+        if(arguments.size() < 3) { return null }
+        return IOError.handle(() => readText(arguments[2] + "/" + path), (error) => null)
+    }
+    if(path == name) { return readText(directory + path) }
+    IOError.handle(() => readText(directory + path), (error) => null)
+}
 
 fail: (reason) => {
     print("cannot compile " + arguments[0] + ": " + reason + " is not supported yet")
@@ -42,6 +52,6 @@ fail: (reason) => {
 
 Native.Unsupported.handle(() => {
     Canonicalizer.UnsupportedSyntax.handle(() => {
-        HostFiles.writeText(hostPaths, arguments[1], Native.compile(name, readImported), Encoding.UTF8).value()
+        HostFiles.writeText(hostPaths, arguments[1], Native.compile(name, read), Encoding.UTF8).value()
     }, (error) => fail(error.node))
 }, (error) => fail(error.what))
