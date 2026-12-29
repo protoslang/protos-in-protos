@@ -43,7 +43,15 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Modules](src/Modules.protos) finds and loads what a program imports.
 - [Printer](src/Printer.protos) shows values.
 
-[PLAT091](https://github.com/protoslang/protos/issues/1888) records why.
+[Native](src/Native.protos) is another backend, which has just started. It compiles the
+same canonical tree to LLVM IR, for programs that run without Protos:
+
+```text
+source -> std:source/parser -> canonicalize -> LLVM IR -> llc, cc -> executable
+```
+
+[PLAT091](https://github.com/protoslang/protos/issues/1888) records why, and
+[PLAT093](https://github.com/protoslang/protos/issues/1967) the native backend.
 The idea comes from [INC005](https://github.com/protoslang/protos/issues/1031)
 and [INC010](https://github.com/protoslang/protos/issues/1865).
 
@@ -58,6 +66,18 @@ defines the language. This repository has no specification of its own.
 A distribution of Protos has it in `protos/lib`. A program that receives arguments
 needs it.
 
+### Native code
+
+    make native PROGRAM=program.protos
+    target/native/program
+
+It needs `llc`, of LLVM, and `cc`. Only a small part of Protos works: Integers of up
+to 63 bits with `+`, `-`, `*` and comparisons, Booleans, `null`, `if`, `while`, `&&`,
+`||`, module variables, functions with their variables, and `print`. The compiler
+rejects any other program. An Integer that does not fit ends the program with an Error.
+Objects, Strings, Closures inside others, larger Integers, imports, `^` and handling
+Errors are missing. A recursion that is too deep ends the process without an Error.
+
 ## Development
 
 `make test` runs the tests. It needs `protos` on the PATH; use
@@ -66,6 +86,8 @@ needs it.
 [a program](tests/Library.protos) that imports the Standard Library.
 `make test-files LIBRARY=...` runs [another one](tests/Files.protos) that uses files,
 streams and Actors, also with the compiler run by itself.
+`make test-native` runs a program directly in Protos and as native code, and
+`make benchmark-native` measures `fib` as native code.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

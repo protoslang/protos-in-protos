@@ -31,10 +31,31 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: test test-library test-files test-parser test-conformance benchmark benchmark-parser benchmark-self
+.PHONY: native test test-native test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
+
+# Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
+PROGRAM ?= benchmarks/native/Fibonacci.protos
+EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
+
+native:
+	mkdir -p target/native
+	$(PROTOS) src/NativeMain.protos $(PROGRAM) $(EXECUTABLE).ll
+	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).ll -o $(EXECUTABLE).o
+	cc $(EXECUTABLE).o -o $(EXECUTABLE)
 
 test:
 	$(PROTOS) test --project .
+
+# The same program must print the same directly in Protos and compiled to an executable.
+# An Integer that does not fit must end the other one with an Error.
+test-native:
+	$(MAKE) native PROGRAM=tests/Native.protos
+	$(MAKE) native PROGRAM=tests/NativeOverflow.protos
+	$(PROTOS) tests/Native.protos > target/native/direct
+	target/native/Native > target/native/compiled
+	cmp target/native/direct target/native/compiled
+	! target/native/NativeOverflow > target/native/overflow
+	echo 4611686018427387902 | cmp - target/native/overflow
 
 # The same program must finish directly in Protos and with this compiler.
 test-library:
@@ -58,6 +79,10 @@ test-conformance:
 
 benchmark:
 	$(PROTOS) run benchmarks
+
+# The time of 20,000 times `fib(18)`, without Protos.
+benchmark-native: native
+	bash -c 'time $(EXECUTABLE)'
 
 # Parses with `std:source/parser`, directly in Protos and with this compiler, and
 # compares the trees. The test does it with every source of the compiler, and the

@@ -1,0 +1,70 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+// What native code rejects. `make test-native` runs what it supports.
+
+Test: import("std:test/test")
+Assertions: import("std:test/assertions")
+Native: import("../src/Native.protos")
+
+rejects: (source, reason) => {
+    error: Assertions.signals(Native.Unsupported, () => Native.compile(source))
+    Assertions.require(error.what == reason)
+}
+
+tests: [
+    Test("compiles a program", () => {
+        Assertions.require(String.recognizes(Native.compile("f: (n) => n + 1; print(f(1))")))
+    }),
+    Test("rejects values that it does not have", () => {
+        rejects("\"a\"", "a literal that is not an Integer")
+        rejects("1.5", "a literal that is not an Integer")
+        rejects("4611686018427387904", "an Integer of more than 63 bits")
+        rejects("{ x: 1 }.x", "Member")
+        rejects("a: { x: 1 }", "Object")
+        rejects("%{}", "Map")
+    }),
+    Test("rejects names that the program does not create", () => {
+        rejects("missing", "the name missing")
+        rejects("missing = 1", "the name missing")
+        rejects("[1]", "the name Array")
+        rejects("f: print", "the name print")
+        rejects("if(true) { x: 1 }; x", "the name x")
+        rejects("f: (n) => n; n", "the name n")
+        rejects("this", "This")
+        rejects("context", "Context")
+    }),
+    Test("rejects creating a variable twice", () => {
+        rejects("x: 1; x: 2", "creating x twice")
+        rejects("f: (x) => { x: 2 }", "creating x twice")
+    }),
+    Test("rejects Closures that could capture variables", () => {
+        nested: "a Closure inside another one or a block"
+        rejects("f: (n) => () => n", nested)
+        rejects("if(true) { () => 1 }", nested)
+    }),
+    Test("rejects messages, parameters and blocks without support", () => {
+        rejects("7 % 2", "the message %")
+        rejects("for(i, 0, 3) { i }", "the message each")
+        rejects("b: () => 1; true.ifTrue(b)", "a block that is not written in place")
+        rejects("print(1, 2)", "this number of arguments for print")
+        rejects("f: (...a) => 1", "a rest parameter or a default value")
+        rejects("f: (a: 1) => 1", "a rest parameter or a default value")
+        rejects("f: (a) => a; f(...f)", "Spread")
+        rejects("f: () => { ^ 1 }", "Return")
+    })
+]
+tests.freeze()

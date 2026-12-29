@@ -1,0 +1,136 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// Everything that native code supports. It must print the same directly in Protos
+// and compiled to an executable.
+
+fib: (n) => { if(n < 2) { n } else { fib(n - 1) + fib(n - 2) } }
+print(fib(18))
+
+print(null)
+print(true)
+print(false)
+print(-7)
+print(0x10 * -3)
+print(2 - 5)
+print(-(3 - 5))
+print(4611686018427387903)
+print(-4611686018427387903 - 1)
+print(2147483648 * -2147483648)
+
+print(1 < 2)
+print(2 <= 1)
+print(-1 > -2)
+print(-2 >= -1)
+print(3 == 3)
+print(3 == null)
+print(null != false)
+print(true === true)
+print(1 !== 1)
+print(!(1 == 2))
+print(fib === fib)
+
+// `if` answers a value, and changes variables.
+sign: (n) => { if(n < 0) { -1 } else { if(n == 0) { 0 } else { 1 } } }
+print(sign(-5))
+print(sign(0))
+print(sign(5))
+print(if(false) { 1 })
+print(if(true) {})
+change: (n) => {
+    a: 1
+    b: 2
+    if(n > 0) { a = 10 } else { b = 20 }
+    if(n > 5) { b = b + a }
+    a * 100 + b
+}
+print(change(0))
+print(change(1))
+print(change(6))
+
+// `while` answers the last value of its body.
+sum: (limit) => {
+    total: 0
+    index: 0
+    while(index < limit) {
+        index = index + 1
+        square: index * index
+        if(square != 4) { total = total + square }
+        total
+    }
+}
+print(sum(0))
+print(sum(4))
+nested: (n) => {
+    count: 0
+    i: 0
+    while(i < n) {
+        j: 0
+        while((j = j + 1) <= i) { count = count + j }
+        i = i + 1
+    }
+    count
+}
+print(nested(6))
+
+// The right side runs only when it is needed.
+calls: 0
+called: (value) => { calls = calls + 1; value }
+print(called(false) && called(true))
+print(calls)
+print(called(true) || called(false))
+print(calls)
+print(called(true) && called(false))
+print(calls)
+print(called(false) || called(true))
+print(calls)
+assigning: () => {
+    a: 1
+    (a == 1) && ((a = 2) == 2)
+    a
+}
+print(assigning())
+
+// Module variables, also those created after the function that reads them.
+later: () => value + 1
+value: 5
+print(later())
+value = value * 2
+print(later())
+if(value == 10) {
+    value: 3
+    print(value)
+}
+print(value)
+
+// A variable of a function hides that of the module only after its creation.
+hides: () => {
+    before: value
+    value: 1
+    before * 10 + value
+}
+print(hides())
+order: (x) => x * 100 + (x = 3) * 10 + x
+print(order(1))
+
+// Missing arguments are null, and the others are ignored.
+second: (a, b) => b
+print(second(1))
+print(second(1, 2))
+print(second(1, 2, 3))
+apply: (f, x) => f(f(x))
+print(apply((x) => x * 3, 7))
+print((() => 4)())
+print(print(1))

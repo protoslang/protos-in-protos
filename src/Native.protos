@@ -1,0 +1,653 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Compiles a canonical tree to LLVM IR, for a program that runs without Protos.
+//!
+//! A value is a 64-bit word. The Integer n is 2n+1, when it fits, and any other value
+//! is the address of its object, which is even. The word 0 is never a value: a function
+//! answers it when an Error leaves it, after storing the message, and its caller does
+//! the same.
+//!
+//! A module variable is a global, with 0 before its creation. The other variables are
+//! registers. A block of `if`, `while`, `&&` or `||` runs in place, and creates its
+//! variables always in the same order, so their scopes are known here.
+//!
+//! What has no rule here signals `Unsupported`.
+
+Arrays: import("std:collections/array")
+Text: import("std:text")
+Parser: import("std:source/parser")
+Canonicalizer: import("./Canonicalizer.protos")
+Variables: import("./Variables.protos")
+
+/// Signaled for a program that cannot be compiled to native code yet. `what` is what
+/// has no support.
+Unsupported: Error {}
+
+unsupported: (reason) => {
+    occurrence: Unsupported { what: reason }
+    occurrence.signal()
+}
+
+// The module variables, with their positions, and those that are already created.
+globals: null
+created: null
+
+// The code of each Closure. The first one is the program.
+functions: null
+
+// The Error messages, with their positions.
+messages: null
+
+// How many arguments every function takes: the most that the program declares or gives.
+// A call gives `null` for the others, so both sides always agree.
+width: 0
+
+// The function that is being compiled. `label` is that of its current block, and `scope`
+// is null where the module variables are created.
+current: null
+
+/// Answers the LLVM IR of the program `source`.
+compile: (source) => {
+    program: Canonicalizer.canonicalize(Parser.parse(source).root)
+    globals = Variables.of(Canonicalizer.closure([], program)).names
+    created = %{}
+    functions = []
+    messages = %{}
+    width = 0
+    compileFunction(null, program)
+    moduleText()
+}
+
+// ---- Text ----------------------------------------------------------------
+
+nullWord: "ptrtoint (ptr @null to i64)"
+trueWord: "ptrtoint (ptr @true to i64)"
+falseWord: "ptrtoint (ptr @false to i64)"
+
+numbered: (prefix, number) => prefix + Text.decimal(number)
+
+addLine: (line) => { current.lines = [...current.lines, line] }
+emit: (instruction) => addLine("  " + instruction)
+
+newName: (prefix) => {
+    current.count = current.count + 1
+    numbered(prefix, current.count)
+}
+
+// Emits an instruction and answers the register with its result.
+result: (instruction) => {
+    register: newName("%t")
+    emit(register + " = " + instruction)
+    register
+}
+
+startBlock: (label) => {
+    addLine(label + ":")
+    current.label = label
+}
+
+jump: (label) => emit("br label %" + label)
+jumpIf: (condition, whenTrue, whenFalse) => {
+    emit("br i1 " + condition + ", label %" + whenTrue + ", label %" + whenFalse)
+}
+
+// Continues only when `condition` is true, and otherwise in the block `label`.
+continueIf: (condition, label) => {
+    next: newName("b")
+    emit("br i1 " + condition + ", label %" + next + ", label %" + label + ", !prof !0")
+    startBlock(next)
+}
+
+// Continues only when `condition` is true, and otherwise an Error leaves the function.
+check: (condition, message) => {
+    if(!messages.containsKey(message)) { messages[message] = messages.size() }
+    current.failures[message] = messages[message]
+    continueIf(condition, numbered("fail", messages[message]))
+}
+
+moduleText: () => {
+    texts: [runtime]
+    globals.each((name, position) => {
+        texts = [...texts, numbered("@v", position) + " = internal global i64 0"]
+    })
+    messages.each((message, position) => {
+        size: Text.decimal(message.size() + 1)
+        texts = [...texts, numbered("@m", position) + " = private constant [" + size + " x i8] c\"" + message + "\\00\""]
+    })
+    for(index, 0, functions.size()) {
+        name: numbered("@f", index)
+        // The Closure that a function of the program creates when the module runs.
+        if(index > 0) {
+            texts = [...texts, numbered("@c", index) + " = internal constant [2 x ptr] [ptr @closure_map, ptr " + name + "]"]
+        }
+        texts = [...texts, functionText(name, functions[index])]
+    }
+    Text.join(texts, "\n") + "\n"
+}
+
+functionText: (name, function) => {
+    accepted: []
+    if(function.parameters !== null) {
+        for(index, 0, width) { accepted = [...accepted, numbered("i64 %a", index)] }
+    }
+    for(call in function.calls) {
+        given: call.arguments
+        while(given.size() < width) { given = [...given, nullWord] }
+        words: Arrays.map(given, (word) => "i64 " + word)
+        function.lines[call.line] = call.text + "(" + Text.join(words, ", ") + ")"
+    }
+    ends: []
+    function.failures.each((message, position) => {
+        ends = [
+            ...ends,
+            numbered("fail", position) + ":",
+            numbered("  store ptr @m", position) + ", ptr @failure",
+            "  br label %left"
+        ]
+    })
+    Text.join([
+        "define internal i64 " + name + "(" + Text.join(accepted, ", ") + ") {",
+        ...function.lines,
+        ...ends,
+        "left:",
+        "  ret i64 0",
+        "}"
+    ], "\n")
+}
+
+// The objects and functions that every program has, and its start.
+runtime: """
+    @closure_map = internal constant i64 0, align 8
+    @null = internal constant i64 1, align 8
+    @true = internal constant i64 2, align 8
+    @false = internal constant i64 3, align 8
+    @failure = internal global ptr null
+    @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
+    @null_text = private constant [5 x i8] c"null\\00"
+    @true_text = private constant [5 x i8] c"true\\00"
+    @false_text = private constant [6 x i8] c"false\\00"
+    @print_message = private constant [40 x i8] c"print of a Closure is not supported yet\\00"
+    @failure_format = private constant [11 x i8] c"Error: %s\\0A\\00"
+    !0 = !{!"branch_weights", i32 100000, i32 1}
+
+    declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)
+    declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
+    declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
+    declare i32 @printf(ptr, ...)
+    declare i32 @puts(ptr)
+    declare i32 @dprintf(i32, ptr, ...)
+
+    define internal i64 @print(i64 %value) {
+      %bit = and i64 %value, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %number, label %object
+    number:
+      %n = ashr i64 %value, 1
+      call i32 (ptr, ...) @printf(ptr @integer_format, i64 %n)
+      br label %done
+    object:
+      %is_null = icmp eq i64 %value, ptrtoint (ptr @null to i64)
+      br i1 %is_null, label %null, label %not_null
+    not_null:
+      %is_true = icmp eq i64 %value, ptrtoint (ptr @true to i64)
+      br i1 %is_true, label %true, label %not_true
+    not_true:
+      %is_false = icmp eq i64 %value, ptrtoint (ptr @false to i64)
+      br i1 %is_false, label %false, label %other
+    null:
+      call i32 @puts(ptr @null_text)
+      br label %done
+    true:
+      call i32 @puts(ptr @true_text)
+      br label %done
+    false:
+      call i32 @puts(ptr @false_text)
+      br label %done
+    other:
+      store ptr @print_message, ptr @failure
+      ret i64 0
+    done:
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    define i32 @main() {
+      %answer = call i64 @f0()
+      %finished = icmp ne i64 %answer, 0
+      br i1 %finished, label %success, label %error
+    success:
+      ret i32 0
+    error:
+      %message = load ptr, ptr @failure
+      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr %message)
+      ret i32 1
+    }
+    """
+
+// ---- Functions and variables -----------------------------------------------
+
+// `formals` is null for the program.
+compileFunction: (formals, body) => {
+    outer: current
+    function: {
+        parameters: formals
+        lines: []
+        count: 0
+        label: null
+        scope: null
+        calls: []
+        failures: %{}
+    }
+    functions = [...functions, function]
+    current = function
+    startBlock("start")
+    if(formals !== null) {
+        width = largest(width, formals.size())
+        current.scope = newScope()
+        for(index, 0, formals.size()) {
+            formal: formals[index]
+            if(formal.rest || (formal.default !== null)) { unsupported("a rest parameter or a default value") }
+            declare(formal.name, numbered("%a", index))
+        }
+    }
+    emit("ret i64 " + compileNode(body))
+    current = outer
+}
+
+largest: (first, second) => if(first < second) { second } else { first }
+
+// A scope has a Map from the name of each variable to a record with its current word.
+newScope: () => ({
+    variables: %{}
+    outer: current.scope
+})
+
+declare: (name, assigned) => {
+    if(current.scope.variables.containsKey(name)) { unsupported("creating " + name + " twice") }
+    current.scope.variables[name] = { word: assigned }
+}
+
+// The variable of the function that `name` reads now, or null.
+find: (name) => {
+    scope: current.scope
+    while(scope !== null) {
+        if(scope.variables.containsKey(name)) { return scope.variables[name] }
+        scope = scope.outer
+    }
+    null
+}
+
+// The variables of the function that code can read now.
+visible: () => {
+    found: []
+    scope: current.scope
+    while(scope !== null) {
+        scope.variables.each((name, variable) => { found = [...found, variable] })
+        scope = scope.outer
+    }
+    found
+}
+
+wordsOf: (variables) => Arrays.map(variables, (variable) => variable.word)
+
+restore: (variables, words) => {
+    for(index, 0, variables.size()) { variables[index].word = words[index] }
+}
+
+// The global of a module variable, after checking that the variable exists.
+globalOf: (name) => {
+    if(!globals.containsKey(name)) { unsupported("the name " + name) }
+    numbered("@v", globals[name])
+}
+
+readGlobal: (global) => {
+    word: result("load i64, ptr " + global)
+    check(result("icmp ne i64 " + word + ", 0"), "a variable was used before its creation")
+    word
+}
+
+// ---- Control -----------------------------------------------------------------
+
+// Runs the block `node` in place. `run` receives its body.
+inBlock: (node, run) => {
+    if((node.kind != "Closure") || (node.parameters.size() > 0)) { unsupported("a block that is not written in place") }
+    outer: current.scope
+    current.scope = newScope()
+    answer: run(node.body)
+    current.scope = outer
+    answer
+}
+
+// Runs one of two closures, and answers the register with what it answers.
+choose: (condition, type, whenTrue, whenFalse) => {
+    variables: visible()
+    before: wordsOf(variables)
+    trueLabel: newName("b")
+    falseLabel: newName("b")
+    end: newName("b")
+    jumpIf(condition, trueLabel, falseLabel)
+    startBlock(trueLabel)
+    first: whenTrue()
+    firstWords: wordsOf(variables)
+    firstEnd: current.label
+    jump(end)
+    restore(variables, before)
+    startBlock(falseLabel)
+    second: whenFalse()
+    secondWords: wordsOf(variables)
+    secondEnd: current.label
+    jump(end)
+    startBlock(end)
+    merge: (type, first, second) => result(phi(type, first, firstEnd, second, secondEnd))
+    for(index, 0, variables.size()) {
+        if(firstWords[index] != secondWords[index]) {
+            variables[index].word = merge("i64", firstWords[index], secondWords[index])
+        }
+    }
+    merge(type, first, second)
+}
+
+phi: (type, first, firstLabel, second, secondLabel) => {
+    "phi " + type + " [ " + first + ", %" + firstLabel + " ], [ " + second + ", %" + secondLabel + " ]"
+}
+
+// The words of the variables, and the last value of the body, come from the start or
+// from the end of the body, whose words are known only after compiling it.
+compileWhile: (test, body) => {
+    variables: visible()
+    before: [...wordsOf(variables), nullWord]
+    start: current.label
+    loop: newName("b")
+    again: newName("b")
+    end: newName("b")
+    jump(loop)
+    startBlock(loop)
+    line: current.lines.size()
+    registers: Arrays.map(before, (word) => {
+        addLine(null)
+        newName("%t")
+    })
+    restore(variables, registers)
+    condition: inBlock(test, compileCondition)
+    after: wordsOf(variables)
+    jumpIf(condition, again, end)
+    startBlock(again)
+    last: inBlock(body, compileNode)
+    words: [...wordsOf(variables), last]
+    for(index, 0, registers.size()) {
+        value: phi("i64", before[index], start, words[index], current.label)
+        current.lines[line + index] = "  " + registers[index] + " = " + value
+    }
+    jump(loop)
+    restore(variables, after)
+    startBlock(end)
+    registers[variables.size()]
+}
+
+// ---- Conditions ----------------------------------------------------------------
+
+// The messages that answer a Boolean. Their rules answer a register of one bit.
+tests: %{}
+
+testOf: (node) => {
+    if(node.kind == "Test") { return compileTest }
+    if(node.kind == "Identical") { return (node) => compileEqual(node.left, node.right) }
+    if((node.kind == "Send") && tests.containsKey(node.name)) { return tests[node.name] }
+    null
+}
+
+// Answers a register of one bit. Fails for a value that is not a Boolean.
+compileCondition: (node) => {
+    if((node.kind == "Sequence") && (node.expressions.size() > 0)) {
+        last: node.expressions.size() - 1
+        for(index, 0, last) { compileNode(node.expressions[index]) }
+        return compileCondition(node.expressions[last])
+    }
+    test: testOf(node)
+    if(test !== null) { return test(node) }
+    word: compileNode(node)
+    isTrue: result("icmp eq i64 " + word + ", " + trueWord)
+    isFalse: result("icmp eq i64 " + word + ", " + falseWord)
+    check(result("or i1 " + isTrue + ", " + isFalse), "a Boolean was expected")
+    isTrue
+}
+
+negate: (condition) => result("xor i1 " + condition + ", true")
+
+compileTest: (node) => {
+    condition: compileCondition(node.expression)
+    if(node.expected) { condition } else { negate(condition) }
+}
+
+// Every value that a program can have now is equal only to itself.
+compileEqual: (left, right) => {
+    first: compileNode(left)
+    second: compileNode(right)
+    result("icmp eq i64 " + first + ", " + second)
+}
+
+// The only argument of a message.
+argumentOf: (node) => {
+    requireCount(node, 1)
+    node.arguments[0]
+}
+
+requireCount: (node, count) => {
+    if(node.arguments.size() != count) { unsupported("this number of arguments for " + node.name) }
+}
+
+requireIntegers: (left, right) => {
+    bit: result("and i64 " + result("and i64 " + left + ", " + right) + ", 1")
+    check(result("icmp ne i64 " + bit + ", 0"), "an Integer was expected")
+}
+
+tests["=="] = (node) => compileEqual(node.receiver, argumentOf(node))
+
+// The words of two Integers have the order of the Integers.
+predicates: %{ "<": "slt"; "<=": "sle"; ">": "sgt"; ">=": "sge" }
+predicates.each((name, predicate) => {
+    tests[name] = (node) => {
+        left: compileNode(node.receiver)
+        right: compileNode(argumentOf(node))
+        requireIntegers(left, right)
+        result("icmp " + predicate + " i64 " + left + ", " + right)
+    }
+})
+
+tests["not"] = (node) => {
+    requireCount(node, 0)
+    negate(compileCondition(node.receiver))
+}
+
+tests["and"] = (node) => {
+    block: argumentOf(node)
+    condition: compileCondition(node.receiver)
+    choose(condition, "i1", () => inBlock(block, compileCondition), () => "false")
+}
+
+tests["or"] = (node) => {
+    block: argumentOf(node)
+    condition: compileCondition(node.receiver)
+    choose(condition, "i1", () => "true", () => inBlock(block, compileCondition))
+}
+
+// ---- Messages --------------------------------------------------------------------
+
+sends: %{}
+
+// Answers the result of an operation of LLVM, which fails when it needs more bits.
+checked: (operation, left, right) => {
+    pair: result("call {i64, i1} @llvm." + operation + ".with.overflow.i64(i64 " + left + ", i64 " + right + ")")
+    word: result("extractvalue {i64, i1} " + pair + ", 0")
+    overflow: result("extractvalue {i64, i1} " + pair + ", 1")
+    check(negate(overflow), "Integers of more than 63 bits are not supported yet")
+    word
+}
+
+// `operate` receives the words 2a+1 and 2b+1.
+arithmetic: (name, operate) => {
+    sends[name] = (node) => {
+        left: compileNode(node.receiver)
+        right: compileNode(argumentOf(node))
+        requireIntegers(left, right)
+        operate(left, right)
+    }
+}
+
+arithmetic("+", (left, right) => checked("sadd", result("sub i64 " + left + ", 1"), right))
+arithmetic("-", (left, right) => checked("ssub", left, result("sub i64 " + right + ", 1")))
+arithmetic("*", (left, right) => {
+    product: checked("smul", result("sub i64 " + left + ", 1"), result("ashr i64 " + right + ", 1"))
+    result("or i64 " + product + ", 1")
+})
+
+sends["negated"] = (node) => {
+    requireCount(node, 0)
+    word: compileNode(node.receiver)
+    requireIntegers(word, word)
+    checked("ssub", "2", word)
+}
+
+sends["ifTrue"] = (node) => {
+    block: argumentOf(node)
+    condition: compileCondition(node.receiver)
+    choose(condition, "i64", () => inBlock(block, compileNode), () => nullWord)
+}
+
+sends["ifTrueIfFalse"] = (node) => {
+    requireCount(node, 2)
+    condition: compileCondition(node.receiver)
+    choose(
+        condition,
+        "i64",
+        () => inBlock(node.arguments[0], compileNode),
+        () => inBlock(node.arguments[1], compileNode)
+    )
+}
+
+sends["whileTrue"] = (node) => compileWhile(node.receiver, argumentOf(node))
+
+// ---- Nodes -----------------------------------------------------------------------
+
+rules: %{}
+
+// Answers the word of the value of `node`, a register or a constant.
+compileNode: (node) => {
+    test: testOf(node)
+    if(test !== null) {
+        return result("select i1 " + test(node) + ", i64 " + trueWord + ", i64 " + falseWord)
+    }
+    if(!rules.containsKey(node.kind)) { unsupported(node.kind) }
+    rule: rules[node.kind]
+    rule(node)
+}
+
+rules["Literal"] = (node) => {
+    value: node.value
+    if(value === null) { return nullWord }
+    if(value === true) { return trueWord }
+    if(value === false) { return falseWord }
+    if(!Integer.recognizes(value)) { unsupported("a literal that is not an Integer") }
+    if(value >= (1 << 62)) { unsupported("an Integer of more than 63 bits") }
+    Text.decimal(value * 2 + 1)
+}
+
+rules["Sequence"] = (node) => {
+    word: nullWord
+    for(expression in node.expressions) { word = compileNode(expression) }
+    word
+}
+
+rules["Lookup"] = (node) => {
+    variable: find(node.name)
+    if(variable === null) { readGlobal(globalOf(node.name)) } else { variable.word }
+}
+
+rules["Create"] = (node) => {
+    if(node.receiver !== null) { unsupported("a slot of an object") }
+    word: compileNode(node.value)
+    if(current.scope !== null) {
+        declare(node.name, word)
+    } else {
+        if(created.containsKey(node.name)) { unsupported("creating " + node.name + " twice") }
+        created[node.name] = true
+        emit("store i64 " + word + ", ptr " + globalOf(node.name))
+    }
+    word
+}
+
+// The variable is chosen before running the value.
+rules["Assign"] = (node) => {
+    if(node.receiver !== null) { unsupported("a slot of an object") }
+    variable: find(node.name)
+    if(variable !== null) {
+        word: compileNode(node.value)
+        variable.word = word
+        return word
+    }
+    global: globalOf(node.name)
+    readGlobal(global)
+    word: compileNode(node.value)
+    emit("store i64 " + word + ", ptr " + global)
+    word
+}
+
+// Only the module creates Closures, once each, so they are constants and capture only
+// module variables.
+rules["Closure"] = (node) => {
+    if(current.scope !== null) { unsupported("a Closure inside another one or a block") }
+    name: numbered("@c", functions.size())
+    compileFunction(node.parameters, node.body)
+    "ptrtoint (ptr " + name + " to i64)"
+}
+
+rules["Send"] = (node) => {
+    if(!sends.containsKey(node.name)) { unsupported("the message " + node.name) }
+    send: sends[node.name]
+    send(node)
+}
+
+isPrint: (node) => {
+    (node.kind == "Lookup") && (node.name == "print") && (find("print") === null) && !globals.containsKey("print")
+}
+
+rules["Call"] = (node) => {
+    if(isPrint(node.target)) {
+        if(node.arguments.size() != 1) { unsupported("this number of arguments for print") }
+        printed: result("call i64 @print(i64 " + compileNode(node.arguments[0]) + ")")
+        continueIf(result("icmp ne i64 " + printed + ", 0"), "left")
+        return printed
+    }
+    target: compileNode(node.target)
+    given: Arrays.map(node.arguments, (argument) => compileNode(argument))
+    width = largest(width, given.size())
+    notClosure: "only a Closure can be called"
+    bit: result("and i64 " + target + ", 1")
+    check(result("icmp eq i64 " + bit + ", 0"), notClosure)
+    closure: result("inttoptr i64 " + target + " to ptr")
+    map: result("load ptr, ptr " + closure)
+    check(result("icmp eq ptr " + map + ", @closure_map"), notClosure)
+    code: result("load ptr, ptr " + result("getelementptr i8, ptr " + closure + ", i64 8"))
+    answer: newName("%t")
+    // The other arguments are added when the width is known.
+    current.calls = [...current.calls, {
+        line: current.lines.size()
+        text: "  " + answer + " = call i64 " + code
+        arguments: given
+    }]
+    addLine(null)
+    continueIf(result("icmp ne i64 " + answer + ", 0"), "left")
+    answer
+}
