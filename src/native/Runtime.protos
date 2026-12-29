@@ -21,7 +21,7 @@
 //! slots share. A map has its last slot, and the map without it is `previous`. The maps
 //! with one more slot are a list: `extended` is the first one, and `sibling` the next.
 //! The `kind` of a map is 1 in Closures, 2 in objects whose slots cannot change, 3 in
-//! Arrays, and 0 in the others. Freezing an object adds to its map a slot that has no
+//! Arrays, 4 in Maps of the program, and 0 in the others. Freezing an object adds to its map a slot that has no
 //! place, so objects with the same slots still share the map.
 //!
 //! The octets of a String, in UTF-8, come after it. When it has as many octets as
@@ -33,7 +33,12 @@
 //! remember where a slot is look for it again. The address of the message for a missing
 //! slot is also the name of the slot.
 //!
-//! Every object comes from `@allocate`.
+//! A Map of the program is a `%Table`. Its entries are in the order in which they were
+//! added. The number of each one, from 1, is in `positions`, which has twice as many places
+//! as there are for entries, a power of two: in the place that its hash says, or in the next
+//! free one. A removed entry keeps its place, with the key 0, until there is no place left.
+//!
+//! Every object comes from `@allocate`, except Strings and `positions`.
 //!
 //! A function that is left answers 0 or false, after storing in `@destination` who stops
 //! that, and in `@carried` what it receives: for `^`, the context of the function that
@@ -51,6 +56,10 @@ text: """
     ; object, code, context, this, home
     %Array = type { %Object, ptr, i64 }
     ; object, elements, size
+    %Table = type { %Object, ptr, i64, i64, i64, ptr }
+    ; object, entries, how many are used, how many are not removed, capacity, positions
+    %Entry = type { i64, i64, i64 }
+    ; key, hash, value
     %String = type { ptr, i64, i64 }
     ; map, octets, scalars
     %Map = type { i64, i64, ptr, ptr, i64, ptr, ptr }
@@ -67,6 +76,7 @@ text: """
     @empty_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr null }
     @array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 3, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @table_map = internal global %Map { i64 ptrtoint (ptr @table to i64), i64 4, ptr null, ptr null, i64 0, ptr null, ptr null }
     @error_map = internal global %Map { i64 ptrtoint (ptr @error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @string_map = internal constant %Map { i64 ptrtoint (ptr @string to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
     @object = internal global %Object { ptr @object_map, ptr null, i64 0, ptr @empty_map }
@@ -75,6 +85,7 @@ text: """
     @false = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @module = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @array = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @string = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @inverted_range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
@@ -95,6 +106,9 @@ text: """
     @fixed_message = private constant { %Failure, [33 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [33 x i8] c"this value cannot have new slots\\00" }
     @frozen_message = private constant { %Failure, [30 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [30 x i8] c"a frozen object cannot change\\00" }
     @array_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"an Array was expected\\00" }
+    @table_message = private constant { %Failure, [19 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [19 x i8] c"a Map was expected\\00" }
+    @key_message = private constant { %Failure, [29 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [29 x i8] c"the Map already has this key\\00" }
+    @hash_message = private constant { %Failure, [45 x i8] } { %Failure { i64 0 }, [45 x i8] c"a key with its own hash is not supported yet\\00" }
     @string_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a String was expected\\00" }
     @join_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"two Integers or two Strings were expected\\00" }
     @exists_message = private constant { %Failure, [24 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [24 x i8] c"the slot already exists\\00" }
@@ -111,6 +125,7 @@ text: """
     declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
     declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
     declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+    declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
     declare i32 @printf(ptr, ...)
     declare i32 @puts(ptr)
     declare i32 @putchar(i32)
@@ -736,6 +751,268 @@ text: """
       ret i64 ptrtoint (ptr @null to i64)
     }
 
+    ; What the hash of a value is made from becomes an Integer of the program, never 0.
+    define internal i64 @mix(i64 %bits) {
+      %high = lshr i64 %bits, 32
+      %folded = xor i64 %bits, %high
+      %product = mul i64 %folded, -7046029254386353131
+      %product_high = lshr i64 %product, 32
+      %mixed = xor i64 %product, %product_high
+      %twice = shl i64 %mixed, 1
+      %integer = or i64 %twice, 1
+      ret i64 %integer
+    }
+
+    ; The hash of a key: of its octets in a String, and of its word in any other value.
+    ; `name` is that of the slot `hash`, which no key can have.
+    define internal i64 @hash_of(i64 %word, ptr %name) {
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %identity, label %object
+    object:
+      %is_text = call i1 @is_string(i64 %word)
+      br i1 %is_text, label %text, label %other
+    other:
+      %found = call {i64, i64} @lookup(i64 %word, ptr %name)
+      %owner = extractvalue {i64, i64} %found, 0
+      %absent = icmp eq i64 %owner, 0
+      br i1 %absent, label %identity, label %limit
+    limit:
+      call void @stop(ptr @hash_message)
+      unreachable
+    identity:
+      %of_word = call i64 @mix(i64 %word)
+      ret i64 %of_word
+    text:
+      %string = inttoptr i64 %word to ptr
+      %octets_place = getelementptr %String, ptr %string, i32 0, i32 1
+      %octets = load i64, ptr %octets_place
+      %first = getelementptr %String, ptr %string, i32 1
+      br label %loop
+    loop:
+      %position = phi i64 [ 0, %text ], [ %next, %add ]
+      %state = phi i64 [ -3750763034362895579, %text ], [ %new, %add ]
+      %ended = icmp eq i64 %position, %octets
+      br i1 %ended, label %end, label %add
+    add:
+      %place = getelementptr i8, ptr %first, i64 %position
+      %octet = load i8, ptr %place
+      %wide = zext i8 %octet to i64
+      %changed = xor i64 %state, %wide
+      %new = mul i64 %changed, 1099511628211
+      %next = add i64 %position, 1
+      br label %loop
+    end:
+      %of_text = call i64 @mix(i64 %state)
+      ret i64 %of_text
+    }
+
+    define internal i64 @new_table() {
+      %table = call ptr @allocate(i64 72)
+      store ptr @table_map, ptr %table
+      %word = ptrtoint ptr %table to i64
+      ret i64 %word
+    }
+
+    ; Whether the value is a Map. Fails when it is not.
+    define internal i1 @require_table(i64 %word) {
+      %kind = call i64 @kind_of(i64 %word)
+      %is_table = icmp eq i64 %kind, 4
+      br i1 %is_table, label %done, label %reject
+    done:
+      ret i1 true
+    reject:
+      call void @fail(ptr @table_message)
+      ret i1 false
+    }
+
+    ; Whether `key` is the one of an entry, which is 0 when the entry was removed.
+    define internal i1 @same_key(i64 %key, i64 %stored) {
+      %same = icmp eq i64 %key, %stored
+      br i1 %same, label %equal, label %other
+    other:
+      %removed = icmp eq i64 %stored, 0
+      br i1 %removed, label %different, label %compare
+    compare:
+      %same_text = call i1 @same_string(i64 %key, i64 %stored)
+      ret i1 %same_text
+    equal:
+      ret i1 true
+    different:
+      ret i1 false
+    }
+
+    ; The number of the entry with the key, or -1.
+    define internal i64 @find_entry(ptr %table, i64 %key, i64 %hash) {
+    start:
+      %capacity_place = getelementptr %Table, ptr %table, i32 0, i32 4
+      %capacity = load i64, ptr %capacity_place
+      %empty = icmp eq i64 %capacity, 0
+      br i1 %empty, label %absent, label %search
+    search:
+      %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+      %entries = load ptr, ptr %entries_place
+      %positions_place = getelementptr %Table, ptr %table, i32 0, i32 5
+      %positions = load ptr, ptr %positions_place
+      %count = shl i64 %capacity, 1
+      %mask = sub i64 %count, 1
+      %first = lshr i64 %hash, 1
+      br label %loop
+    loop:
+      %attempt = phi i64 [ %first, %search ], [ %next, %other ]
+      %position = and i64 %attempt, %mask
+      %place = getelementptr i64, ptr %positions, i64 %position
+      %known = load i64, ptr %place
+      %free = icmp eq i64 %known, 0
+      br i1 %free, label %absent, label %compare
+    compare:
+      %index = sub i64 %known, 1
+      %entry = getelementptr %Entry, ptr %entries, i64 %index
+      %hash_place = getelementptr %Entry, ptr %entry, i32 0, i32 1
+      %stored_hash = load i64, ptr %hash_place
+      %same_hash = icmp eq i64 %stored_hash, %hash
+      br i1 %same_hash, label %candidate, label %other
+    candidate:
+      %stored = load i64, ptr %entry
+      %same = call i1 @same_key(i64 %key, i64 %stored)
+      br i1 %same, label %found, label %other
+    other:
+      %next = add i64 %attempt, 1
+      br label %loop
+    found:
+      ret i64 %index
+    absent:
+      ret i64 -1
+    }
+
+    ; Writes an entry after the used ones, which has place, and its number in the first free
+    ; position for its hash.
+    define internal void @write_entry(ptr %table, i64 %key, i64 %hash, i64 %value) {
+    start:
+      %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+      %entries = load ptr, ptr %entries_place
+      %used_place = getelementptr %Table, ptr %table, i32 0, i32 2
+      %used = load i64, ptr %used_place
+      %entry = getelementptr %Entry, ptr %entries, i64 %used
+      %hash_place = getelementptr %Entry, ptr %entry, i32 0, i32 1
+      %value_place = getelementptr %Entry, ptr %entry, i32 0, i32 2
+      store i64 %key, ptr %entry
+      store i64 %hash, ptr %hash_place
+      store i64 %value, ptr %value_place
+      %number = add i64 %used, 1
+      store i64 %number, ptr %used_place
+      %capacity_place = getelementptr %Table, ptr %table, i32 0, i32 4
+      %capacity = load i64, ptr %capacity_place
+      %positions_place = getelementptr %Table, ptr %table, i32 0, i32 5
+      %positions = load ptr, ptr %positions_place
+      %count = shl i64 %capacity, 1
+      %mask = sub i64 %count, 1
+      %first = lshr i64 %hash, 1
+      br label %loop
+    loop:
+      %attempt = phi i64 [ %first, %start ], [ %next, %taken ]
+      %position = and i64 %attempt, %mask
+      %place = getelementptr i64, ptr %positions, i64 %position
+      %known = load i64, ptr %place
+      %free = icmp eq i64 %known, 0
+      br i1 %free, label %done, label %taken
+    taken:
+      %next = add i64 %attempt, 1
+      br label %loop
+    done:
+      store i64 %number, ptr %place
+      ret void
+    }
+
+    ; Gives the Map new entries, without the removed ones. There is place for twice as many
+    ; when at least half of them remain.
+    define internal void @rebuild(ptr %table) {
+    start:
+      %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+      %entries = load ptr, ptr %entries_place
+      %used_place = getelementptr %Table, ptr %table, i32 0, i32 2
+      %used = load i64, ptr %used_place
+      %size_place = getelementptr %Table, ptr %table, i32 0, i32 3
+      %size = load i64, ptr %size_place
+      %capacity_place = getelementptr %Table, ptr %table, i32 0, i32 4
+      %capacity = load i64, ptr %capacity_place
+      %positions_place = getelementptr %Table, ptr %table, i32 0, i32 5
+      %twice_size = shl i64 %size, 1
+      %grows = icmp sge i64 %twice_size, %capacity
+      %twice = shl i64 %capacity, 1
+      %wanted = select i1 %grows, i64 %twice, i64 %capacity
+      %small = icmp slt i64 %wanted, 8
+      %new_capacity = select i1 %small, i64 8, i64 %wanted
+      %bytes = mul i64 %new_capacity, 24
+      %new_entries = call ptr @allocate(i64 %bytes)
+      ; The collector does not read the positions, and they do not come with zeros.
+      %position_bytes = mul i64 %new_capacity, 16
+      %memory = call ptr @GC_malloc_atomic(i64 %position_bytes)
+      %positions = call ptr @require_memory(ptr %memory)
+      call void @llvm.memset.p0.i64(ptr %positions, i8 0, i64 %position_bytes, i1 false)
+      store ptr %new_entries, ptr %entries_place
+      store i64 0, ptr %used_place
+      store i64 %new_capacity, ptr %capacity_place
+      store ptr %positions, ptr %positions_place
+      br label %loop
+    loop:
+      %index = phi i64 [ 0, %start ], [ %next, %continue ]
+      %ended = icmp eq i64 %index, %used
+      br i1 %ended, label %done, label %visit
+    visit:
+      %entry = getelementptr %Entry, ptr %entries, i64 %index
+      %key = load i64, ptr %entry
+      %removed = icmp eq i64 %key, 0
+      br i1 %removed, label %continue, label %copy
+    copy:
+      %hash_place = getelementptr %Entry, ptr %entry, i32 0, i32 1
+      %hash = load i64, ptr %hash_place
+      %value_place = getelementptr %Entry, ptr %entry, i32 0, i32 2
+      %value = load i64, ptr %value_place
+      call void @write_entry(ptr %table, i64 %key, i64 %hash, i64 %value)
+      br label %continue
+    continue:
+      %next = add i64 %index, 1
+      br label %loop
+    done:
+      ret void
+    }
+
+    ; Adds an entry with a key that the Map does not have.
+    define internal void @add_entry(ptr %table, i64 %key, i64 %hash, i64 %value) {
+      %used_place = getelementptr %Table, ptr %table, i32 0, i32 2
+      %used = load i64, ptr %used_place
+      %capacity_place = getelementptr %Table, ptr %table, i32 0, i32 4
+      %capacity = load i64, ptr %capacity_place
+      %full = icmp eq i64 %used, %capacity
+      br i1 %full, label %grow, label %add
+    grow:
+      call void @rebuild(ptr %table)
+      br label %add
+    add:
+      call void @write_entry(ptr %table, i64 %key, i64 %hash, i64 %value)
+      %size_place = getelementptr %Table, ptr %table, i32 0, i32 3
+      %size = load i64, ptr %size_place
+      %more = add i64 %size, 1
+      store i64 %more, ptr %size_place
+      ret void
+    }
+
+    ; Adds an entry of `%{...}`, whose keys must be different. `name` is that of the slot `hash`.
+    define internal i1 @define(i64 %word, i64 %key, i64 %value, ptr %name) {
+      %table = inttoptr i64 %word to ptr
+      %hash = call i64 @hash_of(i64 %key, ptr %name)
+      %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
+      %absent = icmp slt i64 %index, 0
+      br i1 %absent, label %add, label %reject
+    add:
+      call void @add_entry(ptr %table, i64 %key, i64 %hash, i64 %value)
+      ret i1 true
+    reject:
+      call void @fail(ptr @key_message)
+      ret i1 false
+    }
+
     ; The functions from here to `@scalar` are for the prelude. The Integers that they
     ; receive and answer are those of the program. Only the ones that answer a size
     ; check the value, and only the prelude checks the positions.
@@ -776,6 +1053,112 @@ text: """
       %place = call ptr @element_place(i64 %word, i64 %index)
       store i64 %value, ptr %place
       ret i64 %value
+    }
+
+    ; The position of the key of an entry among the words of the entries of a Map, or -1. Its
+    ; hash and its value are the next ones, and `@element` reads them. `name` is that of the
+    ; slot `hash`.
+    define internal i64 @search(i64 %word, i64 %key, ptr %name) {
+      %valid = call i1 @require_table(i64 %word)
+      br i1 %valid, label %find, label %left
+    left:
+      ret i64 0
+    find:
+      %table = inttoptr i64 %word to ptr
+      %hash = call i64 @hash_of(i64 %key, ptr %name)
+      %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
+      %absent = icmp slt i64 %index, 0
+      %words = mul i64 %index, 6
+      %position = add i64 %words, 1
+      %answer = select i1 %absent, i64 -1, i64 %position
+      ret i64 %answer
+    }
+
+    ; Replaces the value of a key of a Map, or adds it.
+    define internal i64 @put(i64 %word, i64 %key, i64 %value, ptr %name) {
+      %valid = call i1 @require_table(i64 %word)
+      br i1 %valid, label %find, label %left
+    left:
+      ret i64 0
+    find:
+      %table = inttoptr i64 %word to ptr
+      %hash = call i64 @hash_of(i64 %key, ptr %name)
+      %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
+      %absent = icmp slt i64 %index, 0
+      br i1 %absent, label %add, label %replace
+    add:
+      call void @add_entry(ptr %table, i64 %key, i64 %hash, i64 %value)
+      ret i64 %value
+    replace:
+      %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+      %entries = load ptr, ptr %entries_place
+      %place = getelementptr %Entry, ptr %entries, i64 %index, i32 2
+      store i64 %value, ptr %place
+      ret i64 %value
+    }
+
+    ; Removes the entry at a position that `@search` answered.
+    define internal i64 @erase(i64 %word, i64 %position) {
+      %entry = call ptr @element_place(i64 %word, i64 %position)
+      %value_place = getelementptr %Entry, ptr %entry, i32 0, i32 2
+      store i64 0, ptr %entry
+      store i64 0, ptr %value_place
+      %table = inttoptr i64 %word to ptr
+      %size_place = getelementptr %Table, ptr %table, i32 0, i32 3
+      %size = load i64, ptr %size_place
+      %less = sub i64 %size, 1
+      store i64 %less, ptr %size_place
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    ; How many entries a Map has.
+    define internal i64 @associations(i64 %word) {
+      %valid = call i1 @require_table(i64 %word)
+      br i1 %valid, label %answer, label %left
+    left:
+      ret i64 0
+    answer:
+      %table = inttoptr i64 %word to ptr
+      %size_place = getelementptr %Table, ptr %table, i32 0, i32 3
+      %size = load i64, ptr %size_place
+      %twice = shl i64 %size, 1
+      %integer = or i64 %twice, 1
+      ret i64 %integer
+    }
+
+    ; An Array with each key of a Map and, after it, its value.
+    define internal i64 @pairs(i64 %word) {
+    start:
+      %table = inttoptr i64 %word to ptr
+      %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+      %entries = load ptr, ptr %entries_place
+      %used_place = getelementptr %Table, ptr %table, i32 0, i32 2
+      %used = load i64, ptr %used_place
+      %size_place = getelementptr %Table, ptr %table, i32 0, i32 3
+      %size = load i64, ptr %size_place
+      %count = shl i64 %size, 1
+      %array = call i64 @new_array(i64 %count)
+      br label %loop
+    loop:
+      %index = phi i64 [ 0, %start ], [ %next, %continue ]
+      %ended = icmp eq i64 %index, %used
+      br i1 %ended, label %done, label %visit
+    visit:
+      %entry = getelementptr %Entry, ptr %entries, i64 %index
+      %key = load i64, ptr %entry
+      %removed = icmp eq i64 %key, 0
+      br i1 %removed, label %continue, label %add
+    add:
+      %value_place = getelementptr %Entry, ptr %entry, i32 0, i32 2
+      %value = load i64, ptr %value_place
+      call void @append(i64 %array, i64 %key)
+      call void @append(i64 %array, i64 %value)
+      br label %continue
+    continue:
+      %next = add i64 %index, 1
+      br label %loop
+    done:
+      ret i64 %array
     }
 
     define internal i1 @is_string(i64 %word) {

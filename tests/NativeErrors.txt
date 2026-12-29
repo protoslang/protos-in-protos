@@ -77,3 +77,23 @@ the standard freeze is not supported yet|a: { freeze: 1 }; o: {}; Error.handle((
 calling this value is not supported yet|Error.handle(() => Error(), (e) => 1)
 the module is not supported as an object yet|f: () => this; Error.handle(f, (e) => 1)
 calling this value is not supported yet|f: () => { (() => { a: {}; a() }).ensure(() => { ^1 }) }; f()
+the Map does not have this key|m: %{ "a": 1 }; m["b"]
+the Map does not have this key|m: %{}; m.remove(1)
+the Map already has this key|%{ 1: 2; 1: 3 }
+a Map was expected|m: %{}; o: m {}; o.size()
+a Map was expected|o: { at: %{}.at }; o.at(0)
+an Array was expected|[...%{}]
+the number of arguments is wrong|Map(1)
+the number of arguments is wrong|%{}.at()
+the number of arguments is wrong|%{ 1: 2 }.each((k, v) => k, 1)
+this value cannot be called|%{ 1: 2 }.each(null)
+this value cannot be called|%{}.atIfAbsent(1, 5)
+calling this value is not supported yet|m: Map {}; m()
+a key with its own hash is not supported yet|m: %{}; Error.handle(() => { m[{ hash: () => 1 }] = 2 }, (e) => 1)
+print of an object is not supported yet|print(%{})
+this value cannot have new slots|Map.x: 1
+the divisor is zero|7.div(0)
+the divisor is zero|7 % 0
+there is no slot %|{} % 2
+an Integer was expected|7.div("2")
+Integers of more than 63 bits are not supported yet|(-4611686018427387903 - 1).div(-1)

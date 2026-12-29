@@ -16,7 +16,7 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Array`, `String`, `Range`, `InvertedRange` and the prototypes of Errors exist
+//! `Array`, `Map`, `String`, `Range`, `InvertedRange` and the prototypes of Errors exist
 //! already, without slots. Here, `Runtime` is not an object: each of its messages is a
 //! function of `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an
 //! Error unless its condition is true, and `support` ends the program. `count` is the
@@ -125,6 +125,59 @@ text: """
         this
     }
     Runtime.freeze(Array)
+
+    Map.call: () => {
+        Runtime.support(this === Map, "calling this value is not supported yet")
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.newTable()
+    }
+    Map.size: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.associations(this)
+    }
+    Map.containsKey: (key) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.search(this, key) >= 0
+    }
+    // The value of an entry is two words after its key.
+    Map.at: (key) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        position: Runtime.search(this, key)
+        Runtime.require(position >= 0, "the Map does not have this key")
+        Runtime.element(this, position + 2)
+    }
+    Map.atIfAbsent: (key, fallback) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        position: Runtime.search(this, key)
+        if(position >= 0) { Runtime.element(this, position + 2) } else { fallback() }
+    }
+    Map.atPut: (key, value) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.put(this, key, value)
+    }
+    Map.remove: (key) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        position: Runtime.search(this, key)
+        Runtime.require(position >= 0, "the Map does not have this key")
+        value: Runtime.element(this, position + 2)
+        Runtime.erase(this, position)
+        value
+    }
+    // The block can change the Map, so this visits a copy.
+    Map.each: (block) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.associations(this)
+        Runtime.invokable(block)
+        pairs: Runtime.pairs(this)
+        size: Runtime.length(pairs)
+        index: 0
+        while(index < size) {
+            block(Runtime.element(pairs, index), Runtime.element(pairs, index + 1))
+            index = index + 2
+        }
+        this
+    }
+    Runtime.freeze(Map)
 
     String.size: () => {
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")

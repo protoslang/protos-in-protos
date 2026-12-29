@@ -47,19 +47,22 @@ test:
 	$(PROTOS) test --project .
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
+# Each test prints a line when it passes, and the last line says that all of them did.
 test-native: test-native-rejected test-native-same test-native-errors test-native-limits
+	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
-	$(PROTOS) test --project . --file tests/NativeTest.protos
+	@$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps)
 
 test-native-same-%:
-	$(MAKE) native PROGRAM=tests/$*.protos
-	$(PROTOS) tests/$*.protos > target/native/$*.direct
-	target/native/$* > target/native/$*.compiled
-	cmp target/native/$*.direct target/native/$*.compiled
+	@$(MAKE) -s native PROGRAM=tests/$*.protos
+	@$(PROTOS) tests/$*.protos > target/native/$*.direct
+	@target/native/$* > target/native/$*.compiled
+	@cmp target/native/$*.direct target/native/$*.compiled
+	@echo "passed: tests/$*.protos"
 
 # Each line of the file has the message of an Error and the program that it must end.
 ERRORS = tests/NativeErrors.txt
@@ -67,24 +70,28 @@ ERRORS = tests/NativeErrors.txt
 test-native-errors: $(addprefix test-native-error-,$(shell seq $$(wc -l < $(ERRORS))))
 
 test-native-error-%:
-	mkdir -p target/native
-	sed -n '$*p' $(ERRORS) | cut -d '|' -f 2- > target/native/Error$*.protos
-	$(MAKE) native PROGRAM=target/native/Error$*.protos
-	! target/native/Error$* 2> target/native/Error$*.message
-	echo "Error: $$(sed -n '$*p' $(ERRORS) | cut -d '|' -f 1)" | cmp - target/native/Error$*.message
+	@mkdir -p target/native
+	@sed -n '$*p' $(ERRORS) | cut -d '|' -f 2- > target/native/Error$*.protos
+	@$(MAKE) -s native PROGRAM=target/native/Error$*.protos
+	@! target/native/Error$* 2> target/native/Error$*.message
+	@echo "Error: $$(sed -n '$*p' $(ERRORS) | cut -d '|' -f 1)" | cmp - target/native/Error$*.message
+	@echo "passed: line $* of $(ERRORS)"
 
 # An Integer that does not fit must end the program with an Error, and programs that
 # create many objects, Strings and Arrays must finish with 16 MB for them.
 test-native-limits:
-	$(MAKE) native PROGRAM=tests/NativeOverflow.protos
-	! target/native/NativeOverflow > target/native/overflow
-	echo 4611686018427387902 | cmp - target/native/overflow
-	$(MAKE) native PROGRAM=tests/NativeMemory.protos
-	GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
-	printf '1000\n999\n' | cmp - target/native/memory
-	$(MAKE) native PROGRAM=tests/NativeTexts.protos
-	GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts
-	printf '1000\n999\nétext\n' | cmp - target/native/texts
+	@$(MAKE) -s native PROGRAM=tests/NativeOverflow.protos
+	@! target/native/NativeOverflow > target/native/overflow 2> target/native/overflow.message
+	@echo 4611686018427387902 | cmp - target/native/overflow
+	@echo "passed: tests/NativeOverflow.protos"
+	@$(MAKE) -s native PROGRAM=tests/NativeMemory.protos
+	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
+	@printf '1000\n999\n' | cmp - target/native/memory
+	@echo "passed: tests/NativeMemory.protos"
+	@$(MAKE) -s native PROGRAM=tests/NativeTexts.protos
+	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts
+	@printf '1000\n999\nétext\n' | cmp - target/native/texts
+	@echo "passed: tests/NativeTexts.protos"
 
 # The same program must finish directly in Protos and with this compiler.
 test-library:

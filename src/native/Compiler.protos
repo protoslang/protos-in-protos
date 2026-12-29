@@ -153,6 +153,11 @@ children["Call"] = (node) => [node.target, ...node.arguments]
 children["Create"] = (node) => if(node.receiver === null) { [node.value] } else { [node.receiver, node.value] }
 children["Assign"] = children["Create"]
 children["AssignAt"] = (node) => [node.receiver, node.index, node.value]
+children["Map"] = (node) => {
+    inside: [node.factory]
+    for(entry in node.entries) { inside = [...inside, entry.key, entry.value] }
+    inside
+}
 children["Spread"] = (node) => [node.expression]
 children["Return"] = (node) => [node.expression]
 children["Object"] = (node) => if(node.parent === null) { [node.body] } else { [node.parent, node.body] }
@@ -635,6 +640,7 @@ isStandard: (name) => {
 // The words of the standard objects that a program can name.
 standardWords: %{
     "Array": wordOf("@array")
+    "Map": wordOf("@table")
     "String": wordOf("@string")
     "Range": wordOf("@range")
     "InvertedRange": wordOf("@inverted_range")
@@ -1031,6 +1037,21 @@ arithmetic("*", (left, right) => {
     result("or i64 " + product + ", 1")
 })
 
+// Defines `name`, a division that `operate` does with two Integers of LLVM. The result of
+// dividing the least Integer by -1 is the only one that does not fit.
+division: (name, operate) => {
+    arithmetic(name, (left, right) => {
+        check(result("icmp ne i64 " + right + ", 1"), failure("the divisor is zero"))
+        dividend: result("ashr i64 " + left + ", 1")
+        divisor: result("ashr i64 " + right + ", 1")
+        number: result(operate + " i64 " + dividend + ", " + divisor)
+        result("or i64 " + checked("sadd", number, number) + ", 1")
+    })
+}
+
+division("div", "sdiv")
+division("%", "srem")
+
 sends["negated"] = (node) => {
     requireCount(node, 0)
     word: compileNode(node.receiver)
@@ -1197,13 +1218,27 @@ primitives["invokable"] = (node) => {
     continueWith(result("call i64 @accept(i64 " + block + ", ptr " + messageOf(missing("call")) + ")"))
 }
 
+primitives["newTable"] = (node) => result("call i64 @new_table()")
+
+// The name of the slot `hash`, with which the runtime finds keys that have their own.
+hashName: () => "ptr " + messageOf(missing("hash"))
+
+for(name in ["search", "put"]) {
+    primitives[name] = (node) => callRuntime(name, [...operandsOf(node), hashName()])
+}
+
+operandsOf: (node) => Arrays.map(compileAll(node.arguments), (word) => "i64 " + word)
+
+callRuntime: (name, operands) => {
+    continueWith(result("call i64 @" + name + "(" + Text.join(operands, ", ") + ")"))
+}
+
 compilePrimitive: (node) => {
     if(primitives.containsKey(node.name)) {
         primitive: primitives[node.name]
         return primitive(node)
     }
-    given: Arrays.map(compileAll(node.arguments), (word) => "i64 " + word)
-    continueWith(result("call i64 @" + node.name + "(" + Text.join(given, ", ") + ")"))
+    callRuntime(node.name, operandsOf(node))
 }
 
 // ---- Nodes -----------------------------------------------------------------------
@@ -1365,6 +1400,18 @@ rules["Object"] = (node) => {
     current.scope = outerScope
     current.receiver = outerReceiver
     object
+}
+
+rules["Map"] = (node) => {
+    if(!isStandardName(node.factory, "Map")) { unsupported("a Map where a variable can hide its name") }
+    map: result("call i64 @new_table()")
+    for(entry in node.entries) {
+        key: compileNode(entry.key)
+        value: compileNode(entry.value)
+        operands: "i64 " + map + ", i64 " + key + ", i64 " + value + ", " + hashName()
+        continueIf(result("call i1 @define(" + operands + ")"), "left")
+    }
+    map
 }
 
 rules["Closure"] = (node) => {

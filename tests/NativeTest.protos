@@ -32,12 +32,11 @@ tests: [
     Test("rejects values that it does not have", () => {
         rejects("1.5", "a number that is not an Integer")
         rejects("4611686018427387904", "an Integer of more than 63 bits")
-        rejects("%{}", "Map")
     }),
     Test("rejects names that the program does not create", () => {
         rejects("missing", "the name missing")
         rejects("missing = 1", "the name missing")
-        rejects("Map()", "the name Map")
+        rejects("IdentityMap()", "the name IdentityMap")
         rejects("Runtime", "the name Runtime")
         rejects("handlers", "the name handlers")
         rejects("Cancelled", "the name Cancelled")
@@ -49,6 +48,7 @@ tests: [
     }),
     Test("rejects changing the standard names", () => {
         rejects("Array = 1", "the name Array")
+        rejects("Map = 1", "the name Map")
         rejects("Error = 1", "the name Error")
         rejects("f: () => { Range = 1 }; Range: 2", "the name Range")
     }),
@@ -71,6 +71,7 @@ tests: [
     Test("rejects slots with the names of messages that run in place", () => {
         rejects("a: { not: () => 1 }", "a slot with the name not")
         rejects("a: {}; a.ifTrue: 1", "a slot with the name ifTrue")
+        rejects("a: { div: 1 }", "a slot with the name div")
     }),
     Test("rejects an assignment to a register or a slot", () => {
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
@@ -79,7 +80,8 @@ tests: [
         rejects("a: {}; b: { ...a }", "Compose")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
-        rejects("7 % 2", "the message %")
+        rejects("7 / 2", "the message /")
+        rejects("1.hash()", "the message hash")
         rejects("[1].match(1)", "the message match")
         rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("b: () => 1; true.ifTrue(b)", "a block that is not written in place")
@@ -88,6 +90,7 @@ tests: [
         rejects("f: (a: 1) => 1", "a rest parameter or a default value")
         rejects("f: (a) => a; f(...f)", "Spread")
         rejects("Array: (a) => a; [...Array]", "Spread")
+        rejects("f: () => %{}; Map: 1", "a Map where a variable can hide its name")
         rejects("[a: 1]", "Named")
         rejects("^ 1", "^ outside a function")
         rejects("if(true) { ^ 1 }", "^ outside a function")
