@@ -104,6 +104,13 @@ test-native-limits:
 test-native-library:
 	@$(MAKE) -s test-native-same-NativeLibrary
 	@$(MAKE) -s test-native-same-NativeParser
+	@mkdir -p target/native/literals
+	@cp tests/NativeLiterals.protos src/frontend/Canonicalizer.protos target/native/literals
+	@$(MAKE) -s native PROGRAM=target/native/literals/NativeLiterals.protos
+	@$(PROTOS) target/native/literals/NativeLiterals.protos > target/native/NativeLiterals.direct
+	@target/native/NativeLiterals > target/native/NativeLiterals.compiled
+	@cmp target/native/NativeLiterals.direct target/native/NativeLiterals.compiled
+	@echo "passed: tests/NativeLiterals.protos"
 	@$(MAKE) -s native PROGRAM=tests/NativeParallel.protos
 	@! target/native/NativeParallel > target/native/parallel 2> target/native/parallel.message
 	@echo before | cmp - target/native/parallel

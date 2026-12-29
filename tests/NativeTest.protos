@@ -18,6 +18,7 @@
 
 Test: import("std:test/test")
 Assertions: import("std:test/assertions")
+Text: import("std:text")
 Native: import("../src/native/Compiler.protos")
 Specifiers: import("../src/frontend/Specifiers.protos")
 Closures: import("../src/closures/Compiler.protos")
@@ -38,7 +39,9 @@ tests: [
     }),
     Test("rejects values that it does not have", () => {
         rejects("1.5", "a number that is not an Integer")
+        rejects("1e2", "a number that is not an Integer")
         rejects("4611686018427387904", "an Integer of more than 63 bits")
+        rejects("0x4000_0000_0000_0000", "an Integer of more than 63 bits")
     }),
     Test("rejects names that the program does not create", () => {
         rejects("missing", "the name missing")
@@ -59,6 +62,24 @@ tests: [
         names.each((name, value) => { Assertions.require(Native.standardNames.containsKey(name)) })
         // The program receives `print` apart.
         Assertions.require(Native.standardNames.size() == (names.size() + 1))
+    }),
+    Test("knows the standard slots", () => {
+        requireSame: (known, owners) => {
+            found: %{}
+            for(owner in owners) {
+                for(name in owner.slotNames()) { found[name] = true }
+            }
+            found.each((name, value) => { Assertions.require(known.containsKey(name)) })
+            Assertions.require(known.size() == found.size())
+        }
+        requireSame(Native.objectSlots, [Object])
+        bytes: Encoding.UTF8.encode("").parent()
+        requireSame(Native.valueSlots, [Number, Integer, Array, String, Range, Encoding, bytes])
+    }),
+    Test("writes the words of Integers", () => {
+        for(value in [0, 1, 4, 5, 9, 10, 1234567, 2305843009213693952, 4611686018427387903]) {
+            Assertions.require(Native.integerWord(value) == Text.decimal(value * 2 + 1))
+        }
     }),
     Test("finds the files that specifiers name", () => {
         path: (specifier) => {

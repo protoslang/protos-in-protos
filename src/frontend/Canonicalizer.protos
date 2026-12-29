@@ -18,6 +18,8 @@
 //! tree. Its nodes are records with a `kind` and these fields:
 //!
 //!     Literal   value
+//!     LargeInteger radix, text
+//!     Decimal   text
 //!     Lookup    name
 //!     This
 //!     Context
@@ -39,6 +41,10 @@
 //!     Closure   parameters, body
 //!     Return    expression
 //!     Sequence  expressions
+//!
+//! The value of a Literal is null, a Boolean, a String or an Integer of up to 63 bits. A
+//! larger one, and a number with a decimal point or an exponent, keep their text, without
+//! `_` or the prefix of the radix.
 //!
 //! Spread and Named appear only among arguments, and Compose only in the body of
 //! an Object. A parameter is a record `{ name, rest, default }`, where `default`
@@ -148,57 +154,56 @@ rules["Group"] = (written) => canonicalize(written.expression)
 // The radix of each prefix, by the scalar after its `0`.
 radices: %{ "x": 16; "X": 16; "o": 8; "O": 8; "b": 2; "B": 2 }
 
-// The Integer that `digits` denotes. A letter, in either case, is 10 or more.
+// The value of a digit, given its octet. A letter, in either case, is 10 or more.
+digitOf: (octet) => if(octet < 65) { octet - 48 } else { octet % 32 + 9 }
+
+// The Integers up to this one, which need 63 bits with their sign, are simple for any backend.
+largestInteger: 4611686018427387903
+
+// The Integer that `digits` denotes, or null when it is larger than `largestInteger`.
 integerIn: (radix, digits) => {
     value: 0
     for(octet in Encoding.UTF8.encode(digits)) {
-        digit: if(octet < 65) { octet - 48 } else { octet % 32 + 9 }
+        digit: digitOf(octet)
+        if(value > (largestInteger - digit).div(radix)) { return null }
         value = value * radix + digit
     }
     value
 }
 
-// The number that a literal denotes.
+has: (text, sought) => Text.indexOf(text, sought) !== null
+
+// The node of a number. Each backend converts those that are not simple.
 numberOf: (spelling) => {
-    integer: Text.integer(spelling)
-    if(integer !== null) { return integer }
-    text: without(spelling, "_")
-    integer = Text.integer(text)
-    if(integer !== null) { return integer }
-    if(radices.containsKey(text[1])) { return integerIn(radices[text[1]], Text.slice(text, 2, text.size())) }
-    parts: Text.split(Text.join(Text.split(text, "E"), "e"), "e")
-    digits: without(parts[0], ".")
-    coefficient: Text.integer(digits)
-    exponent: 0
-    if(parts.size() == 2) { exponent = Text.integer(without(parts[1], "+")) }
-    halves: Text.split(parts[0], ".")
-    if(halves.size() == 2) { exponent = exponent - halves[1].size() }
-    // Beyond these limits the result is known, without computing a huge power.
-    if((coefficient == 0) || (exponent + digits.size() < -400)) { return 0.0 }
-    if(exponent > 400) { return 1.0 / 0.0 }
-    // Only the conversion of the exact value rounds.
-    if(exponent < 0) {
-        Float(coefficient / powerOfTen(-exponent))
+    digits: Text.join(Text.split(spelling, "_"), "")
+    base: 10
+    if((digits.size() > 1) && radices.containsKey(digits[1])) {
+        base = radices[digits[1]]
+        digits = Text.slice(digits, 2, digits.size())
     } else {
-        Float(coefficient * powerOfTen(exponent))
+        if(has(digits, ".") || has(digits, "e") || has(digits, "E")) {
+            return {
+                kind: "Decimal"
+                text: digits
+            }
+        }
+    }
+    integer: integerIn(base, digits)
+    if(integer !== null) { return literal(integer) }
+    {
+        kind: "LargeInteger"
+        radix: base
+        text: digits
     }
 }
 
-without: (text, removed) => Text.join(Text.split(text, removed), "")
-
-powerOfTen: (exponent) => {
-    power: 1
-    for(index, 0, exponent) { power = power * 10 }
-    power
-}
+literal: (constant) => ({
+    kind: "Literal"
+    value: constant
+})
 
 rules["Literal"] = (written) => {
-    constant: written.value
-    if(written.literalKind == "NUMBER") { constant = numberOf(written.value) }
-    {
-        kind: "Literal"
-        value: constant
-    }
+    if(written.literalKind == "NUMBER") { numberOf(written.value) } else { literal(written.value) }
 }
 
 rules["Name"] = (written) => lookup(written.name)

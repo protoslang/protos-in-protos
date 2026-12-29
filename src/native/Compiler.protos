@@ -270,6 +270,8 @@ compileImport: (node) => {
 // The nodes inside a node of each supported kind.
 children: %{}
 children["Literal"] = (node) => []
+children["LargeInteger"] = (node) => []
+children["Decimal"] = (node) => []
 children["Lookup"] = (node) => []
 children["Context"] = (node) => []
 children["Compose"] = (node) => [node.source]
@@ -339,12 +341,8 @@ findMissing: (body) => {
 
 largeInteger: "an Integer of more than 63 bits"
 
-isLargeInteger: (node) => {
-    (node.kind == "Literal") && Integer.recognizes(node.value) && (node.value >= (1 << 62))
-}
-
 hasLargeInteger: (node) => {
-    (node.kind != "Closure") && (isLargeInteger(node) || Arrays.any(childrenOf(node), hasLargeInteger))
+    (node.kind != "Closure") && ((node.kind == "LargeInteger") || Arrays.any(childrenOf(node), hasLargeInteger))
 }
 
 // Whether `node` removes a variable of the context with a name that is written.
@@ -1159,14 +1157,28 @@ integerFailures: %{
     "freeze": "this value cannot be frozen"
 }
 
+// The standard slots of `Object`, and those of the other values that programs can have.
+objectSlots: %{}
+for(name in [
+    "==", "alias", "and", "call", "caseOf", "close", "construct", "createSlot", "ensure", "freeze", "future", "hasSlot",
+    "hash", "ifFalse", "ifNotNull", "ifNull", "ifTrue", "ifTrueIfFalse", "init", "match", "not", "or", "parallel",
+    "parent", "removeSlot", "slotNames", "slotValue", "untilFalse", "untilTrue", "updateSlot", "whileFalse",
+    "whileTrue", "without"
+]) { objectSlots[name] = true }
+valueSlots: %{}
+for(name in [
+    "%", "*", "+", "-", "/", "<", "<=", "==", ">", ">=", "Latin1", "UTF16BE", "UTF16LE", "UTF8", "add", "addRange",
+    "at", "atPut", "bitAnd", "bitNot", "bitOr", "bitXor", "concat", "construct", "decode", "div", "each", "eachStep",
+    "encode", "hash", "imaginary", "init", "invert", "match", "mod", "negated", "real", "recognizes", "removeAt",
+    "reverse", "shiftLeft", "shiftRight", "size"
+]) { valueSlots[name] = true }
+
 // The failure for a slot that does not exist.
 missing: (name) => {
     // Only the prototypes have it.
     if(name == "recognizes") { return limit("the standard recognizes is not supported yet") }
     if(integerFailures.containsKey(name)) { return failure(integerFailures[name]) }
-    isMissing: (owner) => owner.hasSlot(name)
-    others: [Number, Integer, Array, String, Range, Encoding, Encoding.UTF8.encode("").parent()]
-    if(Object.hasSlot(name) || (!provided.containsKey(name) && Arrays.any(others, isMissing))) {
+    if(objectSlots.containsKey(name) || (!provided.containsKey(name) && valueSlots.containsKey(name))) {
         limit("the standard " + name + " is not supported yet")
     } else {
         absent(name)
@@ -1534,8 +1546,12 @@ sends["whileTrue"] = (node) => compileWhile(node.receiver, argumentOf(node))
 // The messages whose arguments are blocks that run in place.
 blocks: %{ "and": true; "or": true; "ifTrue": true; "ifFalse": true; "ifTrueIfFalse": true; "whileTrue": true }
 
-// The word of an Integer of the program.
-integerWord: (value) => Text.decimal(value * 2 + 1)
+// The word of an Integer of the program that is not negative, 2n+1. The word can need more
+// than 63 bits, so its last digit is written apart.
+integerWord: (value) => {
+    last: Text.decimal(value % 5 * 2 + 1)
+    if(value < 5) { last } else { Text.decimal(value.div(5)) + last }
+}
 
 compileAll: (nodes) => Arrays.map(nodes, (node) => compileNode(node))
 
@@ -1845,10 +1861,11 @@ rules["Literal"] = (node) => {
     if(value === true) { return trueWord }
     if(value === false) { return falseWord }
     if(String.recognizes(value)) { return stringWord(value) }
-    if(!Integer.recognizes(value)) { unsupported("a number that is not an Integer") }
-    if(isLargeInteger(node)) { unsupported(largeInteger) }
     integerWord(value)
 }
+
+rules["LargeInteger"] = (node) => unsupported(largeInteger)
+rules["Decimal"] = (node) => unsupported("a number that is not an Integer")
 
 stringWord: (text) => {
     if(!strings.containsKey(text)) { strings[text] = strings.size() }

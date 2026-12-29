@@ -53,6 +53,8 @@ ofExpression: (node, found) => visit(node.expression, found)
 
 visitors: %{}
 visitors["Literal"] = nothing
+visitors["LargeInteger"] = nothing
+visitors["Decimal"] = nothing
 visitors["Lookup"] = nothing
 visitors["This"] = nothing
 visitors["Closure"] = nothing

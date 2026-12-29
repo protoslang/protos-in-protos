@@ -27,6 +27,7 @@ Standard: import("./Standard.protos")
 Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
+Numbers: import("./Numbers.protos")
 Graphs: import("./concurrency/Graphs.protos")
 Remotes: import("./concurrency/Remotes.protos")
 Resources: import("./Resources.protos")
@@ -271,10 +272,11 @@ positionOf: (name) => {
 
 rules: %{}
 
-rules["Literal"] = (node) => {
-    value: node.value
-    (activation) => value
-}
+constant: (value) => ((activation) => value)
+
+rules["Literal"] = (node) => constant(node.value)
+rules["LargeInteger"] = (node) => constant(Numbers.integerOf(node.radix, node.text))
+rules["Decimal"] = (node) => constant(Numbers.floatOf(node.text))
 
 rules["Lookup"] = (node) => {
     reader: readerOf(current, node.name)

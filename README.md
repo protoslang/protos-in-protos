@@ -28,6 +28,7 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 [closures](src/closures) is the backend that turns the tree into closures of Protos:
 
 - [Compiler](src/closures/Compiler.protos) turns each node into a closure and runs it.
+- [Numbers](src/closures/Numbers.protos) converts the text of large Integers and decimals.
 - [Objects](src/closures/Objects.protos) implements the objects of the executed program.
 - [Calls](src/closures/Calls.protos) runs its closures.
 - [Inline](src/closures/Inline.protos) runs the standard messages without sending them,

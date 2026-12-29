@@ -11,6 +11,9 @@ remote Git. Give the smallest exact command and wait for results.
 - The owner approves architecture. INC005 (protoslang/protos#1031) approves
   none.
 - Write in Protos. Any Java needs explicit owner approval.
+- The native compiler must compile itself. In `src/native` and `src/frontend` use
+  the simplest features that do the job: Integers of up to 63 bits, no Floats or
+  Fractions, and no questions to the host about what Protos has.
 - Language defects and missing library features go to `protoslang/protos`. Do
   not work around them here.
 - Issues live in `protoslang/protos`.
