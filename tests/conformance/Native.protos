@@ -1,0 +1,32 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Runs a file of the conformance tests as native code. `make test-conformance-native`
+//! writes the name of its module in place of `SUITE`. Without arguments, it prints the names
+//! of the tests. With a number, it runs that one, because what has no support ends the
+//! program.
+
+Text: import("std:text")
+Suite: import("std:suites/SUITE")
+
+arguments: process.args()
+number: 0
+for(test in Suite.tests) {
+    if(arguments.size() == 0) { print(test.name) }
+    if((arguments.size() == 1) && (arguments[0] == Text.decimal(number))) {
+        print(Error.handle(() => { test(); "passed" }, (error) => "an Error"))
+    }
+    number = number + 1
+}

@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-native-library test-native-self test-library test-files test-parser test-conformance benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -167,6 +167,49 @@ test-files:
 
 test-conformance:
 	$(PROTOS) run tests/conformance "$(LIBRARY)" "$(CONFORMANCE)" $(AREAS)
+
+# The same tests as native code, with the executable of the compiler. The compiler rejects a
+# program with something without support, but in the Standard Library that only ends the test
+# that runs it. So the tests are inside a library made of links, where each file has a module
+# that gives its tests. `make -j8` runs several files at once.
+SUITES = target/native/conformance
+SUITE_FILES = $(shell cd "$(CONFORMANCE)" && { cut -f 1 manifest.tsv; \
+	cut -f 1 actor/manifest.tsv | sed 's|^|actor/|'; cut -f 1 group/manifest.tsv | sed 's|^|group/|'; } | \
+	grep '\.protos$$' | awk -v areas="$(AREAS)" '{ count = split(areas, starts, " "); \
+	for(i = 1; i <= count; i++) if(index($$0, starts[i]) == 1) { print; next } }')
+
+test-conformance-native:
+	@$(MAKE) -s native PROGRAM=src/NativeMain.protos
+	@mkdir -p $(SUITES)/library/suites
+	@ln -sfn "$(abspath $(LIBRARY))"/* $(SUITES)/library
+	@ln -sfn "$(abspath $(CONFORMANCE))" $(SUITES)/library/conformance
+	@$(MAKE) -s test-conformance-native-files SUITE_NAMES="$(subst /,+,$(basename $(SUITE_FILES)))"
+
+test-conformance-native-files: $(addprefix test-conformance-native-file-,$(SUITE_NAMES))
+	@awk -F '\t' '{ count[$$1]++ } $$1 == "different" || $$1 == "not loaded" { print $$1 ": " $$2 ": " $$3 } \
+		END { printf "passed %d, without support %d, different %d, files that do not load %d\n", \
+		count["passed"], count["unsupported"], count["different"], count["not loaded"] }' \
+		$(patsubst %,$(SUITES)/%/results,$(SUITE_NAMES))
+
+# A file, with `+` in place of `/`. Each line of `results` has what happened, the test, and
+# the last line that it printed.
+test-conformance-native-file-%:
+	@mkdir -p $(SUITES)/$* $(SUITES)/library/suites/$*
+	@echo 'this.tests: import("../../conformance/$(subst +,/,$*).protos").tests' > $(SUITES)/library/suites/$*/module.protos
+	@sed 's|suites/SUITE|suites/$*|' tests/conformance/Native.protos > $(SUITES)/$*/Main.protos
+	@cd $(SUITES)/$* && if { ../../NativeMain Main.protos Main.ll ../library && \
+		llc -O2 -relocation-model=pic -filetype=obj Main.ll -o Main.o && cc Main.o -lgc -o Main && \
+		timeout 10 ./Main > names; } > log 2>&1; then \
+		number=0; while IFS= read -r name; do \
+			printed=$$(timeout 10 ./Main $$number 2>&1 < /dev/null | tail -n 1); \
+			case "$$printed" in \
+				passed) result=passed ;; \
+				*"not supported yet") result=unsupported ;; \
+				*) result=different ;; \
+			esac; \
+			printf '%s\t%s\t%s\n' "$$result" "$*: $$name" "$$printed"; number=$$((number + 1)); \
+		done < names > results; \
+	else printf 'not loaded\t%s\t%s\n' '$*' "$$(tail -n 1 log)" > results; fi
 
 benchmark:
 	$(PROTOS) run benchmarks
