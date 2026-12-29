@@ -157,3 +157,9 @@ a File was expected|f: hostPaths.locate("README.md").value(); o: { read: f.files
 a Filesystem was expected|o: { open: hostPaths.locate(".").value().filesystem.open }; o.open(null)
 a Path with several components is not supported yet|f: hostPaths.locate(".").value().filesystem; Error.handle(() => f.open(Path.relative().child("a").child("b")), (e) => 1)
 this operation of files is not supported yet|f: hostPaths.locate(".").value().filesystem; Error.handle(() => f.entries(Path.relative()), (e) => 1)
+a Path was expected|Path == Path.relative()
+a Path was expected|f: (a, b) => a == b; p: Path {}; f(p, p)
+a Path was expected|base: Path.relative(); p: base {}; m: %{}; m[p] = 1
+only the prototype converts numbers|i: Integer {}; i(5)
+a Number was expected|Integer("5")
+Integers of more than 63 bits are not supported yet|Error.handle(() => Integer(4611686018427387903 + 1), (e) => 1)

@@ -267,3 +267,62 @@ check("a slot that is missing", kindOf(() => ({}).move(dx: 1)), "SlotNotFound")
 early: (a) => { [1].each((n) => { ^ a + n }); 0 }
 check("a return from inside", early(a: 4), 5)
 check("a Closure in place", ((a, b) => a - b)(b: 2, a: 9), 7)
+
+// ---- Integer(...) ------------------------------------------------------------------
+
+check("Integer of an Integer", Integer(5), 5)
+check("Integer of a negative one", Integer(-5), -5)
+check("Integer of the largest one", Integer(4611686018427387903), 4611686018427387903)
+check("Integer with a spread", Integer(...[7]), 7)
+convert: Integer
+check("Integer from a variable", convert(8), 8)
+check("Integer.construct", Integer.construct(9), 9)
+fails("Integer without arguments", () => Integer())
+fails("Integer with two arguments", () => Integer(1, 2))
+for(wrong in [null, true, "5", [5], {}, Integer]) { fails("Integer of something else", () => Integer(wrong)) }
+notInteger: Integer {}
+fails("a child of Integer", () => notInteger(5))
+fails("a child of Integer without arguments", () => notInteger())
+borrower: { convert: Integer.construct }
+fails("construct of Integer in another object", () => borrower.convert(5))
+
+// ---- Equality of Path --------------------------------------------------------------
+
+root: Path.relative()
+likePath: root {}
+factory: Path {}
+for(wrong in [Path, factory, likePath]) {
+    for(other in [root, wrong, factory, 1, "a", null]) {
+        fails("the receiver is not a Path", () => wrong == other)
+    }
+    fails("nor with null", () => wrong == null)
+    fails("nor with an Integer", () => wrong == 1)
+    fails("nor with !=", () => wrong != root)
+    check("the argument is not a Path", root == wrong, false)
+    check("an Integer and it", 1 == wrong, false)
+    check("null and it", null == wrong, false)
+    check("a String and it", "a" == wrong, false)
+    check("an object and it", {} == wrong, false)
+    check("it is identical to itself", wrong === wrong, true)
+    check("it is not identical to a Path", wrong === root, false)
+    fails("a key to add", () => { known: %{}; known[wrong] = 1 })
+    fails("a key to find", () => %{ 1: 2 }.containsKey(wrong))
+    fails("a key of a literal", () => %{ (wrong): 1 })
+    identityKeys: IdentityMap()
+    identityKeys[wrong] = 1
+    check("a key of an IdentityMap", identityKeys[wrong], 1)
+}
+check("a Path and itself", root == root, true)
+check("the same Path", root.child("a") == root.child("a"), true)
+check("another Path", root.child("a") == root, false)
+check("null and itself", [null][0] == null, true)
+check("an object and itself", factory.parent() === Path, true)
+check("a Path from a child of the prototype", factory.relative().child("a") == root.child("a"), true)
+grandchild: factory {}
+check("a Path from its child", grandchild.relative() == root, true)
+check("its parent is the prototype", grandchild.relative().parent() === Path, true)
+check("relative ignores an argument", factory.relative(1) == root, true)
+fails("relative of a Path", () => root.relative())
+fails("relative of a child of a Path", () => likePath.relative())
+pathBorrower: { relative: Path.relative }
+fails("relative of another object", () => pathBorrower.relative())

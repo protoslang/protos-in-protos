@@ -110,7 +110,7 @@ part of Protos works:
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
 - Composition of objects, with `{ ...other }`, and `parent`, `hasSlot` and `slotValue`.
-- `recognizes` of `Array`, `Integer` and `String`.
+- `recognizes` of `Array`, `Integer` and `String`, and `Integer(...)` of an Integer.
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
 - Default values, rest parameters, and spread in any call.
@@ -197,8 +197,9 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 649 pass, 784 have no support, 6 give another result, and 6 files do not load. It needs
-about 500 MB in `target`.
+Now 653 pass, 784 have no support, 2 give another result, because they need `Vector` and
+`Matrix`, and 6 files do not load. It needs about 500 MB in
+`target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

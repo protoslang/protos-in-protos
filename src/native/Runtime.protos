@@ -55,7 +55,8 @@
 //!
 //! What a Future, a Path, a File and the other objects of the system have inside is in a slot
 //! that no program can name, `@record_name`. Two Paths are equal when the Strings in their slot
-//! `@key_name` are.
+//! `@key_name` are. That of the prototype has `null`, so what delegates to it finds the slot,
+//! and only a Path has a String in its own one.
 //!
 //! Each Task runs in a `%Fiber`, which has its own stack. `@fibers` has all of them, so the
 //! collector reads the stacks of those that do not run now. The prelude chooses which one
@@ -187,6 +188,7 @@ text: """
     @return_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @invalid_return to i64) }, [46 x i8] c"the function that this returns from has ended\\00" }
     @signal_message = private constant { %Failure, [40 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [40 x i8] c"nothing handled an Error of the program\\00" }
     @bytes_message = private constant { %Failure, [21 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [21 x i8] c"a Bytes was expected\\00" }
+    @path_message = private constant { %Failure, [20 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [20 x i8] c"a Path was expected\\00" }
     @names_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [46 x i8] c"this function does not accept named arguments\\00" }
     @label_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"a named argument has no parameter for it\\00" }
     @forward_message = private constant { %Failure, [55 x i8] } { %Failure { i64 0 }, [55 x i8] c"constructing with named arguments is not supported yet\\00" }
@@ -1202,7 +1204,7 @@ text: """
     }
 
     ; The hash of a key: of its octets in a String, and of its word in any other value.
-    ; `name` is that of the slot `hash`, which no key can have.
+    ; `name` is that of the slot `hash`, which no key can have. Answers 0 when it fails.
     define internal i64 @hash_of(i64 %word, ptr %name) {
       %bit = and i64 %word, 1
       %integer = icmp ne i64 %bit, 0
@@ -1211,11 +1213,17 @@ text: """
       %is_text = call i1 @is_string(i64 %word)
       br i1 %is_text, label %text, label %other
     other:
-      %key = call i64 @own(i64 %word, ptr @key_name)
-      %keyless = icmp eq i64 %key, 0
       %identical = icmp eq ptr %name, null
-      %plain = or i1 %keyless, %identical
-      br i1 %plain, label %find, label %keyed
+      br i1 %identical, label %identity, label %path
+    path:
+      %key = call i64 @path_key(i64 %word)
+      %failed = icmp eq i64 %key, 0
+      br i1 %failed, label %left, label %ready
+    left:
+      ret i64 0
+    ready:
+      %keyless = icmp eq i64 %key, ptrtoint (ptr @null to i64)
+      br i1 %keyless, label %find, label %keyed
     keyed:
       %of_key = call i64 @hash_of(i64 %key, ptr null)
       ret i64 %of_key
@@ -1450,6 +1458,11 @@ text: """
     define internal i1 @define(i64 %word, i64 %key, i64 %value, ptr %name) {
       %table = inttoptr i64 %word to ptr
       %hash = call i64 @hash_of(i64 %key, ptr %name)
+      %failed = icmp eq i64 %hash, 0
+      br i1 %failed, label %left, label %find
+    left:
+      ret i1 false
+    find:
       %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
       %absent = icmp slt i64 %index, 0
       br i1 %absent, label %add, label %reject
@@ -1517,6 +1530,9 @@ text: """
       %identity = icmp eq i64 %wanted, 2
       %used_name = select i1 %identity, ptr null, ptr %name
       %hash = call i64 @hash_of(i64 %key, ptr %used_name)
+      %failed = icmp eq i64 %hash, 0
+      br i1 %failed, label %left, label %hashed
+    hashed:
       %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
       %absent = icmp slt i64 %index, 0
       %words = mul i64 %index, 6
@@ -1537,6 +1553,9 @@ text: """
       %identity = icmp eq i64 %wanted, 2
       %used_name = select i1 %identity, ptr null, ptr %name
       %hash = call i64 @hash_of(i64 %key, ptr %used_name)
+      %failed = icmp eq i64 %hash, 0
+      br i1 %failed, label %left, label %hashed
+    hashed:
       %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
       %absent = icmp slt i64 %index, 0
       br i1 %absent, label %add, label %replace
@@ -1923,6 +1942,44 @@ text: """
       ret i1 %same
     different:
       ret i1 false
+    }
+
+    ; The String that says which Paths are equal to an object, or `null` when it does not
+    ; delegate to `Path`. Fails, and answers 0, when it does without being one.
+    define internal i64 @path_key(i64 %word) {
+      %place = call {i64, i64} @lookup(i64 %word, ptr @key_name)
+      %owner = extractvalue {i64, i64} %place, 0
+      %other = icmp eq i64 %owner, 0
+      br i1 %other, label %none, label %found
+    none:
+      ret i64 ptrtoint (ptr @null to i64)
+    found:
+      %key = call i64 @own(i64 %word, ptr @key_name)
+      %inherited = icmp eq i64 %key, 0
+      %prototype = icmp eq i64 %key, ptrtoint (ptr @null to i64)
+      %wrong = or i1 %inherited, %prototype
+      br i1 %wrong, label %reject, label %path
+    path:
+      ret i64 %key
+    reject:
+      call void @fail(ptr @path_message)
+      ret i64 0
+    }
+
+    ; The answer of `==` for a receiver that is not an Integer, or 0 when it fails.
+    define internal i64 @equal(i64 %left, i64 %right) {
+      %text = call i1 @is_string(i64 %left)
+      br i1 %text, label %compare, label %other
+    other:
+      %key = call i64 @path_key(i64 %left)
+      %failed = icmp eq i64 %key, 0
+      br i1 %failed, label %leave, label %compare
+    leave:
+      ret i64 0
+    compare:
+      %same = call i1 @same_key(i64 %left, i64 %right)
+      %answer = select i1 %same, i64 ptrtoint (ptr @true to i64), i64 ptrtoint (ptr @false to i64)
+      ret i64 %answer
     }
 
     ; Whether two objects that are not the same one are equal: Strings, or Paths.

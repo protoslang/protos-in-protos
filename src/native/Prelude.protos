@@ -164,6 +164,13 @@ text: """
     }
     Runtime.freeze(Object)
 
+    // The other numbers have no support.
+    Integer.construct: (value) => {
+        Runtime.require(this === Integer, "only the prototype converts numbers")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isInteger(value), "a Number was expected")
+        value
+    }
     Integer.recognizes: (value) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         Runtime.require(this === Integer, "only the prototype recognizes its values")
@@ -933,9 +940,13 @@ text: """
         record: Runtime.attached(value)
         if((record !== null) && (Runtime.parent(record) === kind)) { record } else { null }
     }
+    // What delegates to the prototype creates it too, but not a Path or what delegates to one.
     Path.relative: () => {
-        Runtime.require(this === Path, "only the prototype creates the empty Path")
-        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        object: this
+        while((object !== null) && (object !== Path) && (recordIn(object, paths) === null)) {
+            object = Runtime.parent(object)
+        }
+        Runtime.require(object === Path, "only the prototype creates the empty Path")
         newPath([], "")
     }
     Path.child: (name) => {
@@ -946,7 +957,7 @@ text: """
         Runtime.require((name != "") && (name != ".") && (name != ".."), "this name is not a component")
         newPath([...record.components, name], Runtime.concat([record.key, mark, name]))
     }
-    Runtime.freeze(Path)
+    Runtime.freeze(Runtime.attachKey(Path, null))
     pathKernel: {
         componentCount: (path) => {
             record: recordIn(path, paths)

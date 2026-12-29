@@ -1372,7 +1372,7 @@ tests: %{}
 
 testOf: (node) => {
     if(node.kind == "Test") { return compileTest }
-    if(node.kind == "Identical") { return (node) => compileEqual("same_string", node.left, node.right) }
+    if(node.kind == "Identical") { return compileIdentical }
     if((node.kind == "Send") && tests.containsKey(node.name)) { return tests[node.name] }
     null
 }
@@ -1400,22 +1400,21 @@ compileTest: (node) => {
     if(node.expected) { condition } else { negate(condition) }
 }
 
-// Whether a value can be a String or a Path, which can be equal to another object. Any other
-// value that a program can have now is equal only to itself.
+// Whether a value can be a String, which can be identical to another object. A literal that is
+// not a String is equal only to itself.
 canBeString: (node) => (node.kind != "Literal") || String.recognizes(node.value)
 
-// `compare` is the function of the runtime that compares two objects that are not the same one.
-compileEqual: (compare, left, right) => {
-    first: compileNode(left)
-    second: compileNode(right)
+compileIdentical: (node) => {
+    first: compileNode(node.left)
+    second: compileNode(node.right)
     same: result("icmp eq i64 " + first + ", " + second)
-    if(!canBeString(left) || !canBeString(right)) { return same }
+    if(!canBeString(node.left) || !canBeString(node.right)) { return same }
     bit: result("and i64 " + result("or i64 " + first + ", " + second) + ", 1")
     objects: result("icmp eq i64 " + bit + ", 0")
     choose(
         result("and i1 " + objects + ", " + negate(same)),
         "i1",
-        () => result("call i1 @" + compare + "(i64 " + first + ", i64 " + second + ")"),
+        () => result("call i1 @same_string(i64 " + first + ", i64 " + second + ")"),
         () => same
     )
 }
@@ -1441,7 +1440,23 @@ requireIntegers: (name, left, right) => {
     checkOperands(areIntegers(left, right), "call void @reject(i64 " + left + ", ptr " + reasons + ")")
 }
 
-tests["=="] = (node) => compileEqual("same_value", node.receiver, argumentOf(node))
+// The receiver can fail, also when both are the same object. An Integer is equal only to itself.
+tests["=="] = (node) => {
+    other: argumentOf(node)
+    left: compileNode(node.receiver)
+    right: compileNode(other)
+    if(!canBeString(node.receiver)) { return result("icmp eq i64 " + left + ", " + right) }
+    bit: result("and i64 " + left + ", 1")
+    choose(
+        result("icmp ne i64 " + bit + ", 0"),
+        "i1",
+        () => result("icmp eq i64 " + left + ", " + right),
+        () => {
+            answer: continueWith(result("call i64 @equal(i64 " + left + ", i64 " + right + ")"))
+            result("icmp eq i64 " + answer + ", " + trueWord)
+        }
+    )
+}
 
 // The words of two Integers have the order of the Integers.
 predicates: %{ "<": "slt"; "<=": "sle"; ">": "sgt"; ">=": "sge" }
