@@ -1,0 +1,359 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! References of the executed program to Actors and Groups, and the operations of
+//! The resources of the program: `process`, `hostPaths`, files, standard streams,
+//! readers and writers, and also `Path`.
+//!
+//! Each one is an object with one of the host in its `resource` slot. The host keeps
+//! the permissions, the state and the life cycle, and checks the arguments. The host
+//! object has the one of the program in `object`, or in `Remotes.known` when it is
+//! frozen, so both keep their identity.
+
+Arrays: import("std:collections/array")
+Files: import("std:io/files")
+Paths: import("std:io/paths")
+Calls: import("./Calls.protos")
+Futures: import("./Futures.protos")
+Objects: import("./Objects.protos")
+Remotes: import("./Remotes.protos")
+
+// The prototypes.
+paths: Objects.create(Objects.root, null)
+processes: Objects.create(Objects.root, null)
+readers: Objects.create(Objects.root, null)
+writers: Objects.create(Objects.root, null)
+environments: Objects.create(Objects.root, null)
+
+hostBytes: Encoding.UTF8.encode("").parent()
+
+isResource: (value) => Objects.isObject(value) && value.hasSlot("resource")
+
+isPath: (value) => isResource(value) && (value.parent === paths)
+
+isProcess: (value) => isResource(value) && (value.parent === processes)
+
+isEnvironment: (value) => isResource(value) && (value.parent === environments)
+
+/// Whether a resource crosses to `parallel`, besides to an Actor.
+isData: (value) => isPath(value) || isEnvironment(value)
+
+// ---- Values --------------------------------------------------------------
+
+/// The host value for one of the program. An object that the host does not know
+/// crosses as it is, and the host refuses it.
+hostOf: (value) => {
+    if(isResource(value)) { return value.resource }
+    if(Objects.isBytes(value)) { return value.octets }
+    value
+}
+
+/// The value of the program for one of the host.
+programOf: (value) => {
+    if(!Objects.isObject(value) || value.hasSlot("slots")) { return value }
+    if(value.hasSlot("object")) { return value.object }
+    if(Remotes.isKnown(value)) { return Remotes.known[value] }
+    if(value.parent() === Path) { return newPath(value) }
+    if(value.parent() === hostBytes) {
+        value.object: Objects.newBytes(Objects.bytes, value)
+        return value.object
+    }
+    if(Array.recognizes(value)) { return Objects.newArray(Objects.arrays, Arrays.map(value, programOf)) }
+    names: value.slotNames()
+    if(Arrays.any(resourceNames, (name) => value.hasSlot(name))) { return newResource(value, names) }
+    result: Objects.create(Objects.root, null)
+    for(name in names) { Objects.createSlot(result, name, programOf(value.slotValue(name))) }
+    result.state = "frozen"
+    result
+}
+
+// Every resource has one of these messages. A record of metadata has a `size` too.
+resourceNames: ["read", "write", "open", "locate", "readText", "writeText"]
+
+newPath: (hostPath) => {
+    path: Objects.create(paths, null)
+    path.resource: hostPath
+    path.state = "frozen"
+    path
+}
+
+// Converts the result of a host Future once, so every observer receives the same. Only
+// the host Future is cancelled, because it knows whether it can still be.
+convertedFuture: (hostFuture) => {
+    future: Futures.newFuture(hostFuture.then(programOf))
+    future.source: hostFuture
+    future
+}
+
+// ---- Operations ----------------------------------------------------------
+
+// What each message does with the host object. The host checks the arguments.
+operations: %{
+    "read": (host, values) => host.read(...values)
+    "write": (host, values) => host.write(...values)
+    "close": (host, values) => host.close(...values)
+    "flush": (host, values) => host.flush(...values)
+    "position": (host, values) => host.position(...values)
+    "seek": (host, values) => host.seek(...values)
+    "seekBy": (host, values) => host.seekBy(...values)
+    "seekToEnd": (host, values) => host.seekToEnd(...values)
+    "size": (host, values) => host.size(...values)
+    "truncate": (host, values) => host.truncate(...values)
+    "sync": (host, values) => host.sync(...values)
+    "entries": (host, values) => host.entries(...values)
+    "remove": (host, values) => host.remove(...values)
+    "replace": (host, values) => host.replace(...values)
+    "readText": (host, values) => host.readText(...values)
+    "readLine": (host, values) => host.readLine(...values)
+    "writeText": (host, values) => host.writeText(...values)
+    "writeLine": (host, values) => host.writeLine(...values)
+    "resolve": (host, values) => host.resolve(...values)
+}
+
+// Defines the message `name`, whose host operation answers a Future.
+defineOperation: (object, name) => {
+    run: operations[name]
+    Objects.createSlot(object, name, Objects.forwarding((receiver, packet) => {
+        Objects.require(isResource(receiver) && (packet.named === null))
+        Futures.newFuture(run(receiver.resource, Arrays.map(packet.positional, hostOf)))
+    }))
+}
+
+newResource: (host, names) => {
+    object: Objects.create(Objects.root, null)
+    object.resource: host
+    host.object: object
+    for(name in names) {
+        if(operations.containsKey(name)) { defineOperation(object, name) }
+        if(name == "open") { defineOpen(object) }
+        if(name == "locate") { defineLocate(object) }
+    }
+    object
+}
+
+defineOpen: (object) => {
+    labels: ["path", "read", "write", "create", "createNew", "truncate"]
+    Calls.method(object, "open", labels, [null, true, false, false, false, false], (receiver, ...values) => {
+        Objects.require(isResource(receiver))
+        Futures.newFuture(receiver.resource.open(...Arrays.map(values, hostOf)))
+    })
+}
+
+defineLocate: (object) => {
+    Calls.method(object, "locate", ["text", "followLink"], [null, false], (receiver, text, follow) => {
+        Objects.require(isResource(receiver))
+        convertedFuture(receiver.resource.locate(hostOf(text), followLink: hostOf(follow)))
+    })
+}
+
+// ---- Path ----------------------------------------------------------------
+
+path: (name, count, behavior) => {
+    Objects.createSlot(paths, name, Objects.native(count, (receiver, ...values) => {
+        Objects.require(isPath(receiver))
+        behavior(receiver.resource, ...values)
+    }))
+}
+
+Objects.createSlot(paths, "relative", Objects.native(0, (receiver) => newPath(Path.relative())))
+path("child", 1, (host, name) => newPath(host.child(name)))
+path("==", 1, (host, other) => isPath(other) && (host == other.resource))
+path("hash", 0, (host) => host.hash())
+
+/// What `std:io/paths` finds. A count of -1 means that the value is not a Path.
+componentCount: (value) => {
+    if(isPath(value)) { Paths.components(value.resource).size() } else { -1 }
+}
+componentAt: (value, index) => Paths.components(value.resource)[index]
+
+// ---- Environment ---------------------------------------------------------
+
+environment: (name, count, behavior) => {
+    Objects.createSlot(environments, name, Objects.native(count, (receiver, ...values) => {
+        Objects.require(isEnvironment(receiver))
+        behavior(receiver, ...values)
+    }))
+}
+
+environment("get", 1, (receiver, name) => receiver.resource.get(name))
+environment("contains", 1, (receiver, name) => receiver.resource.contains(name))
+environment("each", 1, (receiver, action) => {
+    Objects.require(Calls.isCallable(action))
+    receiver.resource.each((name, value) => { Calls.invoke(action, name, value) })
+    receiver
+})
+
+// ---- process -------------------------------------------------------------
+
+/// The `process` of a program whose arguments are `values`, a host Array.
+newProcess: (host, values) => {
+    process: Objects.create(processes, null)
+    process.resource: host
+    process.values: values
+    process.streams: %{}
+    process.state = "frozen"
+    process
+}
+
+process: (name, count, behavior) => {
+    Objects.createSlot(processes, name, Objects.native(count, (receiver, ...values) => {
+        Objects.require(isProcess(receiver))
+        behavior(receiver, ...values)
+    }))
+}
+
+process("args", 0, (receiver) => {
+    result: Objects.newArray(Objects.arrays, receiver.values)
+    result.state = "frozen"
+    result
+})
+process("environment", 0, (receiver) => {
+    result: Objects.create(environments, null)
+    result.resource: receiver.resource.environment()
+    result.state = "frozen"
+    result
+})
+process("setExitCode", 1, (receiver, code) => receiver.resource.setExitCode(hostOf(code)))
+
+// The host answers another frozen object each time, so the first one is kept.
+stream: (name, operation, find) => {
+    process(name, 0, (receiver) => {
+        if(!receiver.streams.containsKey(name)) {
+            object: Objects.create(Objects.root, null)
+            object.resource: find(receiver.resource)
+            defineOperation(object, operation)
+            object.state = "frozen"
+            Remotes.known[object.resource] = object
+            receiver.streams[name] = object
+        }
+        receiver.streams[name]
+    })
+}
+
+stream("stdin", "read", (host) => host.stdin())
+stream("stdout", "write", (host) => host.stdout())
+stream("stderr", "write", (host) => host.stderr())
+process("stdinEncoding", 0, (receiver) => encodingOf(receiver.resource.stdinEncoding()))
+process("stdoutEncoding", 0, (receiver) => encodingOf(receiver.resource.stdoutEncoding()))
+process("stderrEncoding", 0, (receiver) => encodingOf(receiver.resource.stderrEncoding()))
+
+/// From an encoding of the host to the one of the program. `Standard.protos` fills it.
+knownEncodings: IdentityMap()
+
+encodingOf: (host) => {
+    if(!knownEncodings.containsKey(host)) {
+        encoding: Objects.create(Objects.encodings, null)
+        encoding.resource: host
+        encoding.state = "frozen"
+        knownEncodings[host] = encoding
+    }
+    knownEncodings[host]
+}
+
+// ---- Readers and writers -------------------------------------------------
+
+// The host object for the source of a reader or the target of a writer. For an
+// object of the program it sends the messages that it has.
+endpointOf: (value) => {
+    if(!Objects.isObject(value) || isResource(value)) { return hostOf(value) }
+    forward: (name, ...values) => {
+        answer: Calls.sendValues(value, name, ...values)
+        if(Futures.isFuture(answer)) {
+            answer.pending.then((result) => hostOf(Futures.programValueOf(result)))
+        } else {
+            answer
+        }
+    }
+    // Every object inherits another `close`.
+    has: (name) => {
+        owner: Objects.ownerFor(value, name)
+        (owner !== null) && (owner !== Objects.root)
+    }
+    endpoint: {}
+    if(has("read")) { endpoint.read: (maximum) => forward("read", maximum) }
+    if(has("write")) { endpoint.write: (bytes) => forward("write", Objects.newBytes(Objects.bytes, bytes)) }
+    if(has("flush")) { endpoint.flush: () => forward("flush") }
+    if(has("close")) { endpoint.close: () => forward("close") }
+    endpoint
+}
+
+wrapper: (prototype, name, make) => {
+    Objects.createSlot(prototype, name, Objects.native(2, (receiver, endpoint, encoding) => {
+        programOf(make(endpointOf(endpoint), hostOf(encoding)))
+    }))
+}
+
+wrapper(readers, "construct", (source, encoding) => TextReader(source, encoding))
+wrapper(readers, "owning", (source, encoding) => TextReader.owning(source, encoding))
+wrapper(writers, "construct", (target, encoding) => TextWriter(target, encoding))
+wrapper(writers, "owning", (target, encoding) => TextWriter.owning(target, encoding))
+
+// ---- std:io/files --------------------------------------------------------
+
+// The functions of `std:io/files` that need what Protos gives only to that module,
+// with their parameters and defaults. They are those of the host.
+hostFunctions: %{
+    "readBoundedBytes": [["fs", "path", "maxBytes"], [null, null, null]]
+    "publishBytes": [
+        ["fs", "path", "entropy", "expectedBytes", "newBytes", "maxBytes"], [null, null, null, null, null, null]
+    ]
+    "metadata": [["fs", "path"], [null, null]]
+    "exists": [["fs", "path"], [null, null]]
+    "isFile": [["fs", "path"], [null, null]]
+    "isDirectory": [["fs", "path"], [null, null]]
+    "isLink": [["fs", "path"], [null, null]]
+    "createDirectory": [["fs", "path", "existOk"], [null, null, false]]
+    "createDirectories": [["fs", "path"], [null, null]]
+    "writeNewBytes": [["fs", "path", "bytes"], [null, null, null]]
+    "writeNewText": [["fs", "path", "text", "encoding"], [null, null, null, null]]
+    "copy": [
+        ["sourceFs", "source", "targetFs", "target", "maxBytes", "keepPermissions"],
+        [null, null, null, null, null, false]
+    ]
+    "copyTree": [
+        ["sourceFs", "source", "targetFs", "target", "maxDepth", "maxEntries", "maxBytes", "keepPermissions"],
+        [null, null, null, null, 256, 1000000, null, false]
+    ]
+    "setPermissions": [["fs", "path", "permissions"], [null, null, null]]
+    "moveNew": [["fs", "source", "target"], [null, null, null]]
+    "removeTree": [["fs", "path", "maxDepth", "maxEntries"], [null, null, 256, 1000000]]
+    "walk": [["fs", "root", "visit", "maxDepth", "maxEntries"], [null, null, null, 256, 1000000]]
+    "glob": [["fs", "root", "pattern", "maxDepth", "maxEntries"], [null, null, null, 256, 1000000]]
+    "createTemporaryFile": [["fs", "parent", "entropy", "prefix", "suffix"], [null, null, null, "tmp-", ""]]
+    "createTemporaryDirectory": [["fs", "parent", "entropy", "prefix", "suffix"], [null, null, null, "tmp-", ""]]
+    "setTimes": [
+        ["file", "accessedEpochNanoseconds", "modifiedEpochNanoseconds"], [null, null, null]
+    ]
+}
+
+// As `hostOf`, but the host can call a Closure of the program.
+argumentOf: (value) => {
+    if(Objects.isClosure(value)) {
+        (...values) => hostOf(Calls.callArray(value, Arrays.map(values, programOf), null))
+    } else {
+        hostOf(value)
+    }
+}
+
+/// Replaces those functions in `instance`, the module `std:io/files`.
+completeFiles: (instance) => {
+    hostFunctions.each((name, signature) => {
+        instance.slots.remove(name)
+        run: Files.slotValue(name)
+        Calls.method(instance, name, signature[0], signature[1], (receiver, ...values) => {
+            convertedFuture(run(...Arrays.map(values, argumentOf)))
+        })
+    })
+}

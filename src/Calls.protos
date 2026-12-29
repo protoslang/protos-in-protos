@@ -284,3 +284,26 @@ isCallable: (value) => {
     owner: Objects.ownerFor(value, "call")
     (owner !== null) && Objects.isClosure(owner.slots["call"])
 }
+
+/// Defines a message whose arguments are bound as those of a Closure of a program:
+/// they can be named, a missing one has its value of `defaults`, and further ones are
+/// ignored.
+method: (owner, name, labels, defaults, behavior) => {
+    parameters: Arrays.map(labels, (label) => ({
+        name: label
+        rest: false
+        default: null
+    }))
+    Objects.createSlot(owner, name, Objects.forwarding((receiver, packet) => {
+        if(packet.named !== null) { checkLabels(parameters, packet) }
+        values: Arrays.take(packet.positional, labels.size())
+        for(index, values.size(), labels.size()) {
+            value: defaults[index]
+            if((packet.named !== null) && packet.named.containsKey(labels[index])) {
+                value = packet.named[labels[index]]
+            }
+            values = [...values, value]
+        }
+        behavior(receiver, ...values)
+    }))
+}

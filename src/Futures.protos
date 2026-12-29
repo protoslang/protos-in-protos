@@ -50,7 +50,10 @@ programValueOf: (value) => {
         }
         return value.converted
     }
-    if(!Array.recognizes(value)) { return value }
+    if(!Array.recognizes(value)) {
+        if(!Objects.isObject(value) || value.hasSlot("slots")) { return value }
+        return import("./Resources.protos").programOf(value)
+    }
     if(!value.hasSlot("converted")) {
         value.converted: Objects.newArray(Objects.arrays, Arrays.map(value, (element) => programValueOf(element)))
     }
@@ -71,7 +74,12 @@ andThen: (future, transform) => {
 
 // `cancelSource` cancels what the task waits for, which the host would not do before
 // the task starts.
+// A Future with a `source` follows its outcome.
 cancel: (future) => {
+    if(future.hasSlot("source")) {
+        future.source.cancel()
+        return future
+    }
     if(future.hasSlot("cancelSource")) { future.slotValue("cancelSource")() }
     future.pending.cancel()
     future

@@ -1,0 +1,165 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Runs the Protos program in a file:
+//! Uses files, streams and what crosses to an Actor. `make test-files` runs it directly
+//! in Protos and with this compiler. Its arguments are an empty directory for its files
+//! and "last", its standard input has two lines, and it needs `VALUE=here`.
+
+Arrays: import("std:collections/array")
+Files: import("std:io/files")
+HostFiles: import("std:io/host_files")
+Paths: import("std:io/paths")
+ProcessStreams: import("std:io/process_streams")
+
+require: (condition) => {
+    if(!condition) { Error().signal() }
+}
+
+signals: (prototype, action) => {
+    caught: prototype.handle(() => { action(); null }, (error) => error)
+    require((caught !== null) && (caught.parent() === prototype))
+}
+
+utf8: (text) => Encoding.UTF8.encode(text)
+directory: process.args()[0]
+file: directory + "/file.txt"
+read: () => HostFiles.readText(hostPaths, file, Encoding.UTF8).value()
+
+print("process")
+require((process.args().size() == 2) && (process.args()[1] == "last"))
+signals(Error, () => { process.args()[0] = "x" })
+environment: process.environment()
+require((environment.get("VALUE") == "here") && environment.contains("VALUE"))
+require(environment.get("NOT_THERE") === null)
+found: null
+require(environment.each((name, value) => { if(name == "VALUE") { found = value } }) === environment)
+require(found == "here")
+signals(Error, () => environment.each(1))
+require(((copy) => copy.get("VALUE")).parallel(environment).value() == "here")
+
+print("files")
+HostFiles.writeText(hostPaths, file, "one\ntwo\n", Encoding.UTF8).value()
+require(read() == "one\ntwo\n")
+signals(IOError, () => HostFiles.readText(hostPaths, directory + "/none", Encoding.UTF8).value())
+signals(InvalidIOArgument, () => hostPaths.locate(1).value())
+future: hostPaths.locate(file)
+require(future.value() === future.value())
+(folder, path): [future.value().filesystem, future.value().path]
+require(path == Path.relative().child("file.txt"))
+opened: folder.open(path).value()
+chunk: opened.read(3)
+require(chunk.value() === chunk.value())
+require(Encoding.UTF8.decode(chunk.value()) == "one")
+require(opened.size().value() == 8)
+opened.read(100).value()
+require(opened.read(100).value() === null)
+signals(InvalidIOArgument, () => opened.read(0).value())
+require(opened.close().value() === opened)
+signals(IOLifecycleError, () => opened.read(1).value())
+signals(InvalidIOArgument, () => folder.open("file.txt").value())
+signals(InvalidIOArgument, () => folder.open(path, write: 1).value())
+entries: folder.entries(Path.relative()).value()
+require((entries.size() == 1) && (entries[0].name == "file.txt") && (entries[0].kind == "regular"))
+
+print("a change while a write is pending")
+target: folder.open(path, read: false, write: true, truncate: true).value()
+bytes: utf8("before")
+pending: target.write(bytes)
+bytes[0] = 88
+bytes.add(89)
+require(pending.value() === target)
+target.close().value()
+require(read() == "before")
+
+print("std:io/files")
+require(Files.metadata(folder, path).value().size == 6)
+inner: Path.relative().child("inner")
+require(Files.createDirectory(folder, inner).value() === folder)
+require(Paths.format(Files.glob(folder, Path.relative(), "*.txt").value()[0]) == "file.txt")
+visited: 0
+Files.walk(folder, Path.relative(), (each, kind) => { visited = visited + 1; true }).value()
+require(visited >= 2)
+folder.remove(inner).value()
+Files.writeNewText(folder, inner, "new", Encoding.UTF8).value()
+finished: Files.removeTree(folder, inner)
+finished.value()
+require(finished.cancel() === finished)
+require(finished.value() === folder)
+// A cancelled creation either did not happen or answers its result.
+creation: Files.createDirectory(folder, inner)
+creation.cancel()
+outcome: Error.handle(() => { creation.value(); "created" }, (error) => {
+    require(error.parent() === Cancelled)
+    "cancelled"
+})
+if(outcome == "created") { require(Files.isDirectory(folder, inner).value()) }
+
+print("streams")
+output: ProcessStreams.stdoutWriter(process)
+require(output.writeLine("written").value() === output)
+input: ProcessStreams.stdinReader(process)
+require((input.readLine().value() == "first") && (input.readLine().value() == "second"))
+require(input.readLine().value() === null)
+process.stderr().write(utf8("")).value()
+
+print("sources of the program")
+Mine: IOError {}
+count: 0
+source: {
+    read: (maximum) => {
+        count = count + 1
+        first: count == 1
+        (() => {
+            if(first) {
+                utf8("ab\nc")
+            } else {
+                failure: Mine { code: 5 }
+                failure.signal()
+            }
+        }).future()
+    }
+}
+reader: TextReader(source, Encoding.UTF8)
+require(reader.readLine().value() == "ab")
+require(Mine.handle(() => reader.readLine().value(), (error) => error.code) == 5)
+signals(InvalidIOArgument, () => TextReader.owning(source, Encoding.UTF8))
+never: {
+    read: (maximum) => {
+        first: null
+        second: (() => first.value()).future()
+        first = (() => second.value()).future()
+        first
+    }
+}
+waiting: TextReader(never, Encoding.UTF8).readText()
+waiting.cancel()
+signals(Cancelled, () => waiting.value())
+
+print("other domains")
+require(((copy) => copy).parallel(path).value() == path)
+signals(NonParallelValue, () => ((copy) => 1).parallel(process).value())
+signals(NonParallelValue, () => ((copy) => 1).parallel(hostPaths).value())
+helper: Actor.spawn("./Helper.protos", "make")
+require(helper.request("arguments", process).value().size() == 2)
+require(helper.request("write", process).value())
+require(helper.request("same", path).value() == path)
+require(helper.request("same", environment).value().get("VALUE") == "here")
+for(value in [hostPaths, folder, opened, input]) {
+    signals(NonTransferableValue, () => helper.request("same", value).value())
+}
+helper.stop()
+signals(SlotNotFound, () => import("./Helper.protos").ambient())
+print("done")

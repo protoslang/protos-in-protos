@@ -80,6 +80,40 @@ actorModule: """
     notBehavior: () => 5
     """
 
+// The start of the programs that read from an object of their own.
+reading: """
+    n: 0
+    source: {
+        read: (m) => {
+            n = n + 1
+            first: n == 1
+            (() => { if(first) { Encoding.UTF8.encode("ab\\nc") } else { null } }).future()
+        }
+    }
+    r: TextReader(source, Encoding.UTF8)
+    """ + "\n"
+
+// Host objects with the messages of a Process and of a Filesystem.
+hostFile: {
+    read: (maximum) => (() => Encoding.UTF8.encode("abc")).future()
+    write: (bytes) => (() => hostFile).future()
+    size: () => (() => 3).future()
+}
+hostFilesystem: {
+    open: (path, read, write, create, createNew, truncate) => (() => hostFile).future()
+    entries: (path) => (() => [{ name: "a"; kind: "regular" }]).future()
+    remove: (path) => (() => { failure: IOError {}; failure.signal() }).future()
+}
+
+granted: (source, expected) => {
+    read: (owner, path) => "x: () => Error.handle(() => process, (e) => \"absent\")"
+    grants: %{
+        "process": {}
+        "files": hostFilesystem
+    }
+    Assertions.require(Compiler.run(source, null, "program.protos", read, grants, ["a", "b"]) === expected)
+}
+
 tests: [
     Test("numbers and addition", () => {
         expect("42", 42)
@@ -1431,6 +1465,61 @@ tests: [
             Canonicalizer.canonicalize({ kind: "Unknown"; start: 5; end: 9 })
         })
         Assertions.require((error.node == "Unknown") && (error.start == 5) && (error.end == 9))
+    }),
+    Test("Path is a value", () => {
+        expect("Path.relative().child(\"a\").child(\"b/c\") == Path.relative().child(\"a\").child(\"b/c\")", true)
+        expect("Path.relative().child(\"a\").hash()", 128)
+        expect("Path.relative() == 1", false)
+        expect("Path.relative().parent() === Path", true)
+        expect("p: Path.relative().child(\"a\"); ((q) => q).parallel(p).value() == p", true)
+        fails(Error, "Path.relative().child(\"..\")")
+        fails(Error, "Path.relative().x: 1")
+        fails(Error, "Path.child(\"a\")")
+        fails(Error, "f: Path {}; f.child(\"a\")")
+    }),
+    Test("only the initial module receives what the compiler is given", () => {
+        fails(SlotNotFound, "process")
+        fails(SlotNotFound, "hostPaths")
+        granted("process.args().size() + (if(process.args()[1] == \"b\") { 10 } else { 0 })", 12)
+        granted("import(\"./Other.protos\").x()", "absent")
+        granted("process.parent() === Process", true)
+        granted("Error.handle(() => { process.args()[0] = 1 }, (e) => \"frozen\")", "frozen")
+        granted("Error.handle(() => ((p) => 1).parallel(process).value(), (e) => e.parent() === NonParallelValue)", true)
+    }),
+    Test("operations of a file", () => {
+        granted("f: files.open(Path.relative()).value(); f.write(Encoding.UTF8.encode(\"x\")).value() === f", true)
+        granted("f: files.open(Path.relative()).value(); f.size().value()", 3)
+        granted("b: files.open(Path.relative()).value().read(3); b.value() === b.value()", true)
+        granted("Encoding.UTF8.decode(files.open(Path.relative()).value().read(3).value())", "abc")
+        granted("files.open(Path.relative(), write: true).value().slotNames().size()", 3)
+        granted("Error.handle(() => files.open(Path.relative(), other: 1), (e) => 5)", 5)
+        granted("e: files.entries(Path.relative()); e.value() === e.value()", true)
+        granted("files.entries(Path.relative()).value()[0].kind", "regular")
+        granted("Error.handle(() => files.remove(1).value(), (e) => e.parent() === IOError)", true)
+    }),
+    Test("readers and writers of objects of the program", () => {
+        expect(reading + "r.readLine().value() + r.readLine().value()", "abc")
+        expect(reading + "r.readText().value()\nr.readText().value()", null)
+        expect(reading + "r.close().value() === r", true)
+        fails(Error, reading + "TextReader.owning(source, Encoding.UTF8)")
+        fails(IOLifecycleError, reading + "r.close().value(); r.readText().value()")
+        fails(EncodingError, """
+            s: { read: (m) => (() => Encoding.Latin1.encode("\\u{ff}")).future() }
+            TextReader(s, Encoding.UTF8).readText().value()
+            """)
+        expect("""
+            Mine: IOError {}
+            s: { read: (m) => (() => { e: Mine { code: 5 }; e.signal() }).future() }
+            Mine.handle(() => TextReader(s, Encoding.UTF8).readText().value(), (e) => e.code)
+            """, 5)
+        expect("""
+            size: 0
+            t: { write: (bytes) => { size = size + bytes.size(); (() => t).future() } }
+            w: TextWriter(t, Encoding.UTF8)
+            w.writeText("abc").value()
+            w.writeLine("d").value()
+            size
+            """, 5)
     })
 ]
 tests.freeze()

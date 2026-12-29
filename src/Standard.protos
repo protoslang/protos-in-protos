@@ -27,6 +27,7 @@ Errors: import("./Errors.protos")
 Futures: import("./Futures.protos")
 Parallel: import("./Parallel.protos")
 Remotes: import("./Remotes.protos")
+Resources: import("./Resources.protos")
 
 isBoolean: (value) => (value === true) || (value === false)
 
@@ -352,14 +353,8 @@ octets("each", 1, (receiver, action) => {
     receiver
 })
 
-// From an encoding of the program to the one of the host.
-hostEncodings: IdentityMap()
-
 defineEncoding: (name, hostEncoding) => {
-    descriptor: Objects.create(Objects.encodings, null)
-    descriptor.state = "frozen"
-    hostEncodings[descriptor] = hostEncoding
-    Objects.createSlot(Objects.encodings, name, descriptor)
+    Objects.createSlot(Objects.encodings, name, Resources.encodingOf(hostEncoding))
 }
 
 defineEncoding("UTF8", Encoding.UTF8)
@@ -368,16 +363,16 @@ defineEncoding("UTF16BE", Encoding.UTF16BE)
 defineEncoding("Latin1", Encoding.Latin1)
 
 encoding: (name, behavior) => {
-    define(Objects.encodings, (receiver) => hostEncodings.containsKey(receiver), name, 1, behavior)
+    define(Objects.encodings, (receiver) => Resources.isResource(receiver) && (receiver.parent === Objects.encodings), name, 1, behavior)
 }
 
 encoding("encode", (receiver, text) => {
     Objects.require(String.recognizes(text))
-    Objects.newBytes(Objects.bytes, hostEncodings[receiver].encode(text))
+    Objects.newBytes(Objects.bytes, receiver.resource.encode(text))
 })
 encoding("decode", (receiver, bytes) => {
     Objects.require(Objects.isBytes(bytes))
-    hostEncodings[receiver].decode(bytes.octets)
+    receiver.resource.decode(bytes.octets)
 })
 
 // ---- Maps ----------------------------------------------------------------
@@ -548,6 +543,15 @@ metadata("info", 0, (receiver) => {
 })
 runtimeMetadata.state = "frozen"
 
+(pathKernel, kernelMessage): provide("io/paths/module.protos", "_pathKernel")
+kernelMessage("componentCount", 1, (receiver, value) => Resources.componentCount(value))
+kernelMessage("componentAt", 2, (receiver, value, index) => Resources.componentAt(value, index))
+pathKernel.state = "frozen"
+
+// Only the functions that `Resources.completeFiles` replaces use it.
+(filesBridge, bridgeMessage): provide("io/files/module.protos", "_filesystemLibraryBridge")
+filesBridge.state = "frozen"
+
 // A family of frozen objects that only their module creates. Each one has its
 // family and its private state in `sealed`.
 provideFamily: (path, name) => {
@@ -593,28 +597,12 @@ recognizer(Objects.arrays, Objects.isArray)
 
 // ---- Matchers ------------------------------------------------------------
 
-// Defines a message whose arguments are bound as those of a Closure of a program:
-// they can be named, a missing one is null, and further ones are ignored.
-method: (owner, name, labels, behavior) => {
-    parameters: Arrays.map(labels, (label) => ({
-        name: label
-        rest: false
-        default: null
-    }))
-    Objects.createSlot(owner, name, Objects.forwarding((receiver, packet) => {
-        if(packet.named !== null) { Calls.checkLabels(parameters, packet) }
-        values: Arrays.take(packet.positional, labels.size())
-        for(parameter in Arrays.drop(parameters, values.size())) {
-            values = [...values, Calls.missingArgument(parameter, packet.named, null)]
-        }
-        behavior(receiver, ...values)
-    }))
-}
-
 any: Objects.create(Objects.root, null)
 capture: Objects.create(Objects.root, null)
-method(any, "match", ["subject"], (receiver, subject) => true)
-method(capture, "match", ["subject"], (receiver, subject) => Objects.newArray(Objects.arrays, [subject]))
+Calls.method(any, "match", ["subject"], [null], (receiver, subject) => true)
+Calls.method(capture, "match", ["subject"], [null], (receiver, subject) => {
+    Objects.newArray(Objects.arrays, [subject])
+})
 
 // ---- Ranges --------------------------------------------------------------
 
@@ -654,8 +642,10 @@ defineRange: (range, opposite, unit, ordered, continues) => {
         receiver.state = "frozen"
         receiver
     }))
-    method(range, "each", ["block"], (receiver, block) => Calls.sendValues(receiver, "eachStep", unit, block))
-    method(range, "eachStep", ["step", "block"], (receiver, step, block) => {
+    Calls.method(range, "each", ["block"], [null], (receiver, block) => {
+        Calls.sendValues(receiver, "eachStep", unit, block)
+    })
+    Calls.method(range, "eachStep", ["step", "block"], [null, null], (receiver, step, block) => {
         Objects.require(isInteger(step) && (step * unit > 0))
         current: Objects.read(receiver, "start")
         while(continues(current, Objects.read(receiver, "stop"))) {
@@ -664,10 +654,10 @@ defineRange: (range, opposite, unit, ordered, continues) => {
         }
         null
     })
-    method(range, "invert", [], (receiver) => {
+    Calls.method(range, "invert", [], [], (receiver) => {
         Calls.invoke(opposite, Objects.read(receiver, "stop"), Objects.read(receiver, "start"))
     })
-    method(range, "reverse", [], (receiver) => {
+    Calls.method(range, "reverse", [], [], (receiver) => {
         stop: minus(Objects.read(receiver, "stop"), unit)
         Calls.invoke(opposite, stop, minus(Objects.read(receiver, "start"), unit))
     })
@@ -733,3 +723,7 @@ prelude.slots["Any"] = any
 prelude.slots["Capture"] = capture
 prelude.slots["Range"] = ascending
 prelude.slots["InvertedRange"] = descending
+prelude.slots["Path"] = Resources.paths
+prelude.slots["Process"] = Resources.processes
+prelude.slots["TextReader"] = Resources.readers
+prelude.slots["TextWriter"] = Resources.writers

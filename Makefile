@@ -24,14 +24,14 @@ LIBRARY ?=
 CONFORMANCE ?=
 AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encoding/ equality/ error/ \
 	execution-context/ float/ future/ group/ integer/ matching/ modules/ number/ numeric-conversion/ \
-	numeric-equality/ object/ object-structural/ reflection/ $(REGRESSIONS) string/ surface-sugar/ \
-	library/collections/array-parallel-
+	numeric-equality/ object/ object-structural/ path/ reflection/ $(REGRESSIONS) string/ surface-sugar/ \
+	text-reader/ text-writer/ library/collections/array-parallel- library/io/files/ library/io/paths/
 
 # Without `deep-recursive-closure-call-stack-capacity`, which overflows the stack of
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: test test-library test-parser test-conformance benchmark benchmark-parser benchmark-self
+.PHONY: test test-library test-files test-parser test-conformance benchmark benchmark-parser benchmark-self
 
 test:
 	$(PROTOS) test --project .
@@ -40,6 +40,18 @@ test:
 test-library:
 	$(PROTOS) tests/Library.protos
 	$(PROTOS) src/Main.protos tests/Library.protos "$(LIBRARY)"
+
+# The same program directly in Protos, with this compiler, and with this compiler run by
+# itself. Each one writes in a new temporary directory, and all must print the same.
+RUN_FILES = printf 'first\nsecond\n' | VALUE=here $(PROTOS)
+
+test-files:
+	work=$$(mktemp -d) && mkdir $$work/1 $$work/2 $$work/3 && \
+	$(RUN_FILES) tests/Files.protos $$work/1 last > $$work/direct && \
+	$(RUN_FILES) src/Main.protos tests/Files.protos "$(LIBRARY)" $$work/2 last > $$work/compiled && \
+	$(RUN_FILES) src/Main.protos src/Main.protos "$(LIBRARY)" tests/Files.protos "$(LIBRARY)" \
+		$$work/3 last > $$work/self && \
+	cat $$work/direct && cmp $$work/direct $$work/compiled && cmp $$work/direct $$work/self
 
 test-conformance:
 	$(PROTOS) run tests/conformance "$(LIBRARY)" "$(CONFORMANCE)" $(AREAS)

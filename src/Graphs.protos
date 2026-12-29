@@ -30,6 +30,7 @@ Futures: import("./Futures.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
 Remotes: import("./Remotes.protos")
+Resources: import("./Resources.protos")
 
 // ---- Standard objects ----------------------------------------------------
 
@@ -73,7 +74,8 @@ refuse: (rules) => {
 isTransferable: (object, rules) => {
     if(object.function !== null) { return rules.closures }
     if(Modules.isReference(object)) { return rules.modules }
-    if(Remotes.isRemote(object)) { return rules.remotes }
+    if(Remotes.isRemote(object) || Resources.isProcess(object)) { return rules.remotes }
+    if(Resources.isResource(object)) { return Resources.isData(object) }
     !(Futures.isFuture(object) || Remotes.isOperation(object) || Objects.delegatesTo(object, Objects.contexts))
 }
 
@@ -125,6 +127,10 @@ encodeObject: (object, refer, rules) => {
     if(Remotes.isRemote(object)) { remoteReference = object.remote }
     modulePlace: null
     if(Modules.isReference(object)) { modulePlace = Arrays.drop(object.target, 1) }
+    sentResource: null
+    if(Resources.isResource(object)) { sentResource = object.resource }
+    processValues: null
+    if(Resources.isProcess(object)) { processValues = object.values }
     delegates: object.hasSlot("value")
     hostDelegate: null
     if(delegates) { hostDelegate = object.slotValue("value") }
@@ -141,6 +147,8 @@ encodeObject: (object, refer, rules) => {
         delegate: hostDelegate
         remote: remoteReference
         module: modulePlace
+        resource: sentResource
+        arguments: processValues
     }
 }
 
@@ -205,6 +213,11 @@ decodeObject: (item, object, find, loader) => {
     if(item.hasDelegate) { object.value: item.delegate }
     if(item.elements !== null) { object.elements = Arrays.map(item.elements, find) }
     object.octets = item.octets
+    if(item.resource !== null) { object.resource: item.resource }
+    if(item.arguments !== null) {
+        object.values: item.arguments
+        object.streams: %{}
+    }
     if(item.module !== null) { object.target: [loader, ...item.module] }
     if(item.code !== null) { object.function = decodeCode(item.code, loader) }
     if(item.entries !== null) {

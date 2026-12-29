@@ -15,11 +15,13 @@
 // the specific language governing rights and limitations under the License.
 //! Runs the Protos program in a file:
 //!
-//!     protos src/Main.protos program.protos [library]
+//!     protos src/Main.protos program.protos [library [argument...]]
 //!
 //! `library` is the directory of the Standard Library, for programs that import
-//! it. A distribution of Protos has it in `protos/lib`.
+//! it. A distribution of Protos has it in `protos/lib`. The arguments of the program
+//! come after it.
 
+Arrays: import("std:collections/array")
 HostFiles: import("std:io/host_files")
 Text: import("std:text")
 Compiler: import("./Compiler.protos")
@@ -40,4 +42,9 @@ read: (owner, path) => {
     }
 }
 
-Compiler.run(readText(arguments[0]), print, name, read)
+grants: %{
+    "process": process
+    "hostPaths": hostPaths
+}
+if(context.hasSlot("filesystem")) { grants["filesystem"] = filesystem }
+Compiler.run(readText(arguments[0]), print, name, read, grants, Arrays.drop(arguments, 2))

@@ -29,15 +29,27 @@ Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
 Graphs: import("./Graphs.protos")
 Remotes: import("./Remotes.protos")
+Resources: import("./Resources.protos")
 Printer: import("./Printer.protos")
 Variables: import("./Variables.protos")
 
 /// Compiles and runs the program `source`. Answers the value of its last
 /// expression, a value of `Objects.protos`. The program finds `print` only when
-/// it is given. `path` and `read` are as in `Modules.newLoader`.
-run: (source, print, path: "program.protos", read: Modules.readNothing) => {
+/// it is given. `path` and `read` are as in `Modules.newLoader`. `grants` is a Map with
+/// what else the program receives: `process`, `filesystem` and `hostPaths` of the host.
+/// `arguments` are those of its `process`.
+run: (source, print, path: "program.protos", read: Modules.readNothing, grants: %{}, arguments: []) => {
     modules: Modules.newLoader(read, (module, text) => runModule(module, text, null))
-    Modules.start(modules, path, (module) => runModule(module, source, print))
+    Modules.start(modules, path, (module) => {
+        grants.each((name, host) => {
+            Objects.createSlot(module.body, name, if(name == "process") {
+                Resources.newProcess(host, arguments)
+            } else {
+                Resources.programOf(host)
+            })
+        })
+        runModule(module, source, print)
+    })
 }
 
 preludeScope: Calls.newScope(Standard.prelude, null, null)
@@ -54,7 +66,11 @@ runModule: (module, source, print) => {
     }
     outer: preludeScope
     if(module.body !== module.instance) { outer = Calls.newScope(module.instance, null, outer) }
-    runIn(Calls.newScope(module.body, null, outer), module.instance, source, module)
+    result: runIn(Calls.newScope(module.body, null, outer), module.instance, source, module)
+    if((module.owner == "std") && (module.path == "io/files/module.protos")) {
+        Resources.completeFiles(module.instance)
+    }
+    result
 }
 
 // The module that is being compiled.
@@ -636,7 +652,7 @@ Standard.prelude.slots["import"] = Modules.importer
 
 // Programs share the prelude, so it is frozen.
 Standard.prelude.slots.each((name, value) => { freeze(value) })
-others: [Objects.bytes, Remotes.actors, Remotes.groups, Remotes.operations]
+others: [Resources.environments, Objects.bytes, Remotes.actors, Remotes.groups, Remotes.operations]
 for(prototype in others) { freeze(prototype) }
 freeze(Standard.prelude)
 
