@@ -30,20 +30,24 @@ tests: [
         Assertions.require(String.recognizes(Native.compile("f: (n) => n + 1; print(f(1))")))
     }),
     Test("rejects values that it does not have", () => {
-        rejects("\"a\"", "a literal that is not an Integer")
-        rejects("1.5", "a literal that is not an Integer")
+        rejects("1.5", "a number that is not an Integer")
         rejects("4611686018427387904", "an Integer of more than 63 bits")
         rejects("%{}", "Map")
     }),
     Test("rejects names that the program does not create", () => {
         rejects("missing", "the name missing")
         rejects("missing = 1", "the name missing")
-        rejects("[1]", "the name Array")
+        rejects("Map()", "the name Map")
+        rejects("Runtime", "the name Runtime")
         rejects("f: print", "the name print")
         rejects("if(true) { x: 1 }; x", "the name x")
         rejects("f: (n) => n; n", "the name n")
         rejects("this", "This")
         rejects("context", "Context")
+    }),
+    Test("rejects changing the standard names", () => {
+        rejects("Array = 1", "the name Array")
+        rejects("f: () => { Range = 1 }; Range: 2", "the name Range")
     }),
     Test("rejects creating a variable twice", () => {
         rejects("x: 1; x: 2", "creating x twice")
@@ -73,13 +77,17 @@ tests: [
     }),
     Test("rejects messages, parameters and blocks without support", () => {
         rejects("7 % 2", "the message %")
-        rejects("for(i, 0, 3) { i }", "the message each")
+        rejects("[1].match(1)", "the message match")
+        rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("b: () => 1; true.ifTrue(b)", "a block that is not written in place")
         rejects("print(1, 2)", "this number of arguments for print")
         rejects("f: (...a) => 1", "a rest parameter or a default value")
         rejects("f: (a: 1) => 1", "a rest parameter or a default value")
         rejects("f: (a) => a; f(...f)", "Spread")
+        rejects("Array: (a) => a; [...Array]", "Spread")
+        rejects("[a: 1]", "Named")
         rejects("f: () => { ^ 1 }", "Return")
+        rejects("for(i, 0, 3) { ^ i }", "Return")
     })
 ]
 tests.freeze()

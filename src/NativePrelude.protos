@@ -1,0 +1,138 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The standard objects that every native program has, written in Protos. They are
+//! compiled with the program, and run before it.
+//!
+//! `Array`, `String`, `Range` and `InvertedRange` exist already, without slots. Here,
+//! `Runtime` is not an object: each of its messages is a function of
+//! `NativeRuntime.protos`, or a rule of `Native.protos`. `require` ends the program with
+//! an Error unless its condition is true, `count` is the number of arguments that the
+//! method received, and `arguments` is an Array with them.
+//!
+//! A method that Protos defines without code of its own accepts only its number of
+//! arguments. Those of the ranges are ordinary Closures, which accept any other one.
+
+text: """
+    Array.call: () => {
+        Runtime.require(this === Array, "calling this value is not supported yet")
+        Runtime.arguments()
+    }
+    Array.size: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.length(this)
+    }
+    Array.at: (index) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.length(this)
+        Runtime.require((index >= 0) && (index < size), "the index is out of range")
+        Runtime.element(this, index)
+    }
+    Array.atPut: (index, value) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        size: Runtime.length(this)
+        Runtime.require((index >= 0) && (index < size), "the index is out of range")
+        Runtime.replace(this, index, value)
+    }
+    // The block can change the Array, so this visits a copy.
+    Array.each: (block) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        elements: [...this]
+        Runtime.callable(block)
+        size: Runtime.length(elements)
+        index: 0
+        while(index < size) {
+            block(Runtime.element(elements, index))
+            index = index + 1
+        }
+        this
+    }
+    Runtime.freeze(Array)
+
+    String.size: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.scalars(this)
+    }
+    String.at: (index) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.scalars(this)
+        Runtime.require((index >= 0) && (index < size), "the index is out of range")
+        position: index
+        if(size != Runtime.octets(this)) {
+            position = 0
+            before: index
+            while(before > 0) {
+                position = position + Runtime.span(this, position)
+                before = before - 1
+            }
+        }
+        Runtime.scalar(this, position)
+    }
+    String.each: (block) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        end: Runtime.octets(this)
+        Runtime.callable(block)
+        position: 0
+        while(position < end) {
+            scalar: Runtime.scalar(this, position)
+            block(scalar)
+            position = position + Runtime.octets(scalar)
+        }
+        this
+    }
+    Runtime.freeze(String)
+
+    Range.call: (first, last) => {
+        Runtime.require(this === Range, "calling this value is not supported yet")
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        if(first <= last) {
+            Runtime.freeze(Range { start: first; stop: last })
+        } else {
+            InvertedRange(first, last)
+        }
+    }
+    Range.each: (block) => this.eachStep(1, block)
+    Range.eachStep: (step, block) => {
+        Runtime.require(step > 0, "the step of this range must be greater than 0")
+        current: this.start
+        while(current < this.stop) {
+            block(current)
+            current = current + step
+        }
+        null
+    }
+    Runtime.freeze(Range)
+
+    InvertedRange.call: (first, last) => {
+        Runtime.require(this === InvertedRange, "calling this value is not supported yet")
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        if(first >= last) {
+            Runtime.freeze(InvertedRange { start: first; stop: last })
+        } else {
+            Range(first, last)
+        }
+    }
+    InvertedRange.each: (block) => this.eachStep(-1, block)
+    InvertedRange.eachStep: (step, block) => {
+        Runtime.require(step < 0, "the step of this range must be less than 0")
+        current: this.start
+        while(current > this.stop) {
+            block(current)
+            current = current + step
+        }
+        null
+    }
+    Runtime.freeze(InvertedRange)
+    """

@@ -28,7 +28,9 @@
 //!
 //! A program creates slots only with names that are written in it, so any other name
 //! is of something standard. Those that `sends` and `tests` have are for Integers,
-//! Booleans and Closures written in place, and no object can have a slot with that name.
+//! Strings, Booleans and Closures written in place, and no object can have a slot with
+//! that name. The other standard messages are methods of `NativePrelude.protos`, which is
+//! compiled with every program.
 //!
 //! What has no rule here signals `Unsupported`.
 
@@ -38,6 +40,7 @@ Parser: import("std:source/parser")
 Canonicalizer: import("./Canonicalizer.protos")
 Variables: import("./Variables.protos")
 Runtime: import("./NativeRuntime.protos")
+Prelude: import("./NativePrelude.protos")
 Standard: import("./Standard.protos")
 
 /// Signaled for a program that cannot be compiled to native code yet. `what` is what
@@ -58,7 +61,13 @@ created: null
 slots: null
 added: null
 
-// The code of each Closure. The first one is the program.
+// The names of the slots of the standard objects of the prelude.
+provided: null
+
+// Whether the prelude is being compiled, which can use the functions of the runtime.
+inPrelude: false
+
+// The code of the prelude, of the program and of each Closure.
 functions: null
 
 // The type of each global where the generated code remembers where a slot is.
@@ -67,8 +76,12 @@ sites: null
 // The Error messages, with their positions.
 messages: null
 
-// How many arguments every function takes: the most that the program declares or gives.
-// A call gives `null` for the others, so both sides always agree.
+// The String literals, with their positions.
+strings: null
+
+// How many arguments every function takes, after the number of those that it receives:
+// the most that the program declares or gives. A call gives `null` for the others, so both
+// sides always agree.
 width: 0
 
 // The function that is being compiled. `label` is that of its current block, and `scope`
@@ -79,19 +92,34 @@ current: null
 
 /// Answers the LLVM IR of the program `source`.
 compile: (source) => {
-    program: Canonicalizer.canonicalize(Parser.parse(source).root)
-    globals = namesIn(program)
-    created = %{}
-    slots = %{}
-    added = %{}
-    survey(program)
+    program: treeOf(source)
+    prelude: treeOf(Prelude.text)
+    // An unsupported program can have left its function here.
+    current = null
     functions = []
     sites = []
     messages = %{}
+    strings = %{}
     width = 0
-    compileFunction(null, program)
+    globals = %{}
+    created = %{}
+    slots = %{}
+    added = %{}
+    survey(prelude)
+    provided = %{}
+    slots.each((name, known) => { provided[name] = known })
+    inPrelude = true
+    compileFunction("@prelude", null, prelude)
+    inPrelude = false
+    globals = namesIn(program)
+    // The prelude creates slots only in its own objects.
+    added = %{}
+    survey(program)
+    compileFunction("@program", null, program)
     moduleText()
 }
+
+treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source).root)
 
 // ---- Survey ----------------------------------------------------------------
 
@@ -108,6 +136,8 @@ children["SuperSend"] = (node) => node.arguments
 children["Call"] = (node) => [node.target, ...node.arguments]
 children["Create"] = (node) => if(node.receiver === null) { [node.value] } else { [node.receiver, node.value] }
 children["Assign"] = children["Create"]
+children["AssignAt"] = (node) => [node.receiver, node.index, node.value]
+children["Spread"] = (node) => [node.expression]
 children["Object"] = (node) => if(node.parent === null) { [node.body] } else { [node.parent, node.body] }
 children["Closure"] = (node) => [node.body]
 children["Sequence"] = (node) => node.expressions
@@ -229,22 +259,47 @@ moduleText: () => {
         size: Text.decimal(Encoding.UTF8.encode(message).size() + 1)
         texts = [...texts, numbered("@m", position) + " = private constant [" + size + " x i8] c\"" + message + "\\00\""]
     })
-    for(index, 0, functions.size()) {
-        texts = [...texts, functionText(numbered("@f", index), functions[index])]
-    }
+    strings.each((text, position) => { texts = [...texts, stringText(numbered("@t", position), text)] })
+    for(function in functions) { texts = [...texts, functionText(function)] }
     Text.join(texts, "\n") + "\n"
 }
 
-functionText: (name, function) => {
+// The definition of the object of a String literal.
+stringText: (name, text) => {
+    octets: Encoding.UTF8.encode(text)
+    size: Text.decimal(octets.size())
+    sizes: "i64 " + size + ", i64 " + Text.decimal(text.size())
+    type: "[" + size + " x i8]"
+    written: []
+    for(octet in octets) { written = [...written, "\\" + digits[octet.div(16)] + digits[octet % 16]] }
+    name + " = private constant { %String, " + type + " } { %String { ptr @string_map, " + sizes + " }, " +
+        type + " c\"" + Text.join(written, "") + "\" }"
+}
+
+digits: "0123456789ABCDEF"
+
+functionText: (function) => {
     accepted: []
     if(function.parameters !== null) {
-        accepted = ["i64 %closure", "i64 %this", "i64 %home"]
+        accepted = ["i64 %closure", "i64 %this", "i64 %home", "i64 %count"]
         for(index, 0, width) { accepted = [...accepted, numbered("i64 %a", index)] }
+    }
+    if(function.gathered !== null) {
+        stored: [numbered("  %arguments = alloca i64, i64 ", width)]
+        for(index, 0, width) {
+            place: numbered("%place", index)
+            stored = [
+                ...stored,
+                numbered("  " + place + " = getelementptr i64, ptr %arguments, i64 ", index),
+                numbered("  store i64 %a", index) + ", ptr " + place
+            ]
+        }
+        function.lines[function.gathered] = Text.join(stored, "\n")
     }
     for(call in function.calls) {
         given: call.arguments
-        // The Closure, `this` and the home come first.
-        while(given.size() < width + 3) { given = [...given, nullWord] }
+        // The Closure, `this`, the home and the number of arguments come first.
+        while(given.size() < width + 4) { given = [...given, nullWord] }
         words: Arrays.map(given, (word) => "i64 " + word)
         function.lines[call.line] = call.text + "(" + Text.join(words, ", ") + ")"
     }
@@ -258,7 +313,7 @@ functionText: (name, function) => {
         ]
     })
     Text.join([
-        "define internal i64 " + name + "(" + Text.join(accepted, ", ") + ") {",
+        "define internal i64 " + function.name + "(" + Text.join(accepted, ", ") + ") {",
         ...function.lines,
         ...ends,
         "left:",
@@ -269,14 +324,15 @@ functionText: (name, function) => {
 
 // ---- Functions and scopes ----------------------------------------------------
 
-// `closure` is null for the program.
-compileFunction: (closure, body) => {
+// `closure` is null for the program and the prelude.
+compileFunction: (global, closure, body) => {
     outer: current
     captured: null
     if(outer !== null) { captured = lexicalScope() }
     formals: null
     if(closure !== null) { formals = closure.parameters }
     function: {
+        name: global
         parameters: formals
         lines: []
         count: 0
@@ -286,6 +342,7 @@ compileFunction: (closure, body) => {
         receiver: moduleWord
         home: "0"
         calls: []
+        gathered: null
         failures: %{}
     }
     functions = [...functions, function]
@@ -461,10 +518,33 @@ isStandard: (name) => {
     Standard.prelude.slots.containsKey(name) || (name == "import") || (name == "print")
 }
 
+// The words of the standard objects that a program can name.
+standardWords: %{
+    "Array": wordOf("@array")
+    "String": wordOf("@string")
+    "Range": wordOf("@range")
+    "InvertedRange": wordOf("@inverted_range")
+}
+
+isCertain: (places) => (places.size() > 0) && places[places.size() - 1].certain
+
+// The places of `name` to read it. A standard object is found after the variables.
+readablePlaces: (name) => {
+    if(!standardWords.containsKey(name)) { return requirePlaces(name) }
+    places: placesOf(name)
+    if(isCertain(places)) { return places }
+    [...places, newPlace(true, { word: standardWords[name] }, null)]
+}
+
+// Whether `node` is the name of something standard, and no variable can hide it here.
+isStandardName: (node, name) => {
+    (node.kind == "Lookup") && (node.name == name) && (placesOf(name).size() == 0)
+}
+
 // The places of `name`, which can also be a slot of `this` when none is certain.
 requirePlaces: (name) => {
     places: placesOf(name)
-    if((places.size() > 0) && places[places.size() - 1].certain) { return places }
+    if(isCertain(places)) { return places }
     if(isStandard(name) || ((places.size() == 0) && !slots.containsKey(name))) {
         unsupported("the name " + name)
     }
@@ -516,7 +596,9 @@ chooseAddress: (places, name) => {
 
 // The message of the Error for a slot that does not exist.
 missing: (name) => {
-    if(Object.hasSlot(name) || Number.hasSlot(name) || Integer.hasSlot(name)) {
+    isMissing: (owner) => owner.hasSlot(name)
+    others: [Number, Integer, Array, String, Range]
+    if(Object.hasSlot(name) || (!provided.containsKey(name) && Arrays.any(others, isMissing))) {
         "the standard " + name + " is not supported yet"
     } else {
         "there is no slot " + name
@@ -711,11 +793,23 @@ compileTest: (node) => {
     if(node.expected) { condition } else { negate(condition) }
 }
 
-// Every value that a program can have now is equal only to itself.
+// Whether a value can be a String, which is equal to others with the same scalars. Any
+// other value that a program can have now is equal only to itself.
+canBeString: (node) => (node.kind != "Literal") || String.recognizes(node.value)
+
 compileEqual: (left, right) => {
     first: compileNode(left)
     second: compileNode(right)
-    result("icmp eq i64 " + first + ", " + second)
+    same: result("icmp eq i64 " + first + ", " + second)
+    if(!canBeString(left) || !canBeString(right)) { return same }
+    bit: result("and i64 " + result("or i64 " + first + ", " + second) + ", 1")
+    objects: result("icmp eq i64 " + bit + ", 0")
+    choose(
+        result("and i1 " + objects + ", " + negate(same)),
+        "i1",
+        () => result("call i1 @same_string(i64 " + first + ", i64 " + second + ")"),
+        () => same
+    )
 }
 
 // The only argument of a message.
@@ -728,10 +822,12 @@ requireCount: (node, count) => {
     if(node.arguments.size() != count) { unsupported("this number of arguments for " + node.name) }
 }
 
-requireIntegers: (left, right) => {
+areIntegers: (left, right) => {
     bit: result("and i64 " + result("and i64 " + left + ", " + right) + ", 1")
-    check(result("icmp ne i64 " + bit + ", 0"), "an Integer was expected")
+    result("icmp ne i64 " + bit + ", 0")
 }
+
+requireIntegers: (left, right) => check(areIntegers(left, right), "an Integer was expected")
 
 tests["=="] = (node) => compileEqual(node.receiver, argumentOf(node))
 
@@ -786,7 +882,25 @@ arithmetic: (name, operate) => {
     }
 }
 
-arithmetic("+", (left, right) => checked("sadd", result("sub i64 " + left + ", 1"), right))
+add: (left, right) => checked("sadd", result("sub i64 " + left + ", 1"), right)
+
+// Two Strings are joined.
+sends["+"] = (node) => {
+    other: argumentOf(node)
+    left: compileNode(node.receiver)
+    right: compileNode(other)
+    if(!canBeString(node.receiver) || !canBeString(other)) {
+        requireIntegers(left, right)
+        return add(left, right)
+    }
+    chooseUsually(
+        areIntegers(left, right),
+        "i64",
+        () => add(left, right),
+        () => continueWith(result("call i64 @join(i64 " + left + ", i64 " + right + ")"))
+    )
+}
+
 arithmetic("-", (left, right) => checked("ssub", left, result("sub i64 " + right + ", 1")))
 arithmetic("*", (left, right) => {
     product: checked("smul", result("sub i64 " + left + ", 1"), result("ashr i64 " + right + ", 1"))
@@ -822,6 +936,9 @@ sends["whileTrue"] = (node) => compileWhile(node.receiver, argumentOf(node))
 // The messages whose arguments are blocks that run in place.
 blocks: %{ "and": true; "or": true; "ifTrue": true; "ifTrueIfFalse": true; "whileTrue": true }
 
+// The word of an Integer of the program.
+integerWord: (value) => Text.decimal(value * 2 + 1)
+
 compileAll: (nodes) => Arrays.map(nodes, (node) => compileNode(node))
 
 // Runs the Closure `closure` with `this` and the home. `given` are the arguments.
@@ -833,7 +950,7 @@ run: (closure, receiver, home, given) => {
     current.calls = [...current.calls, {
         line: current.lines.size()
         text: "  " + answer + " = call i64 " + code
-        arguments: [closure, receiver, home, ...given]
+        arguments: [closure, receiver, home, integerWord(given.size()), ...given]
     }]
     addLine(null)
     continueWith(answer)
@@ -854,6 +971,7 @@ runMethod: (place, receiver, given) => {
 // A Closure without slots, the usual target, runs itself. Any other one could have a
 // slot `call`.
 compileCall: (targetNode, argumentNodes) => {
+    if(isStandardName(targetNode, "Array")) { return compileArray(argumentNodes) }
     target: compileNode(targetNode)
     given: compileAll(argumentNodes)
     bit: result("and i64 " + target + ", 1")
@@ -869,6 +987,58 @@ compileCall: (targetNode, argumentNodes) => {
     receiver: result("load i64, ptr " + field("%Closure", object, 3))
     home: result("load i64, ptr " + field("%Closure", object, 4))
     run(closure, receiver, home, given)
+}
+
+// Each element is in the Array before the next argument runs, so what a spread adds does
+// not change later.
+compileArray: (nodes) => {
+    spreads: (node) => node.kind == "Spread"
+    rest: 0
+    for(node in nodes) { if(!spreads(node)) { rest = rest + 1 } }
+    array: result("call i64 @new_array(i64 " + Text.decimal(rest) + ")")
+    for(node in nodes) {
+        if(spreads(node)) {
+            given: "(i64 " + array + ", i64 " + compileNode(node.expression) + ", i64 " + Text.decimal(rest) + ")"
+            continueIf(result("call i1 @append_all" + given), "left")
+        } else {
+            emit("call void @append(i64 " + array + ", i64 " + compileNode(node) + ")")
+            rest = rest - 1
+        }
+    }
+    array
+}
+
+// ---- Runtime -----------------------------------------------------------------------
+
+// The messages of `Runtime` in the prelude that are not functions of the runtime.
+primitives: %{}
+
+primitives["require"] = (node) => {
+    check(compileCondition(node.arguments[0]), node.arguments[1].value)
+    nullWord
+}
+
+primitives["count"] = (node) => "%count"
+
+// The arguments are stored when the width is known.
+primitives["arguments"] = (node) => {
+    current.gathered = current.lines.size()
+    addLine(null)
+    result("call i64 @array_of(i64 %count, ptr %arguments)")
+}
+
+primitives["callable"] = (node) => {
+    target: compileNode(node.arguments[0])
+    continueWith(result("call i64 @callable(i64 " + target + ", ptr " + messageOf(missing("call")) + ")"))
+}
+
+compilePrimitive: (node) => {
+    if(primitives.containsKey(node.name)) {
+        primitive: primitives[node.name]
+        return primitive(node)
+    }
+    given: Arrays.map(compileAll(node.arguments), (word) => "i64 " + word)
+    continueWith(result("call i64 @" + node.name + "(" + Text.join(given, ", ") + ")"))
 }
 
 // ---- Nodes -----------------------------------------------------------------------
@@ -891,9 +1061,13 @@ rules["Literal"] = (node) => {
     if(value === null) { return nullWord }
     if(value === true) { return trueWord }
     if(value === false) { return falseWord }
-    if(!Integer.recognizes(value)) { unsupported("a literal that is not an Integer") }
+    if(String.recognizes(value)) {
+        if(!strings.containsKey(value)) { strings[value] = strings.size() }
+        return wordOf(numbered("@t", strings[value]))
+    }
+    if(!Integer.recognizes(value)) { unsupported("a number that is not an Integer") }
     if(value >= (1 << 62)) { unsupported("an Integer of more than 63 bits") }
-    Text.decimal(value * 2 + 1)
+    integerWord(value)
 }
 
 rules["Sequence"] = (node) => {
@@ -902,7 +1076,7 @@ rules["Sequence"] = (node) => {
     word
 }
 
-rules["Lookup"] = (node) => readPlaces(requirePlaces(node.name), node.name)
+rules["Lookup"] = (node) => readPlaces(readablePlaces(node.name), node.name)
 
 rules["This"] = (node) => {
     if(current.receiver == moduleWord) { unsupported("This") }
@@ -983,6 +1157,14 @@ rules["Assign"] = (node) => {
     })
 }
 
+// The answer is the value, whatever `atPut` answers.
+rules["AssignAt"] = (node) => {
+    receiver: compileNode(node.receiver)
+    given: compileAll([node.index, node.value])
+    compileSend(receiver, "atPut", given)
+    given[1]
+}
+
 // The object is `this` in its body, which creates its slots.
 rules["Object"] = (node) => {
     parent: objectWord
@@ -1001,13 +1183,16 @@ rules["Object"] = (node) => {
 
 rules["Closure"] = (node) => {
     code: numbered("@f", functions.size())
-    compileFunction(node, node.body)
+    compileFunction(code, node, node.body)
     captured: "ptr " + code + ", ptr " + contextOf(lexicalScope())
     result("call i64 @new_closure(" + captured + ", i64 " + current.receiver + ", i64 " + current.home + ")")
 }
 
 rules["Send"] = (node) => {
     name: node.name
+    if(inPrelude && (node.receiver.kind == "Lookup") && (node.receiver.name == "Runtime")) {
+        return compilePrimitive(node)
+    }
     if(sends.containsKey(name)) {
         send: sends[name]
         return send(node)
@@ -1015,7 +1200,10 @@ rules["Send"] = (node) => {
     if(name == "call") { return compileCall(node.receiver, node.arguments) }
     requireSlot("message", name)
     receiver: compileNode(node.receiver)
-    given: compileAll(node.arguments)
+    compileSend(receiver, name, compileAll(node.arguments))
+}
+
+compileSend: (receiver, name, given) => {
     requireObject(receiver, name)
     runMethod(locate("@find", receiver, name), receiver, given)
 }
@@ -1028,10 +1216,8 @@ rules["SuperSend"] = (node) => {
     runMethod(locate("@find_super", current.home, name), current.receiver, given)
 }
 
-isPrint: (node) => (node.kind == "Lookup") && (node.name == "print") && (placesOf("print").size() == 0)
-
 rules["Call"] = (node) => {
-    if(isPrint(node.target)) {
+    if(isStandardName(node.target, "print")) {
         if(node.arguments.size() != 1) { unsupported("this number of arguments for print") }
         return continueWith(result("call i64 @print(i64 " + compileNode(node.arguments[0]) + ")"))
     }

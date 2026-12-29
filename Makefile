@@ -53,7 +53,7 @@ test-native-rejected:
 	$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: test-native-same-Native test-native-same-NativeObjects
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing)
 
 test-native-same-%:
 	$(MAKE) native PROGRAM=tests/$*.protos
@@ -73,8 +73,8 @@ test-native-error-%:
 	! target/native/Error$* 2> target/native/Error$*.message
 	echo "Error: $$(sed -n '$*p' $(ERRORS) | cut -d '|' -f 1)" | cmp - target/native/Error$*.message
 
-# An Integer that does not fit must end the program with an Error, and a program that
-# creates many objects must finish with 16 MB for them.
+# An Integer that does not fit must end the program with an Error, and programs that
+# create many objects, Strings and Arrays must finish with 16 MB for them.
 test-native-limits:
 	$(MAKE) native PROGRAM=tests/NativeOverflow.protos
 	! target/native/NativeOverflow > target/native/overflow
@@ -82,6 +82,9 @@ test-native-limits:
 	$(MAKE) native PROGRAM=tests/NativeMemory.protos
 	GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
 	printf '1000\n999\n' | cmp - target/native/memory
+	$(MAKE) native PROGRAM=tests/NativeTexts.protos
+	GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts
+	printf '1000\n999\nétext\n' | cmp - target/native/texts
 
 # The same program must finish directly in Protos and with this compiler.
 test-library:

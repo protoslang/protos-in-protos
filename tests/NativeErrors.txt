@@ -17,3 +17,44 @@ the module is not supported as an object yet|f: () => this; f()
 print of an object is not supported yet|print({})
 a Boolean was expected|if({}) { 1 }
 an Integer was expected|{} + 1
+an Integer was expected|{} * 1
+an Integer was expected|"a" < "b"
+two Integers or two Strings were expected|f: (a, b) => a + b; f("a", 1)
+two Integers or two Strings were expected|f: (a, b) => a + b; f(null, "a")
+the index is out of range|print([1][1])
+the index is out of range|print([1][-1])
+the index is out of range|a: []; a[0] = 1
+the index is out of range|print("né"[2])
+the index is out of range|print(""[0])
+an Integer was expected|print([1]["0"])
+an Integer was expected|print("a"[null])
+an Array was expected|a: [1]; o: a {}; o.size()
+an Array was expected|o: { at: [1].at }; o.at(0)
+a String was expected|t: "a"; o: t {}; o.size()
+an Array was expected|[..."a"]
+an Array was expected|a: [1]; o: a {}; [...o]
+the number of arguments is wrong|[1].size(1)
+the number of arguments is wrong|"a".at(0, 1)
+the number of arguments is wrong|[1].each((x) => x, 1)
+the number of arguments is wrong|Range(1)
+the number of arguments is wrong|Range(1, 2, 3)
+calling this value is not supported yet|[].each(null)
+calling this value is not supported yet|"".each({})
+calling this value is not supported yet|a: Array {}; a(1)
+calling this value is not supported yet|r: Range {}; r(0, 1)
+calling this value is not supported yet|"a"()
+an Integer was expected|for(i, 0, "3") { i }
+an Integer was expected|for(i, 0, 3, null) { i }
+the step of this range must be greater than 0|for(i, 0, 3, -1) { i }
+the step of this range must be greater than 0|for(i, 0, 0, 0) { i }
+the step of this range must be less than 0|for(i, 3, 0, 1) { i }
+there is no slot each|for(i in {}) { i }
+there is no slot each|for(i in 5) { i }
+there is no slot atPut|"a"[0] = "b"
+the standard concat is not supported yet|o: { concat: 1 }; "a".concat("b")
+this value cannot have new slots|Array.x: 1
+this value cannot have new slots|"a".x: 1
+this value cannot have new slots|r: Range(0, 1); r.x: 1
+a frozen object cannot change|Array.size = 1
+a frozen object cannot change|r: Range(0, 1); r.start = 1
+print of an object is not supported yet|print([1])
