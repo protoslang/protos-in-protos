@@ -22,8 +22,8 @@ LIBRARY ?=
 # The conformance tests of a copy of protoslang/protos, its directory
 # `protos/tests/conformance`, and the areas to run.
 CONFORMANCE ?=
-AREAS ?= boolean/ bytes/ call/ collections/ control/ core-surface/ encoding/ equality/ error/ \
-	execution-context/ float/ future/ integer/ matching/ modules/ number/ numeric-conversion/ \
+AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encoding/ equality/ error/ \
+	execution-context/ float/ future/ group/ integer/ matching/ modules/ number/ numeric-conversion/ \
 	numeric-equality/ object/ object-structural/ reflection/ $(REGRESSIONS) string/ surface-sugar/ \
 	library/collections/array-parallel-
 

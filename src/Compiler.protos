@@ -27,7 +27,8 @@ Standard: import("./Standard.protos")
 Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
-Parallel: import("./Parallel.protos")
+Graphs: import("./Graphs.protos")
+Remotes: import("./Remotes.protos")
 Printer: import("./Printer.protos")
 Variables: import("./Variables.protos")
 
@@ -593,7 +594,7 @@ rules["Sequence"] = (node) => {
     }
 }
 
-// ---- Parallel ------------------------------------------------------------
+// ---- Other domains -------------------------------------------------------
 
 /// The modules of a worker, which has only `sources`, a Map from "owner:path" to a
 /// text, or null for a file that cannot be read. It calls `miss` with the key of
@@ -609,6 +610,9 @@ newWorkerLoader: (sources, miss) => {
     loader.sources = sources
     loader
 }
+
+/// The modules of an Actor, which has only `sources`.
+newLoaderOf: (sources) => newWorkerLoader(sources, (key) => { Error().signal() })
 
 /// Compiles the tree of a Closure of another domain, written in the file `path` of
 /// `owner`.
@@ -632,11 +636,12 @@ Standard.prelude.slots["import"] = Modules.importer
 
 // Programs share the prelude, so it is frozen.
 Standard.prelude.slots.each((name, value) => { freeze(value) })
-freeze(Objects.bytes)
+others: [Objects.bytes, Remotes.actors, Remotes.groups, Remotes.operations]
+for(prototype in others) { freeze(prototype) }
 freeze(Standard.prelude)
 
-Parallel.register(Standard.prelude)
-Parallel.register(Objects.bytes)
+Graphs.register(Standard.prelude)
+for(prototype in others) { Graphs.register(prototype) }
 Standard.facilities.each((path, facilities) => {
-    facilities.each((name, facility) => { Parallel.register(facility) })
+    facilities.each((name, facility) => { Graphs.register(facility) })
 })

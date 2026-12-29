@@ -18,7 +18,8 @@
 //! A module is a record:
 //!
 //!     loader    what `newLoader` answers
-//!     owner     "program" or "std"
+//!     owner     "program", "std", or "modules" for a file that a program names
+//!               without a path, which its reader finds
 //!     path      its file inside the owner, such as "lib/Names.protos"
 //!     instance  what `import` answers
 //!     body      the context of its body. It is the instance in a SOURCE, and a
@@ -30,12 +31,14 @@ Objects: import("./Objects.protos")
 
 /// The modules of one run of a program. `readSource(owner, path)` answers the
 /// text of a file or signals an Error, and `runBody(module, text)` runs it. `sources`
-/// has the texts that were read, by the same key as `modules`.
+/// has the texts that were read, by the same key as `modules`, or null for a file that
+/// cannot be read.
 newLoader: (readSource, runBody) => ({
     read: readSource
     run: runBody
     modules: %{}
     sources: %{}
+    scanned: %{}
 })
 
 /// For programs without modules.
@@ -99,6 +102,10 @@ resolve: (module, specifier) => {
         for(step in Text.split(name, "/")) { requireName(step) }
         return ["std", name + "/" + initializer]
     }
+    if(!Text.startsWith(specifier, ".")) {
+        requireName(specifier)
+        return ["modules", specifier + ".protos"]
+    }
     Objects.require(Text.startsWith(specifier, "./") || Text.startsWith(specifier, "../"))
     Objects.require(Text.endsWith(specifier, ".protos"))
     path: relativePath(module.path, specifier)
@@ -128,12 +135,51 @@ initialize: (module, body) => {
 /// Answers what `body` answers.
 start: (loader, path, body) => initialize(newModule(loader, "program", path), body)
 
+// Answers the text of a file, and keeps it.
+sourceOf: (loader, owner, path) => {
+    key: owner + ":" + path
+    if(!loader.sources.containsKey(key)) { loader.sources[key] = loader.read(owner, path) }
+    Objects.require(loader.sources[key] !== null)
+    loader.sources[key]
+}
+
+importStarts: ["import(\"", "import.resolve(\"", "Actor.spawn(\""]
+
+// The specifiers that a text imports with a literal. It does not parse the text, so
+// some can be in a comment or in a String.
+importedBy: (text) => {
+    specifiers: []
+    for(start in importStarts) {
+        for(rest in Arrays.drop(Text.split(text, start), 1)) {
+            specifiers = [...specifiers, Text.split(rest, "\"")[0]]
+        }
+    }
+    specifiers
+}
+
+/// Reads a file and those that it can import, directly or not, for an Actor. Those
+/// that cannot be read signal an Error only when they are imported.
+readImports: (loader, owner, path) => {
+    key: owner + ":" + path
+    if(loader.scanned.containsKey(key)) { return null }
+    loader.scanned[key] = true
+    text: Error.handle(() => sourceOf(loader, owner, path), (hostError) => null)
+    if(text === null) {
+        loader.sources[key] = null
+        return null
+    }
+    module: newModule(loader, owner, path)
+    for(specifier in importedBy(text)) {
+        place: Error.handle(() => resolve(module, specifier), (hostError) => null)
+        if(place !== null) { readImports(loader, place[0], place[1]) }
+    }
+}
+
 // Answers what `import` answers for a file.
 load: (loader, owner, path) => {
     key: owner + ":" + path
     if(!loader.modules.containsKey(key)) {
-        source: loader.read(owner, path)
-        loader.sources[key] = source
+        source: sourceOf(loader, owner, path)
         // Another task can import the module while `read` waits for its file.
         if(!loader.modules.containsKey(key)) {
             initialize(newModule(loader, owner, path), (created) => loader.run(created, source))

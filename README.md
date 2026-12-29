@@ -8,8 +8,8 @@ the compiler and the programs it compiles run on an existing Protos
 implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
-> modules of the Standard Library. Actors and input and output other than `print`
-> are missing. To use Protos, go to
+> modules of the Standard Library, and with Actors. Input and output other than
+> `print` are missing. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
@@ -29,8 +29,12 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Maps](src/Maps.protos), [Matching](src/Matching.protos) and
   [Errors](src/Errors.protos) implement what their names say.
 - [Futures](src/Futures.protos) gives each Future of the program one of the host.
-- [Parallel](src/Parallel.protos) runs `parallel` in another domain of the host, which
-  compiles again the Closures that it receives.
+- [Parallel](src/Parallel.protos) runs `parallel` in another domain of the host.
+- [Actors](src/Actors.protos) gives each Actor of the program one of the host. It
+  receives the texts of the files that its module imports with a literal, so it cannot
+  import another one, unless the program had read it.
+- [Graphs](src/Graphs.protos) copies the values that cross to them, and
+  [Remotes](src/Remotes.protos) has the references to Actors and Groups.
 - [Standard](src/Standard.protos) defines the standard behavior and the prelude.
 - [Modules](src/Modules.protos) finds and loads what a program imports.
 - [Printer](src/Printer.protos) shows values.

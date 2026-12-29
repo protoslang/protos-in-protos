@@ -59,6 +59,27 @@ cancelling: """
     })
     """ + "\n"
 
+// The module of the Actors.
+actorModule: """
+    counter: (start) => {
+        count: start
+        {
+            add: (n) => { count = count + n; count }
+            echo: (value) => value
+            me: () => Actor.current()
+            closure: () => (() => 1)
+            imported: () => import("./Other.protos").x
+            computed: (name) => import(name + ".protos").x
+            nested: () => Actor.spawn("./Other.protos", "make").request("x").value()
+            parallel: (n) => ((m) => m + 1).parallel(n).value()
+            fails: () => { fail() }
+            forever: () => { while(true) { (() => 0).future().value() } }
+        }
+    }
+    number: 3
+    notBehavior: () => 5
+    """
+
 tests: [
     Test("numbers and addition", () => {
         expect("42", 42)
@@ -1313,6 +1334,63 @@ tests: [
         imports("A: import(\"./lib/A.protos\"); A.x * 10 + A.run()", sources, 21)
         imports("(() => (() => import(\"./lib/A.protos\").x).parallel().value()).parallel().value()", sources, 2)
         importFails(Error, "(() => import(\"./None.protos\")).parallel().value()", sources)
+    }),
+    Test("Actors keep their state and answer in order", () => {
+        sources: %{
+            "program:Workers.protos": actorModule
+            "program:Other.protos": "x: 7; make: () => { { x: () => x } }"
+        }
+        make: "make: (n) => Actor.spawn(\"./Workers.protos\", \"counter\", n); "
+        imports(make + "a: make(5); a.send(\"add\", 2); a.request(\"add\", 3).value()", sources, 10)
+        imports(make + "a: make(1); b: make(2); a.request(\"add\", 1).value() * 10 + b.request(\"add\", 1).value()", sources, 23)
+        imports(make + "a: make(1); a.request(\"imported\").value() * 10 + a.request(\"nested\").value()", sources, 77)
+        imports(make + "a: make(1); a.request(\"computed\", \"./Other\").value()", sources, 7)
+        imports(make + "a: make(1); a.request(\"parallel\", 4).value()", sources, 5)
+        imports("a: Actor.spawn(import.resolve(\"./Workers.protos\"), \"counter\", 5); a.request(\"add\", 1).value()", sources, 6)
+    }),
+    Test("messages to Actors are copies, and references keep their identity", () => {
+        sources: %{ "program:Workers.protos": actorModule }
+        run: (source, expected) => {
+            imports("a: Actor.spawn(\"./Workers.protos\", \"counter\", 1); echo: (v) => a.request(\"echo\", v).value(); " + source, sources, expected)
+        }
+        run("v: [1]; f: a.request(\"echo\", v); v[0] = 2; f.value()[0]", 1)
+        run("v: {}; r: echo([v, v]); (r[0] === r[1]) && (r[0] !== v)", true)
+        run("f: a.request(\"echo\", [1]); f.value() === f.value()", true)
+        run("f: a.request(\"echo\", [1]); Future.all(f, f).value()[1] === f.value()", true)
+        run("(echo(a) === a) && (echo({ x: [a] }).x[0] === a) && (a.request(\"me\").value() === a)", true)
+        run("me: Actor.current(); (echo(me) === me) && (me === Actor.current()) && (me !== a)", true)
+        run("g: Actor.group(a); (echo(g) === g) && (g !== Actor.group(a)) && (g.parent() !== a.parent())", true)
+        run("Actor.group(a).request(\"echo\", 4).value()", 4)
+        refused: (source) => run("NonTransferableValue.handle(() => { " + source + "; 1 }, (e) => 2)", 2)
+        refused("a.send(\"echo\", { f: () => 1 })")
+        refused("a.request(\"echo\", (() => 1).future())")
+        refused("a.request(\"echo\", import.resolve(\"./Workers.protos\"))")
+        refused("a.request(\"echo\", a.send(\"echo\", 1))")
+        refused("Actor.spawn(\"./Workers.protos\", \"counter\", () => 1)")
+        refused("a.request(\"closure\").value()")
+        run("NonParallelValue.handle(() => { ((r) => 1).parallel(a); 1 }, (e) => 2)", 2)
+    }),
+    Test("the life cycle of Actors", () => {
+        sources: %{ "program:Workers.protos": actorModule }
+        run: (source, expected) => {
+            imports("a: Actor.spawn(\"./Workers.protos\", \"counter\", 1); ends: (name) => { b: Actor.spawn(\"./Workers.protos\", name); b.termination().value() === b }; " + source, sources, expected)
+        }
+        run("t: a.termination(); (a.stop() === null) && (a.stop() === null) && (t.value() === a)", true)
+        run("RequestOutcomeUncertain.handle(() => a.request(\"fails\").value(), (e) => a.termination().value() === a)", true)
+        run("RequestOutcomeUncertain.handle(() => a.request(\"unknown\").value(), (e) => 2)", 2)
+        run("ends(\"none\") && ends(\"number\") && ends(\"notBehavior\")", true)
+        run("b: Actor.spawn(\"./None.protos\", \"counter\"); b.termination().value() === b", true)
+        run("Cancelled.handle(() => { f: a.request(\"forever\"); f.cancel(); f.value() }, (e) => 2)", 2)
+        run("o: a.send(\"add\", 1); a.request(\"add\", 1).value(); o.cancel()", false)
+        run("a.request(\"forever\"); 3", 3)
+        wrong: (source) => run("Error.handle(() => { " + source + "; 1 }, (e) => 2)", 2)
+        wrong("Actor.spawn(7, \"counter\")")
+        wrong("Actor.spawn(\"./Workers.protos\")")
+        wrong("a.request(7)")
+        wrong("Actor.group()")
+        wrong("Actor.group(a, 7)")
+        wrong("Actor.group(a).stop()")
+        wrong("a.x: 1")
     }),
     Test("print gives the host copies of Arrays and Maps", () => {
         shown: null

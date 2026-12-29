@@ -17,11 +17,13 @@
 //!
 //! Each Future of the program has a Future of the host in its `pending` slot. The
 //! host keeps its state, runs its task and suspends whoever waits for it. It has a
-//! value of the program, or the host Array that `Future.all` of the host creates.
+//! value of the program, or something that the host creates: the Array of
+//! `Future.all`, the reply of an Actor or a reference to one.
 
 Arrays: import("std:collections/array")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
+Remotes: import("./Remotes.protos")
 
 newFuture: (hostFuture) => {
     future: Objects.create(Objects.futures, null)
@@ -37,9 +39,17 @@ outcomeOf: (result) => {
     if(isFuture(result)) { result.pending } else { result }
 }
 
-// The value of the program for the one of a Future of the host. A host Array keeps
-// its Array of the program, because every observer must receive the same one.
+// The value of the program for the one of a Future of the host. A host Array and a
+// reply keep their value of the program, because every observer must receive the same
+// one. Converting the reply here needs no task, which would keep the program alive.
 programValueOf: (value) => {
+    if(Remotes.isKnown(value)) { return Remotes.known[value] }
+    if(Objects.isObject(value) && value.hasSlot("reply")) {
+        if(!value.hasSlot("converted")) {
+            value.converted: import("./Graphs.protos").decode(value.reply, null)[0]
+        }
+        return value.converted
+    }
     if(!Array.recognizes(value)) { return value }
     if(!value.hasSlot("converted")) {
         value.converted: Objects.newArray(Objects.arrays, Arrays.map(value, (element) => programValueOf(element)))

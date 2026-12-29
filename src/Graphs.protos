@@ -1,0 +1,230 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Graphs of values that cross to another domain of the host: the worker of a
+//! `parallel`, or another Actor.
+//!
+//! A graph is `{ values, items, size }`, with a record in `items` for each object. A
+//! reference to an object is `{ standard, item }`: its position among the standard
+//! objects, which every domain has, or its position in `items`. Values that are not
+//! objects cross as they are.
+//!
+//! The host cannot take compiled code to another domain, because it loses what it
+//! captured. So a Closure crosses as its canonical tree, and is compiled again.
+
+Arrays: import("std:collections/array")
+Objects: import("./Objects.protos")
+Futures: import("./Futures.protos")
+Maps: import("./Maps.protos")
+Modules: import("./Modules.protos")
+Remotes: import("./Remotes.protos")
+
+// ---- Standard objects ----------------------------------------------------
+
+// The standard objects and the code of their Closures, by position, and the
+// position of each one. Every domain registers them in the same order.
+standardObjects: %{}
+objectPositions: IdentityMap()
+standardCodes: %{}
+codePositions: IdentityMap()
+
+/// Registers the standard object `value` and those that it reaches.
+register: (value) => {
+    if(!Objects.isObject(value) || objectPositions.containsKey(value)) { return null }
+    objectPositions[value] = standardObjects.size()
+    standardObjects[standardObjects.size()] = value
+    if(value.function !== null) {
+        codePositions[value.function.code] = standardCodes.size()
+        standardCodes[standardCodes.size()] = value.function.code
+    }
+    register(value.parent)
+    value.slots.each((name, stored) => { register(stored) })
+}
+
+// ---- Values that cross ---------------------------------------------------
+
+/// What may cross, besides plain data: Closures, resolved modules, and references to
+/// Actors and Groups. `errorPrototype` is what the host signals for anything else.
+newRules: (errorPrototype, admitsClosures, admitsModules, admitsRemotes) => ({
+    error: errorPrototype
+    closures: admitsClosures
+    modules: admitsModules
+    remotes: admitsRemotes
+})
+
+refuse: (rules) => {
+    occurrence: rules.error {}
+    occurrence.signal()
+}
+
+// Futures, contexts and the operations of `send` never cross.
+isTransferable: (object, rules) => {
+    if(object.function !== null) { return rules.closures }
+    if(Modules.isReference(object)) { return rules.modules }
+    if(Remotes.isRemote(object)) { return rules.remotes }
+    !(Futures.isFuture(object) || Remotes.isOperation(object) || Objects.delegatesTo(object, Objects.contexts))
+}
+
+newReference: (standardPosition, itemPosition) => ({
+    standard: standardPosition
+    item: itemPosition
+})
+
+// What a Closure runs: standard code, or a tree and the module where it is written.
+encodeCode: (code, rules) => {
+    if(code.native === null) {
+        return {
+            standard: null
+            tree: code.tree
+            owner: code.module.owner
+            path: code.module.path
+        }
+    }
+    if(!codePositions.containsKey(code)) { refuse(rules) }
+    { standard: codePositions[code] }
+}
+
+// A key keeps its hash, unless it depends on the identity of the object, which is
+// another one in each domain.
+encodeEntry: (entry, refer) => {
+    kept: null
+    if(Objects.isObject(entry.key) && (entry.hash != entry.key.hash())) { kept = entry.hash }
+    {
+        key: refer(entry.key)
+        hash: kept
+        value: refer(entry.value)
+    }
+}
+
+encodeObject: (object, refer, rules) => {
+    slotReferences: %{}
+    object.slots.each((name, value) => { slotReferences[name] = refer(value) })
+    elementReferences: null
+    if(object.elements !== null) { elementReferences = Arrays.map(object.elements, refer) }
+    sentCode: null
+    if(object.function !== null) { sentCode = encodeCode(object.function.code, rules) }
+    sentEntries: null
+    byIdentity: false
+    if(object.keyed !== null) {
+        byIdentity = object.keyed.identity
+        sentEntries = Arrays.map(Maps.entriesOf(object), (entry) => encodeEntry(entry, refer))
+    }
+    remoteReference: null
+    if(Remotes.isRemote(object)) { remoteReference = object.remote }
+    modulePlace: null
+    if(Modules.isReference(object)) { modulePlace = Arrays.drop(object.target, 1) }
+    delegates: object.hasSlot("value")
+    hostDelegate: null
+    if(delegates) { hostDelegate = object.slotValue("value") }
+    {
+        parent: refer(object.parent)
+        slots: slotReferences
+        code: sentCode
+        elements: elementReferences
+        octets: object.octets
+        entries: sentEntries
+        identity: byIdentity
+        state: object.state
+        hasDelegate: delegates
+        delegate: hostDelegate
+        remote: remoteReference
+        module: modulePlace
+    }
+}
+
+/// Answers the graph of a host Array of values. Signals the Error of `rules` when one
+/// cannot cross.
+encode: (roots, rules) => {
+    found: %{}
+    positions: IdentityMap()
+    referObject: (object) => {
+        if(objectPositions.containsKey(object)) {
+            newReference(objectPositions[object], null)
+        } else {
+            if(!positions.containsKey(object)) {
+                if(!isTransferable(object, rules)) { refuse(rules) }
+                positions[object] = found.size()
+                found[found.size()] = object
+            }
+            newReference(null, positions[object])
+        }
+    }
+    refer: (value) => { if(Objects.isObject(value)) { referObject(value) } else { value } }
+    references: Arrays.map(roots, refer)
+    encoded: %{}
+    while(encoded.size() < found.size()) {
+        encoded[encoded.size()] = encodeObject(found[encoded.size()], refer, rules)
+    }
+    {
+        values: references
+        items: encoded
+        size: encoded.size()
+    }
+}
+
+/// Answers the values of a graph, as new objects. `loader` has the modules that its
+/// Closures and resolved modules name. It is null when the graph has none.
+decode: (graph, loader) => {
+    objects: %{}
+    find: (reference) => {
+        if(Objects.isObject(reference)) {
+            if(reference.item === null) { standardObjects[reference.standard] } else { objects[reference.item] }
+        } else {
+            reference
+        }
+    }
+    for(position, 0, graph.size) {
+        remote: graph.items[position].remote
+        if(remote === null) {
+            objects[position] = Objects.create(null, null)
+        } else {
+            objects[position] = Remotes.objectOf(remote, find(graph.items[position].parent))
+        }
+    }
+    for(position, 0, graph.size) {
+        item: graph.items[position]
+        if(item.remote === null) { decodeObject(item, objects[position], find, loader) }
+    }
+    Arrays.map(graph.values, find)
+}
+
+decodeObject: (item, object, find, loader) => {
+    object.parent = find(item.parent)
+    if(item.hasDelegate) { object.value: item.delegate }
+    if(item.elements !== null) { object.elements = Arrays.map(item.elements, find) }
+    object.octets = item.octets
+    if(item.module !== null) { object.target: [loader, ...item.module] }
+    if(item.code !== null) { object.function = decodeCode(item.code, loader) }
+    if(item.entries !== null) {
+        object.keyed = Maps.newMap(Objects.maps, item.identity).keyed
+        for(entry in item.entries) {
+            key: find(entry.key)
+            hash: entry.hash
+            if(hash === null) { hash = key.hash() }
+            Maps.append(object, key, hash, find(entry.value))
+        }
+    }
+    item.slots.each((name, reference) => { Objects.createSlot(object, name, find(reference)) })
+    object.state = item.state
+}
+
+// A Closure that crosses loses what it captured and finds only the prelude.
+decodeCode: (sent, loader) => {
+    if(sent.standard === null) {
+        import("./Compiler.protos").compileProjected(sent.tree, loader, sent.owner, sent.path)
+    } else {
+        Objects.newFunction(standardCodes[sent.standard], null, null, null, null)
+    }
+}

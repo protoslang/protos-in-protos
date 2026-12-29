@@ -1,0 +1,60 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! References of the executed program to Actors and Groups, and the operations of
+//! `send`.
+//!
+//! An ActorRef or a GroupRef of the program has the one of the host in its `remote`
+//! slot. The host always gives the same one for the same Actor, and here each one
+//! has only one object, so both keep their identity.
+
+Objects: import("./Objects.protos")
+
+// The prototypes, which `Standard.protos` fills.
+actors: Objects.create(Objects.root, null)
+groups: Objects.create(Objects.root, null)
+operations: Objects.create(Objects.root, null)
+
+// From a reference of the host to the one of the program.
+known: IdentityMap()
+
+isRemote: (value) => Objects.isObject(value) && value.hasSlot("remote")
+
+isActor: (value) => isRemote(value) && (value.parent === actors)
+
+isGroup: (value) => isRemote(value) && (value.parent === groups)
+
+isOperation: (value) => Objects.isObject(value) && value.hasSlot("operation")
+
+/// Whether `value` is a reference of the host that the program already has.
+isKnown: (value) => Objects.isObject(value) && known.containsKey(value)
+
+/// The reference of the program for one of the host. `prototype` is `actors` or
+/// `groups`.
+objectOf: (hostReference, prototype) => {
+    if(!known.containsKey(hostReference)) {
+        object: Objects.create(prototype, null)
+        object.remote: hostReference
+        object.state = "frozen"
+        known[hostReference] = object
+    }
+    known[hostReference]
+}
+
+newOperation: (hostOperation) => {
+    object: Objects.create(operations, null)
+    object.operation: hostOperation
+    object
+}

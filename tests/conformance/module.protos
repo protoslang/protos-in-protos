@@ -34,7 +34,11 @@ arguments: process.args()
 directory: arguments[1] + "/"
 areas: Arrays.drop(arguments, 2)
 readText: Support.newReader(hostPaths)
-read: Support.newModuleReader(readText, directory, arguments[0])
+// The areas with a manifest of their own. Their tests name without a path the files
+// of their directory `modules`.
+suites: ["actor", "group"]
+area: ""
+read: Support.newModuleReader(readText, directory, arguments[0], () => directory + area + "/modules/")
 
 // Prints whether each test passes, with its name: all of them, or the one with the
 // name `ONLY`. Without a list of tests, it only prints the reason.
@@ -68,6 +72,7 @@ resultsOf: (path, only) => {
 
 // The tests of a file share its modules, so a test that fails runs again alone.
 runFile: (path) => {
+    area = Text.split(path, "/")[0]
     results: resultsOf(path, "null")
     failures: []
     for(result in results) {
@@ -83,8 +88,16 @@ runFile: (path) => {
     for(failure in failures) { show("    " + failure) }
 }
 
-for(line in Text.lines(readText(directory + "manifest.tsv"))) {
-    path: Text.split(line, "\t")[0]
+paths: []
+addPaths: (start) => {
+    for(line in Text.lines(readText(directory + start + "manifest.tsv"))) {
+        path: Text.split(line, "\t")[0]
+        if(Text.endsWith(path, ".protos")) { paths = [...paths, start + path] }
+    }
+}
+addPaths("")
+for(suite in suites) { addPaths(suite + "/") }
+for(path in paths) {
     if(Arrays.any(areas, (area) => Text.startsWith(path, area))) { runFile(path) }
 }
 show("passed " + Text.decimal(passed) + " of " + Text.decimal(total))

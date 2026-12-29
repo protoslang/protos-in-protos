@@ -26,6 +26,7 @@ Matching: import("./Matching.protos")
 Errors: import("./Errors.protos")
 Futures: import("./Futures.protos")
 Parallel: import("./Parallel.protos")
+Remotes: import("./Remotes.protos")
 
 isBoolean: (value) => (value === true) || (value === false)
 
@@ -239,6 +240,53 @@ Objects.createSlot(Objects.futures, "all", Objects.forwarding((receiver, packet)
 
 // Whether the `construct` of the collection `factory` admits `receiver`.
 isFactory: (receiver, factory) => Objects.isObject(receiver) && Objects.delegatesTo(receiver, factory)
+
+// ---- Actors --------------------------------------------------------------
+
+actor: Objects.create(Objects.root, null)
+
+// `Actors.protos` imports the compiler, so it is loaded when it is used.
+actorOperations: () => import("./Actors.protos")
+
+Objects.createSlot(actor, "spawn", Objects.forwarding((receiver, packet) => {
+    Objects.require((receiver === actor) && (packet.named === null) && (packet.module !== null))
+    Objects.require(packet.positional.size() >= 2)
+    (target, name): packet.positional
+    actorOperations().spawn(target, name, Arrays.drop(packet.positional, 2), packet.module)
+}))
+define(actor, (receiver) => receiver === actor, "current", 0, (receiver) => {
+    Remotes.objectOf(Actor.current(), Remotes.actors)
+})
+Objects.createSlot(actor, "group", Objects.forwarding((receiver, packet) => {
+    Objects.require((receiver === actor) && (packet.named === null))
+    actorOperations().group(packet.positional)
+}))
+
+// Defines a message whose first argument is the name of the one that it carries.
+carrier: (owner, accepts, name, behavior) => {
+    Objects.createSlot(owner, name, Objects.forwarding((receiver, packet) => {
+        Objects.require(accepts(receiver) && (packet.named === null) && (packet.positional.size() > 0))
+        behavior(receiver, packet.positional[0], Arrays.drop(packet.positional, 1))
+    }))
+}
+
+defineCarriers: (owner, accepts) => {
+    carrier(owner, accepts, "send", (receiver, name, values) => actorOperations().send(receiver, name, values))
+    carrier(owner, accepts, "request", (receiver, name, values) => {
+        actorOperations().request(receiver, name, values)
+    })
+}
+
+defineCarriers(Remotes.actors, Remotes.isActor)
+defineCarriers(Remotes.groups, Remotes.isGroup)
+define(Remotes.actors, Remotes.isActor, "stop", 0, (receiver) => receiver.remote.stop())
+define(Remotes.actors, Remotes.isActor, "termination", 0, (receiver) => {
+    Futures.newFuture(receiver.remote.termination())
+})
+define(Remotes.operations, Remotes.isOperation, "cancel", 0, (receiver) => receiver.operation.cancel())
+define(Remotes.operations, Remotes.isOperation, "retry", 0, (receiver) => {
+    Remotes.newOperation(receiver.operation.retry())
+})
 
 // ---- Arrays --------------------------------------------------------------
 
@@ -654,6 +702,7 @@ prelude.slots["Float"] = Objects.floats
 prelude.slots["Complex"] = Objects.complexes
 prelude.slots["Error"] = Objects.errors
 prelude.slots["Future"] = Objects.futures
+prelude.slots["Actor"] = actor
 
 defineError: (name, parent, hostError) => {
     prelude.slots[name] = Objects.create(parent, null)

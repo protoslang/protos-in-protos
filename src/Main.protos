@@ -35,6 +35,7 @@ read: (owner, path) => {
     if(owner == "program") {
         readText(directory + path)
     } else {
+        if(owner != "std") { Error().signal() }
         readText(arguments[1] + "/" + path)
     }
 }

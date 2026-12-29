@@ -34,8 +34,10 @@ newSteps: (process, timing) => {
 newReader: (hostPaths) => ((path) => HostFiles.readText(hostPaths, path, Encoding.UTF8).value())
 
 /// Answers a `read` for `Compiler.run`. The files of the program are in
-/// `directory`, which ends in `/`.
-newModuleReader: (readText, directory, library) => ((owner, path) => {
+/// `directory`, which ends in `/`, and `modulesDirectory()` answers the one of the
+/// modules without a path.
+newModuleReader: (readText, directory, library, modulesDirectory: () => Error().signal()) => ((owner, path) => {
+    if(owner == "modules") { return readText(modulesDirectory() + path) }
     if(owner == "program") { readText(directory + path) } else { readText(library + "/" + path) }
 })
 

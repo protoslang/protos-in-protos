@@ -15,193 +15,19 @@
 // the specific language governing rights and limitations under the License.
 //! `parallel` of the executed program, which uses the one of the host.
 //!
-//! The host cannot take compiled code to another domain, because it loses what it
-//! captured. So the Closures cross as their canonical tree, and the worker loads
-//! this compiler and compiles them again.
-//!
-//! Values cross as a graph `{ values, items, size }` with a record in `items` for
-//! each object. A reference to an object is `{ standard, item }`: its position among
-//! the standard objects, which every domain has, or its position in `items`. Values
-//! that are not objects cross as they are.
+//! The Closure and its arguments cross as a graph of `Graphs.protos`. The worker loads
+//! this compiler and compiles the Closures again.
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
-Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
 Errors: import("./Errors.protos")
 Futures: import("./Futures.protos")
-Maps: import("./Maps.protos")
+Graphs: import("./Graphs.protos")
+Objects: import("./Objects.protos")
 
-// ---- Standard objects ----------------------------------------------------
-
-// The standard objects and the code of their Closures, by position, and the
-// position of each one. Every domain registers them in the same order.
-standardObjects: %{}
-objectPositions: IdentityMap()
-standardCodes: %{}
-codePositions: IdentityMap()
-
-/// Registers the standard object `value` and those that it reaches.
-register: (value) => {
-    if(!Objects.isObject(value) || objectPositions.containsKey(value)) { return null }
-    objectPositions[value] = standardObjects.size()
-    standardObjects[standardObjects.size()] = value
-    if(value.function !== null) {
-        codePositions[value.function.code] = standardCodes.size()
-        standardCodes[standardCodes.size()] = value.function.code
-    }
-    register(value.parent)
-    value.slots.each((name, stored) => { register(stored) })
-}
-
-// ---- Values that cross ---------------------------------------------------
-
-reject: () => {
-    occurrence: NonParallelValue {}
-    occurrence.signal()
-}
-
-// Futures, resolved modules and contexts cannot cross.
-requireTransferable: (object) => {
-    if(Futures.isFuture(object) || object.hasSlot("target") || Objects.delegatesTo(object, Objects.contexts)) {
-        reject()
-    }
-}
-
-newReference: (standardPosition, itemPosition) => ({
-    standard: standardPosition
-    item: itemPosition
-})
-
-// What a Closure runs: standard code, or a tree and the module where it is written.
-encodeCode: (code) => {
-    if(code.native === null) {
-        return {
-            standard: null
-            tree: code.tree
-            owner: code.module.owner
-            path: code.module.path
-        }
-    }
-    if(!codePositions.containsKey(code)) { reject() }
-    { standard: codePositions[code] }
-}
-
-// A key keeps its hash, unless it depends on the identity of the object, which is
-// another one in each domain.
-encodeEntry: (entry, refer) => {
-    kept: null
-    if(Objects.isObject(entry.key) && (entry.hash != entry.key.hash())) { kept = entry.hash }
-    {
-        key: refer(entry.key)
-        hash: kept
-        value: refer(entry.value)
-    }
-}
-
-encodeObject: (object, refer) => {
-    slotReferences: %{}
-    object.slots.each((name, value) => { slotReferences[name] = refer(value) })
-    elementReferences: null
-    if(object.elements !== null) { elementReferences = Arrays.map(object.elements, refer) }
-    sentCode: null
-    if(object.function !== null) { sentCode = encodeCode(object.function.code) }
-    sentEntries: null
-    byIdentity: false
-    if(object.keyed !== null) {
-        byIdentity = object.keyed.identity
-        sentEntries = Arrays.map(Maps.entriesOf(object), (entry) => encodeEntry(entry, refer))
-    }
-    delegates: object.hasSlot("value")
-    hostDelegate: null
-    if(delegates) { hostDelegate = object.slotValue("value") }
-    {
-        parent: refer(object.parent)
-        slots: slotReferences
-        code: sentCode
-        elements: elementReferences
-        octets: object.octets
-        entries: sentEntries
-        identity: byIdentity
-        state: object.state
-        hasDelegate: delegates
-        delegate: hostDelegate
-    }
-}
-
-/// Answers the graph of a host Array of values. Signals `NonParallelValue` when one
-/// cannot cross.
-encode: (roots) => {
-    found: %{}
-    positions: IdentityMap()
-    referObject: (object) => {
-        if(objectPositions.containsKey(object)) {
-            newReference(objectPositions[object], null)
-        } else {
-            if(!positions.containsKey(object)) {
-                requireTransferable(object)
-                positions[object] = found.size()
-                found[found.size()] = object
-            }
-            newReference(null, positions[object])
-        }
-    }
-    refer: (value) => { if(Objects.isObject(value)) { referObject(value) } else { value } }
-    references: Arrays.map(roots, refer)
-    encoded: %{}
-    while(encoded.size() < found.size()) {
-        encoded[encoded.size()] = encodeObject(found[encoded.size()], refer)
-    }
-    {
-        values: references
-        items: encoded
-        size: encoded.size()
-    }
-}
-
-/// Answers the values of a graph, as new objects. `loader` has the modules that its
-/// Closures import.
-decode: (graph, loader) => {
-    objects: %{}
-    for(position, 0, graph.size) { objects[position] = Objects.create(null, null) }
-    find: (reference) => {
-        if(Objects.isObject(reference)) {
-            if(reference.item === null) { standardObjects[reference.standard] } else { objects[reference.item] }
-        } else {
-            reference
-        }
-    }
-    for(position, 0, graph.size) { decodeObject(graph.items[position], objects[position], find, loader) }
-    Arrays.map(graph.values, find)
-}
-
-decodeObject: (item, object, find, loader) => {
-    object.parent = find(item.parent)
-    if(item.hasDelegate) { object.value: item.delegate }
-    if(item.elements !== null) { object.elements = Arrays.map(item.elements, find) }
-    object.octets = item.octets
-    if(item.code !== null) { object.function = decodeCode(item.code, loader) }
-    if(item.entries !== null) {
-        object.keyed = Maps.newMap(Objects.maps, item.identity).keyed
-        for(entry in item.entries) {
-            key: find(entry.key)
-            hash: entry.hash
-            if(hash === null) { hash = key.hash() }
-            Maps.append(object, key, hash, find(entry.value))
-        }
-    }
-    item.slots.each((name, reference) => { Objects.createSlot(object, name, find(reference)) })
-    object.state = item.state
-}
-
-// A Closure that crosses loses what it captured and finds only the prelude.
-decodeCode: (sent, loader) => {
-    if(sent.standard === null) {
-        import("./Compiler.protos").compileProjected(sent.tree, loader, sent.owner, sent.path)
-    } else {
-        Objects.newFunction(standardCodes[sent.standard], null, null, null, null)
-    }
-}
+// Neither an ActorRef nor a resolved module crosses.
+rules: Graphs.newRules(NonParallelValue, true, false, false)
 
 // ---- The worker ----------------------------------------------------------
 
@@ -213,14 +39,14 @@ work: (payload) => {
     loader: import("./Compiler.protos").newWorkerLoader(payload.sources, (key) => { needed = key })
     signaled: false
     result: Error.handle(() => {
-        values: decode(payload.graph, loader)
+        values: Graphs.decode(payload.graph, loader)
         Calls.execute(values[0], Calls.newPacket(Arrays.drop(values, 1), null, null))
     }, (hostError) => {
         signaled = true
         Errors.programErrorOf(hostError)
     })
     sent: null
-    if(needed === null) { sent = Error.handle(() => encode([result]), (hostError) => null) }
+    if(needed === null) { sent = Error.handle(() => Graphs.encode([result], rules), (hostError) => null) }
     {
         missing: needed
         failed: signaled
@@ -247,7 +73,7 @@ start: (closure, arguments, module) => {
     Objects.require(origin !== null)
     loader: origin.loader
     payload: {
-        graph: encode([closure, ...arguments])
+        graph: Graphs.encode([closure, ...arguments], rules)
         sources: loader.sources
     }
     running: job.parallel(payload)
@@ -260,8 +86,8 @@ start: (closure, arguments, module) => {
             running = job.parallel(payload)
             outcome = running.value()
         }
-        if(outcome.graph === null) { reject() }
-        result: decode(outcome.graph, loader)[0]
+        if(outcome.graph === null) { Graphs.refuse(rules) }
+        result: Graphs.decode(outcome.graph, loader)[0]
         if(outcome.failed) { Errors.signal(result) }
         result
     }
