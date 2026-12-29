@@ -1244,6 +1244,24 @@ tests: [
         fails(Error, "(1 / 2).x: 1")
         fails(Error, "(1 / 2)()")
     }),
+    Test("an extracted Closure has a copy of the slots and the state", () => {
+        expect("f: () => this.x; f.note: 7; o: { x: 1; m: f }; g: o.m; (g.note == 7) && (g() == 1) && (g !== o.m)", true)
+        expect("f: () => 1; f.note: 7; o: { m: f }; g: o.m; g.note = 8; g.other: 1; (f.note == 7) && !f.hasSlot(\"other\")", true)
+        expect("f: () => 1; f.note: 7; o: { m: f }; g: o.m; f.note = 8; g.note", 7)
+        expect("e: (n) => \"borrowed \" + n; e.owning: (n) => \"owned \" + n; s: { open: e }; s.open.owning(\"file\")", "owned file")
+        expect("f: () => 1; f.call: () => 2; o: { m: f }; g: o.m; (o.m() == 1) && (g() == 2)", true)
+        fails(Error, "f: () => 1; f.freeze(); o: { m: f }; g: o.m; g.note: 1")
+        fails(Error, "f: () => 1; f.note: 7; f.freeze(); o: { m: f }; g: o.m; g.note = 1")
+        expect("f: () => 1; f.note: 7; f.close(); o: { m: f }; g: o.m; g.note = 1; g.note", 1)
+    }),
+    Test("the collection factories require a receiver that delegates to them", () => {
+        for(factory in ["Array", "Map", "IdentityMap", "Encoding.UTF8.encode(\"\").parent()"]) {
+            source: "F: " + factory + "; c: F.slotValue(\"construct\"); "
+            fails(Error, source + "o: { construct: c }; o()")
+            expect(source + "A: F {}; B: A { construct: c }; b: B(); (b.parent() === B) && (b.size() == 0)", true)
+        }
+        fails(Error, "o: Array { construct: Map.slotValue(\"construct\") }; o()")
+    }),
     Test("print gives the host copies of Arrays and Maps", () => {
         shown: null
         show: (source) => { Compiler.run(source, (value) => { shown = value }) }

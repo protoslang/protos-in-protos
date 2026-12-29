@@ -232,6 +232,9 @@ Objects.createSlot(Objects.futures, "all", Objects.forwarding((receiver, packet)
     Futures.all(packet.positional)
 }))
 
+// Whether the `construct` of the collection `factory` admits `receiver`.
+isFactory: (receiver, factory) => Objects.isObject(receiver) && Objects.delegatesTo(receiver, factory)
+
 // ---- Arrays --------------------------------------------------------------
 
 array: (name, count, behavior) => {
@@ -239,7 +242,7 @@ array: (name, count, behavior) => {
 }
 
 Objects.createSlot(Objects.arrays, "construct", Objects.forwarding((receiver, packet) => {
-    Objects.require(Objects.isObject(receiver) && (packet.named === null))
+    Objects.require(isFactory(receiver, Objects.arrays) && (packet.named === null))
     Objects.newArray(receiver, [...packet.positional])
 }))
 
@@ -265,7 +268,7 @@ octets: (name, count, behavior) => {
     define(Objects.bytes, Objects.isBytes, name, count, behavior)
 }
 
-define(Objects.bytes, Objects.isObject, "construct", 0, (receiver) => {
+define(Objects.bytes, (receiver) => isFactory(receiver, Objects.bytes), "construct", 0, (receiver) => {
     Objects.newBytes(receiver, Encoding.UTF8.encode(""))
 })
 
@@ -329,7 +332,9 @@ encoding("decode", (receiver, bytes) => {
 defineMap: (owner, accepts, byIdentity) => {
     map: (name, count, behavior) => { define(owner, accepts, name, count, behavior) }
 
-    define(owner, Objects.isObject, "construct", 0, (receiver) => Maps.newMap(receiver, byIdentity))
+    define(owner, (receiver) => isFactory(receiver, owner), "construct", 0, (receiver) => {
+        Maps.newMap(receiver, byIdentity)
+    })
     map("size", 0, (receiver) => receiver.keyed.entries.size())
     map("containsKey", 1, (receiver, key) => Maps.find(receiver, key) !== null)
     map("at", 1, (receiver, key) => {

@@ -99,6 +99,13 @@ isObject: (value) => !(
     Float.recognizes(value) || Fraction.recognizes(value) || Complex.recognizes(value)
 )
 
+/// Whether the object `value` is `prototype` or delegates to it.
+delegatesTo: (value, prototype) => {
+    ancestor: value
+    while((ancestor !== null) && (ancestor !== prototype)) { ancestor = ancestor.parent }
+    ancestor !== null
+}
+
 isClosure: (value) => isObject(value) && (value.function !== null)
 
 isArray: (value) => isObject(value) && (value.elements !== null)
@@ -177,16 +184,23 @@ ownerFor: (receiver, name) => {
 }
 
 /// Reads a member. A Closure is bound to `receiver`, but it keeps the return
-/// home it captured, if any.
+/// home it captured, if any. The new Closure has its own copy of the slots, and the
+/// same state.
 read: (receiver, name) => {
     owner: ownerFor(receiver, name)
     if(owner === null) { signalMissing() }
     value: owner.slots[name]
     if(isClosure(value)) {
         original: value.function
-        create(root, newFunction(
+        extracted: create(root, newFunction(
             original.code, original.scope, receiver, owner, original.slotValue("home")
         ))
+        // The names already went through `createSlot` in a Closure.
+        if(value.slots.size() != 0) {
+            value.slots.each((slot, stored) => { extracted.slots[slot] = stored })
+        }
+        extracted.state = value.state
+        extracted
     } else {
         value
     }
