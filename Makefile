@@ -53,7 +53,7 @@ test-native-rejected:
 	$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl)
 
 test-native-same-%:
 	$(MAKE) native PROGRAM=tests/$*.protos

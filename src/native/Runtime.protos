@@ -33,8 +33,16 @@
 //! remember where a slot is look for it again. The address of the message for a missing
 //! slot is also the name of the slot.
 //!
-//! Every object comes from `@allocate`. A function that fails stores the message in
-//! `@failure`, and answers 0 or false.
+//! Every object comes from `@allocate`.
+//!
+//! A function that is left answers 0 or false, after storing in `@destination` who stops
+//! that, and in `@carried` what it receives: for `^`, the context of the function that
+//! returns and its value, and for an Error, its handler in `Prelude.protos`, or null, and
+//! the Error. The second word of that context is 0 when the function has ended.
+//!
+//! A `%Failure` has the prototype of the Error of a failure, and then its message. The
+//! prototype is 0 for what is missing in this compiler, which ends the program. The Error
+//! keeps the address of its failure in a slot that no program can name.
 
 text: """
     %Object = type { ptr, ptr, i64, ptr }
@@ -51,12 +59,15 @@ text: """
     ; map, epoch, owner (0 for the receiver), index
     %Step = type { ptr, ptr }
     ; map, map with the new slot
+    %Failure = type { i64 }
+    ; prototype
 
-    @object_map = internal constant %Map { i64 0, i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @object_map = internal global %Map { i64 0, i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
     @empty_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr null }
     @array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 3, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @error_map = internal global %Map { i64 ptrtoint (ptr @error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @string_map = internal constant %Map { i64 ptrtoint (ptr @string to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
     @object = internal global %Object { ptr @object_map, ptr null, i64 0, ptr @empty_map }
     @null = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
@@ -67,21 +78,32 @@ text: """
     @string = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @inverted_range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @error = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr @error_map }
+    @slot_not_found = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @invalid_return = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @invalid_super = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @epoch = internal global i64 1
-    @failure = internal global ptr null
+    @destination = internal global i64 0
+    @carried = internal global i64 0
+    @failure_step = internal global %Step zeroinitializer
     @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
     @null_text = private constant [5 x i8] c"null\\00"
     @true_text = private constant [5 x i8] c"true\\00"
     @false_text = private constant [6 x i8] c"false\\00"
-    @print_message = private constant [40 x i8] c"print of an object is not supported yet\\00"
-    @call_message = private constant [40 x i8] c"calling this value is not supported yet\\00"
-    @fixed_message = private constant [33 x i8] c"this value cannot have new slots\\00"
-    @frozen_message = private constant [30 x i8] c"a frozen object cannot change\\00"
-    @array_message = private constant [22 x i8] c"an Array was expected\\00"
-    @string_message = private constant [22 x i8] c"a String was expected\\00"
-    @join_message = private constant [42 x i8] c"two Integers or two Strings were expected\\00"
-    @exists_message = private constant [24 x i8] c"the slot already exists\\00"
-    @memory_message = private constant [18 x i8] c"no memory is left\\00"
+    @print_message = private constant { %Failure, [40 x i8] } { %Failure { i64 0 }, [40 x i8] c"print of an object is not supported yet\\00" }
+    @call_message = private constant { %Failure, [40 x i8] } { %Failure { i64 0 }, [40 x i8] c"calling this value is not supported yet\\00" }
+    @fixed_message = private constant { %Failure, [33 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [33 x i8] c"this value cannot have new slots\\00" }
+    @frozen_message = private constant { %Failure, [30 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [30 x i8] c"a frozen object cannot change\\00" }
+    @array_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"an Array was expected\\00" }
+    @string_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a String was expected\\00" }
+    @join_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"two Integers or two Strings were expected\\00" }
+    @exists_message = private constant { %Failure, [24 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [24 x i8] c"the slot already exists\\00" }
+    @memory_message = private constant { %Failure, [18 x i8] } { %Failure { i64 0 }, [18 x i8] c"no memory is left\\00" }
+    @value_message = private constant { %Failure, [28 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [28 x i8] c"this value cannot be called\\00" }
+    @method_message = private constant { %Failure, [48 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [48 x i8] c"only a slot with a Closure can answer a message\\00" }
+    @plus_message = private constant { %Failure, [19 x i8] } { %Failure { i64 ptrtoint (ptr @slot_not_found to i64) }, [19 x i8] c"there is no slot +\\00" }
+    @return_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @invalid_return to i64) }, [46 x i8] c"the function that this returns from has ended\\00" }
+    @signal_message = private constant { %Failure, [40 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [40 x i8] c"nothing handled an Error of the program\\00" }
     @failure_format = private constant [11 x i8] c"Error: %s\\0A\\00"
     !0 = !{!"branch_weights", i32 100000, i32 1}
 
@@ -112,9 +134,77 @@ text: """
     done:
       ret ptr %memory
     full:
-      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr @memory_message)
+      call void @stop(ptr @memory_message)
+      unreachable
+    }
+
+    define internal void @show(ptr %failure) {
+      %message = getelementptr %Failure, ptr %failure, i32 1
+      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr %message)
+      ret void
+    }
+
+    ; Ends the program, whatever handlers it has.
+    define internal void @stop(ptr %failure) cold noreturn {
+      call void @show(ptr %failure)
       call void @exit(i32 1)
       unreachable
+    }
+
+    define internal void @fail(ptr %failure) cold {
+      %prototype = load i64, ptr %failure
+      call void @fail_as(ptr %failure, i64 %prototype)
+      ret void
+    }
+
+    ; Signals a new Error with this prototype. `@signal` is that of the prelude.
+    define internal void @fail_as(ptr %failure, i64 %prototype) cold {
+      %category = load i64, ptr %failure
+      %missing = icmp eq i64 %category, 0
+      br i1 %missing, label %limit, label %error
+    limit:
+      call void @stop(ptr %failure)
+      unreachable
+    error:
+      %new = call i64 @new_object(i64 %prototype, i64 1)
+      %word = ptrtoint ptr %failure to i64
+      call i1 @create(ptr @failure_step, i64 %new, ptr @failure_step, i64 %word)
+      call void @signal(i64 %new)
+      ret void
+    }
+
+    ; Fails because an operation on Integers received `receiver` and another value.
+    define internal void @reject(i64 %receiver, ptr %missing, ptr %failure) cold {
+      %bit = and i64 %receiver, 1
+      %integer = icmp ne i64 %bit, 0
+      %reason = select i1 %integer, ptr %failure, ptr %missing
+      call void @fail(ptr %reason)
+      ret void
+    }
+
+    ; Leaves the functions that are running, up to `destination`.
+    define internal i64 @leave(i64 %destination, i64 %value) {
+      store i64 %destination, ptr @destination
+      store i64 %value, ptr @carried
+      ret i64 0
+    }
+
+    ; Leaves them up to the one whose context is `home`, if it has not ended.
+    define internal void @return_to(i64 %home, i64 %value) {
+      %none = icmp eq i64 %home, 0
+      br i1 %none, label %ended, label %context
+    context:
+      %address = inttoptr i64 %home to ptr
+      %place = getelementptr i64, ptr %address, i64 1
+      %state = load i64, ptr %place
+      %over = icmp eq i64 %state, 0
+      br i1 %over, label %ended, label %active
+    active:
+      call i64 @leave(i64 %home, i64 %value)
+      ret void
+    ended:
+      call void @fail(ptr @return_message)
+      ret void
     }
 
     define internal ptr @map_of(i64 %word) {
@@ -210,7 +300,7 @@ text: """
       %absent = icmp eq i64 %owner, 0
       br i1 %absent, label %missing, label %found
     missing:
-      store ptr %name, ptr @failure
+      call void @fail(ptr %name)
       ret i1 false
     found:
       %own = icmp eq i64 %owner, %receiver
@@ -226,14 +316,14 @@ text: """
       %absent = icmp slt i64 %index, 0
       br i1 %absent, label %missing, label %found
     missing:
-      store ptr %name, ptr @failure
+      call void @fail_as(ptr %name, i64 ptrtoint (ptr @error to i64))
       ret i1 false
     found:
       %kind = call i64 @kind_of(i64 %receiver)
       %frozen = icmp eq i64 %kind, 2
       br i1 %frozen, label %reject, label %open
     reject:
-      store ptr @frozen_message, ptr @failure
+      call void @fail(ptr @frozen_message)
       ret i1 false
     open:
       %done = call i1 @remember(ptr %site, i64 %receiver, i64 0, i64 %index)
@@ -250,7 +340,7 @@ text: """
       %absent = icmp eq i64 %owner, 0
       br i1 %absent, label %missing, label %found
     missing:
-      store ptr %name, ptr @failure
+      call void @fail(ptr %name)
       ret i1 false
     found:
       %done = call i1 @remember(ptr %site, i64 %home, i64 %owner, i64 %index)
@@ -393,7 +483,7 @@ text: """
       %fixed = icmp eq i64 %kind, 2
       br i1 %fixed, label %reject, label %open
     reject:
-      store ptr @fixed_message, ptr @failure
+      call void @fail(ptr @fixed_message)
       ret i1 false
     open:
       %object = inttoptr i64 %word to ptr
@@ -409,7 +499,7 @@ text: """
       %present = icmp sge i64 %index, 0
       br i1 %present, label %exists, label %extend
     exists:
-      store ptr @exists_message, ptr @failure
+      call void @fail(ptr @exists_message)
       ret i1 false
     extend:
       %position = add i64 %count, 1
@@ -480,8 +570,9 @@ text: """
       ret i64 %value
     }
 
-    ; The Closure that a call of `target` runs, or 0. `name` is that of the slot `call`.
-    define internal i64 @callable(i64 %target, ptr %name) {
+    ; The Closure that a call of `target` runs, or 0, and whether it is a method, 1 or 0.
+    ; `name` is that of the slot `call`.
+    define internal {i64, i64} @callable(i64 %target, ptr %name) {
       %place = call {i64, i64} @lookup(i64 %target, ptr %name)
       %owner = extractvalue {i64, i64} %place, 0
       %absent = icmp eq i64 %owner, 0
@@ -489,9 +580,15 @@ text: """
     itself:
       %kind = call i64 @kind_of(i64 %target)
       %is_closure = icmp eq i64 %kind, 1
-      br i1 %is_closure, label %run, label %reject
+      br i1 %is_closure, label %run, label %other
     run:
-      ret i64 %target
+      %function = insertvalue {i64, i64} zeroinitializer, i64 %target, 0
+      ret {i64, i64} %function
+    other:
+      %constructs = call i1 @constructs(i64 %target)
+      %reason = select i1 %constructs, ptr @call_message, ptr @value_message
+      call void @fail(ptr %reason)
+      ret {i64, i64} zeroinitializer
     method:
       %value = call i64 @own(i64 %owner, ptr %name)
       %value_kind = call i64 @kind_of(i64 %value)
@@ -499,10 +596,28 @@ text: """
       br i1 %runs, label %bind, label %reject
     bind:
       %bound = call i64 @read(i64 %value, i64 %target, i64 %owner)
-      ret i64 %bound
+      %first = insertvalue {i64, i64} zeroinitializer, i64 %bound, 0
+      %answer = insertvalue {i64, i64} %first, i64 1, 1
+      ret {i64, i64} %answer
     reject:
-      store ptr @call_message, ptr @failure
-      ret i64 0
+      call void @fail(ptr @method_message)
+      ret {i64, i64} zeroinitializer
+    }
+
+    ; Whether calling an object without a slot `call` creates another one.
+    define internal i1 @constructs(i64 %word) {
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %value, label %object
+    value:
+      ret i1 false
+    object:
+      %map = call ptr @map_of(i64 %word)
+      %simple = icmp eq ptr %map, @value_map
+      %text = icmp eq ptr %map, @string_map
+      %fixed = or i1 %simple, %text
+      %constructs = xor i1 %fixed, true
+      ret i1 %constructs
     }
 
     ; Makes the slots of the object the last ones, without changes.
@@ -587,6 +702,40 @@ text: """
       ret i64 %word
     }
 
+    ; Whether `each` accepts the value, which is null or 0. `name` is that of the slot `call`.
+    define internal i64 @accept(i64 %word, ptr %name) {
+      %place = call {i64, i64} @lookup(i64 %word, ptr %name)
+      %owner = extractvalue {i64, i64} %place, 0
+      %absent = icmp eq i64 %owner, 0
+      br i1 %absent, label %accepted, label %check
+    check:
+      %value = call i64 @own(i64 %owner, ptr %name)
+      %kind = call i64 @kind_of(i64 %value)
+      %is_closure = icmp eq i64 %kind, 1
+      br i1 %is_closure, label %accepted, label %reject
+    accepted:
+      ret i64 ptrtoint (ptr @null to i64)
+    reject:
+      call void @fail(ptr @method_message)
+      ret i64 0
+    }
+
+    ; The parent of a value, or null. Integers and `Object` answer null.
+    define internal i64 @parent(i64 %word) {
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %none, label %object
+    object:
+      %map = call ptr @map_of(i64 %word)
+      %parent = load i64, ptr %map
+      %root = icmp eq i64 %parent, 0
+      br i1 %root, label %none, label %found
+    found:
+      ret i64 %parent
+    none:
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
     ; The functions from here to `@scalar` are for the prelude. The Integers that they
     ; receive and answer are those of the program. Only the ones that answer a size
     ; check the value, and only the prelude checks the positions.
@@ -604,7 +753,7 @@ text: """
       %integer = or i64 %twice, 1
       ret i64 %integer
     reject:
-      store ptr @array_message, ptr @failure
+      call void @fail(ptr @array_message)
       ret i64 0
     }
 
@@ -653,7 +802,7 @@ text: """
       %integer = or i64 %twice, 1
       ret i64 %integer
     reject:
-      store ptr @string_message, ptr @failure
+      call void @fail(ptr @string_message)
       ret i64 0
     }
 
@@ -720,7 +869,11 @@ text: """
       %both = and i1 %left_is_text, %right_is_text
       br i1 %both, label %strings, label %reject
     reject:
-      store ptr @join_message, ptr @failure
+      %left_bit = and i64 %left, 1
+      %left_is_integer = icmp ne i64 %left_bit, 0
+      %adds = or i1 %left_is_text, %left_is_integer
+      %reason = select i1 %adds, ptr @join_message, ptr @plus_message
+      call void @fail(ptr %reason)
       ret i64 0
     strings:
       %first = inttoptr i64 %left to ptr
@@ -828,7 +981,7 @@ text: """
       call i32 @puts(ptr @false_text)
       br label %done
     other:
-      store ptr @print_message, ptr @failure
+      call void @fail(ptr @print_message)
       ret i64 0
     done:
       ret i64 ptrtoint (ptr @null to i64)
@@ -843,8 +996,12 @@ text: """
     success:
       ret i32 0
     error:
-      %message = load ptr, ptr @failure
-      call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @failure_format, ptr %message)
+      %carried = load i64, ptr @carried
+      %known = call i64 @own(i64 %carried, ptr @failure_step)
+      %unknown = icmp eq i64 %known, 0
+      %found = inttoptr i64 %known to ptr
+      %failure = select i1 %unknown, ptr @signal_message, ptr %found
+      call void @show(ptr %failure)
       ret i32 1
     }
     """

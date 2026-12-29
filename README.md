@@ -56,7 +56,8 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 programs that run without Protos.
 [Runtime](src/native/Runtime.protos) is the IR that every program has: its objects
 and its memory. [Prelude](src/native/Prelude.protos) has the methods of Arrays,
-Strings and ranges, written in Protos and compiled with the program.
+Strings and ranges, and `signal`, `handle` and `ensure`, written in Protos and compiled
+with the program.
 
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> llc, cc -> executable
@@ -96,19 +97,26 @@ files, which manages the memory of the program. Only a part of Protos works:
 - Objects with any parent, and the creation, reading and assignment of their slots.
 - Messages, `this`, `super`, and methods read as values.
 - Closures anywhere, with the variables that they capture and slots of their own.
+- `^` and `return` in any function, also from the Closures inside it.
+- `Error`, `SlotNotFound`, `InvalidReturn`, `InvalidSuper` and the prototypes that the
+  program makes from them, with `signal` and `handle`, and `ensure`.
 
 The compiler rejects any other program. Maps, larger Integers, other numbers, their
-conversion to text, imports, `^`, also inside `for`, handling Errors, `context`,
-composition, spread in other calls, rest and default parameters, and the other standard
+conversion to text, imports, `^` outside a function, the other prototypes of Errors,
+`Error()`, `fail()`, `context`, composition, spread in other calls, rest and default parameters, and the other standard
 messages, such as `freeze`, `concat` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`.
 
-An Error ends the program with a message. Some come from what is missing: an Integer that
-does not fit, the module used as an object with `this`, and `Point()` to create an object
-that delegates to `Point`, unless it has its own `call`. That includes objects that
-delegate to `Array`. Spread needs that no variable of the program can hide `Array`. A recursion that is too deep ends
-the process without an Error.
+The program can handle the failures of the language, such as a slot that does not exist.
+An Error that nothing handles ends the program with a message, after its cleanups.
+
+What is missing also ends the program with a message when it runs, but no handler
+receives it and no cleanup runs: an Integer that does not fit, `print` of an object, the
+module used as an object with `this`, and `Point()` to create an object that delegates to
+`Point`, unless it has its own `call`. That includes objects that delegate to `Array`.
+Spread needs that no variable of the program can hide `Array`. A recursion that is too deep
+ends the process without an Error.
 
 ## Development
 
@@ -121,7 +129,8 @@ streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
 must end with an Error or use little memory. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
-`Strings.protos`, `Arrays.protos` and `Ranges.protos` measure what their names say.
+`Strings.protos`, `Arrays.protos`, `Ranges.protos`, `Returns.protos`, `Errors.protos` and
+`Cleanups.protos` measure what their names say.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

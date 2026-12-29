@@ -17,8 +17,13 @@
 //!
 //! A value is a 64-bit word. The Integer n is 2n+1, when it fits, and any other value
 //! is the address of its object, which is even. The word 0 is never a value: a function
-//! answers it when an Error leaves it, after storing the message, and its caller does
-//! the same. `Runtime.protos` describes the objects.
+//! answers it when `^` or an Error leaves it, after storing where that goes, and its
+//! caller does the same. `Runtime.protos` describes that and the objects.
+//!
+//! `^` is a normal return in the function that it returns from. When a Closure inside a
+//! function has a `^`, the function has a context, and its first variable, `^`, has the
+//! context of the function that they return from. A Closure called as a method returns
+//! from itself, so each call says whether it is one.
 //!
 //! A module variable is a global. The variables of functions and blocks are registers,
 //! except those that a Closure inside them uses, which are in a context: the address of
@@ -64,6 +69,9 @@ added: null
 // The names of the slots of the standard objects of the prelude.
 provided: null
 
+// Those of `Object`, which every value has, but only Closures understand.
+universal: null
+
 // Whether the prelude is being compiled, which can use the functions of the runtime.
 inPrelude: false
 
@@ -73,11 +81,15 @@ functions: null
 // The type of each global where the generated code remembers where a slot is.
 sites: null
 
-// The Error messages, with their positions.
+// The messages of failures, with their positions and the failures.
 messages: null
 
 // The String literals, with their positions.
 strings: null
+
+// How many module variables the prelude has, and the global with its function `signal`.
+hidden: 0
+signaler: null
 
 // How many arguments every function takes, after the number of those that it receives:
 // the most that the program declares or gives. A call gives `null` for the others, so both
@@ -101,17 +113,21 @@ compile: (source) => {
     messages = %{}
     strings = %{}
     width = 0
-    globals = %{}
+    globals = namesIn(prelude)
     created = %{}
     slots = %{}
     added = %{}
     survey(prelude)
     provided = %{}
+    universal = %{}
     slots.each((name, known) => { provided[name] = known })
     inPrelude = true
     compileFunction("@prelude", null, prelude)
+    signaler = globalOf("signal")
+    hidden = globals.size()
     inPrelude = false
     globals = namesIn(program)
+    created = %{}
     // The prelude creates slots only in its own objects.
     added = %{}
     survey(program)
@@ -138,6 +154,7 @@ children["Create"] = (node) => if(node.receiver === null) { [node.value] } else 
 children["Assign"] = children["Create"]
 children["AssignAt"] = (node) => [node.receiver, node.index, node.value]
 children["Spread"] = (node) => [node.expression]
+children["Return"] = (node) => [node.expression]
 children["Object"] = (node) => if(node.parent === null) { [node.body] } else { [node.parent, node.body] }
 children["Closure"] = (node) => [node.body]
 children["Sequence"] = (node) => node.expressions
@@ -170,11 +187,12 @@ runsInPlace: (node, block) => {
 }
 
 // Adds to `found` the names that the Closures inside `node` use. `captures` is whether
-// `node` is already inside one.
+// `node` is already inside one. A `^` uses the name `^`.
 findCaptured: (node, captures, found) => {
     if(captures && ((node.kind == "Lookup") || ((node.kind == "Assign") && (node.receiver === null)))) {
         found[node.name] = true
     }
+    if(captures && (node.kind == "Return")) { found["^"] = true }
     for(child in childrenOf(node)) {
         findCaptured(child, captures || ((child.kind == "Closure") && !runsInPlace(node, child)), found)
     }
@@ -187,6 +205,7 @@ nullWord: wordOf("@null")
 trueWord: wordOf("@true")
 falseWord: wordOf("@false")
 objectWord: wordOf("@object")
+errorWord: wordOf("@error")
 moduleWord: wordOf("@module")
 
 numbered: (prefix, number) => prefix + Text.decimal(number)
@@ -228,20 +247,46 @@ continueIf: (condition, label) => {
     startBlock(next)
 }
 
-// The global with a message.
-messageOf: (message) => {
-    if(!messages.containsKey(message)) { messages[message] = messages.size() }
-    numbered("@m", messages[message])
+// A failure: its message, and the word of the prototype of its Error. What is missing in
+// this compiler has "0", and ends the program.
+newFailure: (message, prototype) => ({
+    text: message
+    category: prototype
+})
+failure: (message) => newFailure(message, errorWord)
+limit: (message) => newFailure(message, "0")
+absent: (name) => newFailure("there is no slot " + name, wordOf("@slot_not_found"))
+
+// The position of a failure in `messages`.
+positionOf: (reason) => {
+    key: reason.category + reason.text
+    if(!messages.containsKey(key)) {
+        messages[key] = {
+            position: messages.size()
+            failure: reason
+        }
+    }
+    messages[key].position
 }
 
-// Continues only when `condition` is true, and otherwise an Error leaves the function.
-check: (condition, message) => {
-    messageOf(message)
-    current.failures[message] = messages[message]
-    continueIf(condition, numbered("fail", messages[message]))
+// The global with a failure.
+messageOf: (reason) => numbered("@m", positionOf(reason))
+
+// Continues only when `condition` is true, and otherwise a failure leaves the function.
+check: (condition, reason) => {
+    position: positionOf(reason)
+    current.failures[position] = "call void @fail(ptr " + messageOf(reason) + ")"
+    continueIf(condition, numbered("fail", position))
 }
 
-// Continues unless a function answered 0, because an Error left it.
+// The same, when the failure depends on the operands. `reject` is a call that signals it.
+checkOperands: (condition, reject) => {
+    label: newName("r")
+    current.rejections = [...current.rejections, label + ":", "  " + reject, "  br label %left"]
+    continueIf(condition, label)
+}
+
+// Continues unless a function answered 0, because it was left.
 continueWith: (word) => {
     continueIf(result("icmp ne i64 " + word + ", 0"), "left")
     word
@@ -255,13 +300,41 @@ moduleText: () => {
     for(index, 0, sites.size()) {
         texts = [...texts, numbered("@s", index) + " = internal global " + sites[index] + " zeroinitializer"]
     }
-    messages.each((message, position) => {
-        size: Text.decimal(Encoding.UTF8.encode(message).size() + 1)
-        texts = [...texts, numbered("@m", position) + " = private constant [" + size + " x i8] c\"" + message + "\\00\""]
+    for(index, 0, hidden) { texts = [...texts, numbered("@p", index) + " = internal global i64 0"] }
+    messages.each((key, message) => {
+        texts = [...texts, failureText(numbered("@m", message.position), message.failure)]
     })
     strings.each((text, position) => { texts = [...texts, stringText(numbered("@t", position), text)] })
     for(function in functions) { texts = [...texts, functionText(function)] }
+    texts = [...texts, signalText()]
     Text.join(texts, "\n") + "\n"
+}
+
+failureText: (name, reason) => {
+    type: "[" + Text.decimal(Encoding.UTF8.encode(reason.text).size() + 1) + " x i8]"
+    name + " = private constant { %Failure, " + type + " } { %Failure { i64 " + reason.category + " }, " +
+        type + " c\"" + reason.text + "\\00\" }"
+}
+
+// The function with which the runtime calls `signal` of the prelude.
+signalText: () => {
+    Text.join([
+        "define internal void @signal(i64 %error) {",
+        "  %word = load i64, ptr " + signaler,
+        "  %closure = inttoptr i64 %word to ptr",
+        "  %place = getelementptr %Closure, ptr %closure, i32 0, i32 1",
+        "  %code = load ptr, ptr %place",
+        callText("  call i64 %code", ["%word", moduleWord, "0", countWord(1, 0), "%error"]),
+        "  ret void",
+        "}"
+    ], "\n")
+}
+
+// Completes a call with the arguments that every function takes. The Closure, `this`, the
+// home and the number of arguments come first.
+callText: (text, given) => {
+    while(given.size() < width + 4) { given = [...given, nullWord] }
+    text + "(" + Text.join(Arrays.map(given, (word) => "i64 " + word), ", ") + ")"
 }
 
 // The definition of the object of a String literal.
@@ -296,28 +369,29 @@ functionText: (function) => {
         }
         function.lines[function.gathered] = Text.join(stored, "\n")
     }
-    for(call in function.calls) {
-        given: call.arguments
-        // The Closure, `this`, the home and the number of arguments come first.
-        while(given.size() < width + 4) { given = [...given, nullWord] }
-        words: Arrays.map(given, (word) => "i64 " + word)
-        function.lines[call.line] = call.text + "(" + Text.join(words, ", ") + ")"
-    }
-    ends: []
-    function.failures.each((message, position) => {
-        ends = [
-            ...ends,
-            numbered("fail", position) + ":",
-            numbered("  store ptr @m", position) + ", ptr @failure",
-            "  br label %left"
-        ]
+    for(call in function.calls) { function.lines[call.line] = callText(call.text, call.arguments) }
+    ends: function.rejections
+    function.failures.each((position, reject) => {
+        ends = [...ends, numbered("fail", position) + ":", "  " + reject, "  br label %left"]
     })
+    left: ["  ret i64 0"]
+    if(function.ending !== null) {
+        // What leaves this function can be a `^` that returns from it.
+        left = [
+            "  %destination = load i64, ptr @destination",
+            "  %arrives = icmp eq i64 %destination, " + function.identity,
+            "  %carried = load i64, ptr @carried",
+            "  %returned = select i1 %arrives, i64 %carried, i64 0",
+            "  " + function.ending,
+            "  ret i64 %returned"
+        ]
+    }
     Text.join([
         "define internal i64 " + function.name + "(" + Text.join(accepted, ", ") + ") {",
         ...function.lines,
         ...ends,
         "left:",
-        "  ret i64 0",
+        ...left,
         "}"
     ], "\n")
 }
@@ -344,6 +418,9 @@ compileFunction: (global, closure, body) => {
         calls: []
         gathered: null
         failures: %{}
+        rejections: []
+        identity: null
+        ending: null
     }
     functions = [...functions, function]
     current = function
@@ -355,16 +432,51 @@ compileFunction: (global, closure, body) => {
         if(withContext(captured) !== null) {
             emit("%context = load ptr, ptr " + field("%Closure", pointer("%closure"), 2))
         }
-        enterScope(closure)
+        enterScope(closure, true)
+        if(current.scope.cells.containsKey("^")) { markReturn() }
         for(index, 0, formals.size()) {
             formal: formals[index]
             if(formal.rest || (formal.default !== null)) { unsupported("a rest parameter or a default value") }
             createVariable(formal.name, numbered("%a", index))
         }
     }
-    emit("ret i64 " + compileNode(body))
+    returnFrom(compileNode(body))
     current = outer
 }
+
+// Returns from the current function, whose context then says that it has ended.
+returnFrom: (word) => {
+    if(current.ending !== null) { emit(current.ending) }
+    emit("ret i64 " + word)
+}
+
+// Stores in the context of the current function, in `^`, the context of the function
+// that the Closures inside it return from: this one, or an outer one that created it.
+markReturn: () => {
+    current.identity = result("ptrtoint ptr " + current.scope.address + " to i64")
+    first: current.identity
+    last: "0"
+    outer: outerReturn()
+    if(outer !== null) {
+        inherited: result("load i64, ptr " + cellOf(outer, "^"))
+        method: isMethod()
+        first = result("select i1 " + method + ", i64 " + current.identity + ", i64 " + inherited)
+        last = result("select i1 " + method + ", i64 0, i64 " + inherited)
+    }
+    mark: cellOf(current.scope, "^")
+    emit("store i64 " + first + ", ptr " + mark)
+    current.ending = "store i64 " + last + ", ptr " + mark
+}
+
+// The scope of the function that created the current one, or null.
+outerReturn: () => {
+    scope: current.outer
+    while((scope !== null) && !scope.cells.containsKey("^")) { scope = scope.outer }
+    scope
+}
+
+// Whether the current function was called as a method.
+isMethod: () => result("trunc i64 %count to i1")
 
 largest: (first, second) => if(first < second) { second } else { first }
 
@@ -393,11 +505,13 @@ lexicalScope: () => {
     if((scope !== null) && (scope.object !== null)) { scope.outer } else { scope }
 }
 
-// Starts the scope of the Closure `node`.
-enterScope: (node) => {
+// Starts the scope of the Closure `node`, a function or a block.
+enterScope: (node, isFunction) => {
     scope: newScope(lexicalScope(), null)
     captured: %{}
     findCaptured(node, false, captured)
+    // It is the first one, where the runtime looks for it.
+    if(isFunction && captured.containsKey("^")) { scope.cells["^"] = 1 }
     Variables.of(node).names.each((name, position) => {
         if(captured.containsKey(name)) { scope.cells[name] = scope.cells.size() + 1 }
     })
@@ -512,7 +626,7 @@ placesOf: (name) => {
     places
 }
 
-globalOf: (name) => numbered("@v", globals[name])
+globalOf: (name) => numbered(if(inPrelude) { "@p" } else { "@v" }, globals[name])
 
 isStandard: (name) => {
     Standard.prelude.slots.containsKey(name) || (name == "import") || (name == "print")
@@ -524,6 +638,10 @@ standardWords: %{
     "String": wordOf("@string")
     "Range": wordOf("@range")
     "InvertedRange": wordOf("@inverted_range")
+    "Error": errorWord
+    "SlotNotFound": wordOf("@slot_not_found")
+    "InvalidReturn": wordOf("@invalid_return")
+    "InvalidSuper": wordOf("@invalid_super")
 }
 
 isCertain: (places) => (places.size() > 0) && places[places.size() - 1].certain
@@ -594,14 +712,15 @@ chooseAddress: (places, name) => {
 
 // ---- Objects -------------------------------------------------------------------
 
-// The message of the Error for a slot that does not exist.
+// The failure for a slot that does not exist.
 missing: (name) => {
+    if(universal.containsKey(name)) { return failure("a Closure was expected") }
     isMissing: (owner) => owner.hasSlot(name)
     others: [Number, Integer, Array, String, Range]
     if(Object.hasSlot(name) || (!provided.containsKey(name) && Arrays.any(others, isMissing))) {
-        "the standard " + name + " is not supported yet"
+        limit("the standard " + name + " is not supported yet")
     } else {
-        "there is no slot " + name
+        absent(name)
     }
 }
 
@@ -618,10 +737,10 @@ newSite: (type) => {
 }
 
 // An Integer has no slots. `this` is never an Integer.
-requireObject: (word, name) => {
+requireObject: (word, reason) => {
     if(word != current.receiver) {
         bit: result("and i64 " + word + ", 1")
-        check(result("icmp eq i64 " + bit + ", 0"), missing(name))
+        check(result("icmp eq i64 " + bit + ", 0"), reason)
     }
 }
 
@@ -652,7 +771,7 @@ locate: (find, receiver, name) => {
 }
 
 readSlot: (receiver, name) => {
-    requireObject(receiver, name)
+    requireObject(receiver, missing(name))
     place: locate("@find", receiver, name)
     value: result("load i64, ptr " + place.address)
     result("call i64 @read(i64 " + value + ", i64 " + receiver + ", i64 " + place.owner + ")")
@@ -664,7 +783,7 @@ createSlot: (receiver, name, word) => {
 }
 
 assignSlot: (receiver, name, word) => {
-    requireObject(receiver, name)
+    requireObject(receiver, failure("there is no slot " + name))
     place: locate("@find_own", receiver, name)
     emit("store i64 " + word + ", ptr " + place.address)
 }
@@ -679,7 +798,7 @@ requireSlot: (what, name) => {
 inBlock: (node, run) => {
     if((node.kind != "Closure") || (node.parameters.size() > 0)) { unsupported("a block that is not written in place") }
     outer: current.scope
-    enterScope(node)
+    enterScope(node, false)
     answer: run(node.body)
     current.scope = outer
     answer
@@ -782,7 +901,7 @@ compileCondition: (node) => {
     word: compileNode(node)
     isTrue: result("icmp eq i64 " + word + ", " + trueWord)
     isFalse: result("icmp eq i64 " + word + ", " + falseWord)
-    check(result("or i1 " + isTrue + ", " + isFalse), "a Boolean was expected")
+    check(result("or i1 " + isTrue + ", " + isFalse), failure("a Boolean was expected"))
     isTrue
 }
 
@@ -827,7 +946,11 @@ areIntegers: (left, right) => {
     result("icmp ne i64 " + bit + ", 0")
 }
 
-requireIntegers: (left, right) => check(areIntegers(left, right), "an Integer was expected")
+// The message `name` of Integers exists only for them, and accepts only them.
+requireIntegers: (name, left, right) => {
+    reasons: messageOf(absent(name)) + ", ptr " + messageOf(failure("an Integer was expected"))
+    checkOperands(areIntegers(left, right), "call void @reject(i64 " + left + ", ptr " + reasons + ")")
+}
 
 tests["=="] = (node) => compileEqual(node.receiver, argumentOf(node))
 
@@ -837,7 +960,7 @@ predicates.each((name, predicate) => {
     tests[name] = (node) => {
         left: compileNode(node.receiver)
         right: compileNode(argumentOf(node))
-        requireIntegers(left, right)
+        requireIntegers(name, left, right)
         result("icmp " + predicate + " i64 " + left + ", " + right)
     }
 })
@@ -868,7 +991,7 @@ checked: (operation, left, right) => {
     pair: result("call {i64, i1} @llvm." + operation + ".with.overflow.i64(i64 " + left + ", i64 " + right + ")")
     word: result("extractvalue {i64, i1} " + pair + ", 0")
     overflow: result("extractvalue {i64, i1} " + pair + ", 1")
-    check(negate(overflow), "Integers of more than 63 bits are not supported yet")
+    check(negate(overflow), limit("Integers of more than 63 bits are not supported yet"))
     word
 }
 
@@ -877,7 +1000,7 @@ arithmetic: (name, operate) => {
     sends[name] = (node) => {
         left: compileNode(node.receiver)
         right: compileNode(argumentOf(node))
-        requireIntegers(left, right)
+        requireIntegers(name, left, right)
         operate(left, right)
     }
 }
@@ -889,15 +1012,16 @@ sends["+"] = (node) => {
     other: argumentOf(node)
     left: compileNode(node.receiver)
     right: compileNode(other)
+    join: "call i64 @join(i64 " + left + ", i64 " + right + ")"
     if(!canBeString(node.receiver) || !canBeString(other)) {
-        requireIntegers(left, right)
+        checkOperands(areIntegers(left, right), join)
         return add(left, right)
     }
     chooseUsually(
         areIntegers(left, right),
         "i64",
         () => add(left, right),
-        () => continueWith(result("call i64 @join(i64 " + left + ", i64 " + right + ")"))
+        () => continueWith(result(join))
     )
 }
 
@@ -910,7 +1034,7 @@ arithmetic("*", (left, right) => {
 sends["negated"] = (node) => {
     requireCount(node, 0)
     word: compileNode(node.receiver)
-    requireIntegers(word, word)
+    requireIntegers("negated", word, word)
     checked("ssub", "2", word)
 }
 
@@ -941,8 +1065,12 @@ integerWord: (value) => Text.decimal(value * 2 + 1)
 
 compileAll: (nodes) => Arrays.map(nodes, (node) => compileNode(node))
 
-// Runs the Closure `closure` with `this` and the home. `given` are the arguments.
-run: (closure, receiver, home, given) => {
+// The number of arguments of a call, twice, and `role`: 1 for a method, and 0 otherwise.
+countWord: (count, role) => Text.decimal(count * 2 + role)
+
+// Runs the Closure `closure` with `this` and the home. `given` are the arguments, and
+// `count` the word with their number. Answers 0 when the Closure is left.
+run: (closure, receiver, home, count, given) => {
     width = largest(width, given.size())
     code: result("load ptr, ptr " + field("%Closure", pointer(closure), 1))
     answer: newName("%t")
@@ -950,43 +1078,55 @@ run: (closure, receiver, home, given) => {
     current.calls = [...current.calls, {
         line: current.lines.size()
         text: "  " + answer + " = call i64 " + code
-        arguments: [closure, receiver, home, integerWord(given.size()), ...given]
+        arguments: [closure, receiver, home, count, ...given]
     }]
     addLine(null)
-    continueWith(answer)
+    answer
+}
+
+// Runs a Closure as a function, with what it has.
+runFunction: (closure, count, given) => {
+    object: pointer(closure)
+    receiver: result("load i64, ptr " + field("%Closure", object, 3))
+    home: result("load i64, ptr " + field("%Closure", object, 4))
+    run(closure, receiver, home, count, given)
 }
 
 // Runs the method in `place`, which `locate` answered.
 runMethod: (place, receiver, given) => {
     method: result("load i64, ptr " + place.address)
-    notMethod: "only a slot with a Closure can answer a message"
+    notMethod: failure("only a slot with a Closure can answer a message")
     bit: result("and i64 " + method + ", 1")
     check(result("icmp eq i64 " + bit + ", 0"), notMethod)
     map: result("load ptr, ptr " + pointer(method))
     kind: result("load i64, ptr " + field("%Map", map, 1))
     check(result("icmp eq i64 " + kind + ", 1"), notMethod)
-    run(method, receiver, place.owner, given)
+    continueWith(run(method, receiver, place.owner, countWord(given.size(), 1), given))
 }
 
 // A Closure without slots, the usual target, runs itself. Any other one could have a
-// slot `call`.
+// slot `call`, which runs as a method.
 compileCall: (targetNode, argumentNodes) => {
     if(isStandardName(targetNode, "Array")) { return compileArray(argumentNodes) }
     target: compileNode(targetNode)
     given: compileAll(argumentNodes)
     bit: result("and i64 " + target + ", 1")
-    check(result("icmp eq i64 " + bit + ", 0"), "calling this value is not supported yet")
+    check(result("icmp eq i64 " + bit + ", 0"), failure("this value cannot be called"))
     map: result("load ptr, ptr " + pointer(target))
-    closure: chooseUsually(
-        result("icmp eq ptr " + map + ", @closure_map"),
-        "i64",
-        () => target,
-        () => continueWith(result("call i64 @callable(i64 " + target + ", ptr " + messageOf(missing("call")) + ")"))
-    )
-    object: pointer(closure)
-    receiver: result("load i64, ptr " + field("%Closure", object, 3))
-    home: result("load i64, ptr " + field("%Closure", object, 4))
-    run(closure, receiver, home, given)
+    start: current.label
+    other: newName("b")
+    next: newName("b")
+    jumpUsually(result("icmp eq ptr " + map + ", @closure_map"), next, other)
+    startBlock(other)
+    pair: result("call {i64, i64} @callable(i64 " + target + ", ptr " + messageOf(missing("call")) + ")")
+    found: continueWith(result("extractvalue {i64, i64} " + pair + ", 0"))
+    count: countWord(given.size(), 0)
+    foundCount: result("or i64 " + count + ", " + result("extractvalue {i64, i64} " + pair + ", 1"))
+    end: current.label
+    jump(next)
+    startBlock(next)
+    closure: result(phi("i64", target, start, found, end))
+    continueWith(runFunction(closure, result(phi("i64", count, start, foundCount, end)), given))
 }
 
 // Each element is in the Array before the next argument runs, so what a spread adds does
@@ -1014,11 +1154,36 @@ compileArray: (nodes) => {
 primitives: %{}
 
 primitives["require"] = (node) => {
-    check(compileCondition(node.arguments[0]), node.arguments[1].value)
+    check(compileCondition(node.arguments[0]), failure(node.arguments[1].value))
     nullWord
 }
 
-primitives["count"] = (node) => "%count"
+primitives["support"] = (node) => {
+    check(compileCondition(node.arguments[0]), limit(node.arguments[1].value))
+    nullWord
+}
+
+primitives["count"] = (node) => result("or i64 %count, 1")
+primitives["object"] = (node) => objectWord
+
+// The Closure has no slots, so nothing fails before its code runs.
+primitives["attempt"] = (node) => runFunction(compileNode(node.arguments[0]), countWord(0, 0), [])
+primitives["destination"] = (node) => result("load i64, ptr @destination")
+primitives["carried"] = (node) => result("load i64, ptr @carried")
+
+// Defines a question about the word of a value.
+question: (name, test) => {
+    primitives[name] = (node) => booleanOf(test(compileNode(node.arguments[0])))
+}
+
+question("isLeft", (word) => result("icmp eq i64 " + word + ", 0"))
+question("isInteger", (word) => areIntegers(word, word))
+question("isClosure", (word) => {
+    result("icmp eq i64 " + result("call i64 @kind_of(i64 " + word + ")") + ", 1")
+})
+question("isPlain", (word) => {
+    result("icmp eq ptr " + result("load ptr, ptr " + pointer(word)) + ", @closure_map")
+})
 
 // The arguments are stored when the width is known.
 primitives["arguments"] = (node) => {
@@ -1027,9 +1192,9 @@ primitives["arguments"] = (node) => {
     result("call i64 @array_of(i64 %count, ptr %arguments)")
 }
 
-primitives["callable"] = (node) => {
-    target: compileNode(node.arguments[0])
-    continueWith(result("call i64 @callable(i64 " + target + ", ptr " + messageOf(missing("call")) + ")"))
+primitives["invokable"] = (node) => {
+    block: compileNode(node.arguments[0])
+    continueWith(result("call i64 @accept(i64 " + block + ", ptr " + messageOf(missing("call")) + ")"))
 }
 
 compilePrimitive: (node) => {
@@ -1045,12 +1210,12 @@ compilePrimitive: (node) => {
 
 rules: %{}
 
+booleanOf: (condition) => result("select i1 " + condition + ", i64 " + trueWord + ", i64 " + falseWord)
+
 // Answers the word of the value of `node`, a register or a constant.
 compileNode: (node) => {
     test: testOf(node)
-    if(test !== null) {
-        return result("select i1 " + test(node) + ", i64 " + trueWord + ", i64 " + falseWord)
-    }
+    if(test !== null) { return booleanOf(test(node)) }
     if(!rules.containsKey(node.kind)) { unsupported(node.kind) }
     rule: rules[node.kind]
     rule(node)
@@ -1070,6 +1235,26 @@ rules["Literal"] = (node) => {
     integerWord(value)
 }
 
+// The code after `^` never runs, but it needs a block.
+rules["Return"] = (node) => {
+    if(current.parameters === null) { unsupported("^ outside a function") }
+    word: compileNode(node.expression)
+    outer: outerReturn()
+    if(outer !== null) {
+        near: newName("b")
+        far: newName("b")
+        jumpIf(isMethod(), near, far)
+        startBlock(far)
+        home: result("load i64, ptr " + cellOf(outer, "^"))
+        emit("call void @return_to(i64 " + home + ", i64 " + word + ")")
+        jump("left")
+        startBlock(near)
+    }
+    returnFrom(word)
+    startBlock(newName("b"))
+    nullWord
+}
+
 rules["Sequence"] = (node) => {
     word: nullWord
     for(expression in node.expressions) { word = compileNode(expression) }
@@ -1081,7 +1266,7 @@ rules["Lookup"] = (node) => readPlaces(readablePlaces(node.name), node.name)
 rules["This"] = (node) => {
     if(current.receiver == moduleWord) { unsupported("This") }
     if(current.receiver == "%this") {
-        check(result("icmp ne i64 %this, " + moduleWord), "the module is not supported as an object yet")
+        check(result("icmp ne i64 %this, " + moduleWord), limit("the module is not supported as an object yet"))
     }
     current.receiver
 }
@@ -1099,6 +1284,7 @@ rules["Create"] = (node) => {
     if(node.receiver !== null) {
         receiver: compileNode(node.receiver)
         assigned: compileNode(node.value)
+        if(receiver == objectWord) { universal[name] = true }
         createSlot(receiver, name, assigned)
         return assigned
     }
@@ -1204,7 +1390,7 @@ rules["Send"] = (node) => {
 }
 
 compileSend: (receiver, name, given) => {
-    requireObject(receiver, name)
+    requireObject(receiver, missing(name))
     runMethod(locate("@find", receiver, name), receiver, given)
 }
 
@@ -1212,7 +1398,7 @@ rules["SuperSend"] = (node) => {
     name: node.name
     requireSlot("message", name)
     given: compileAll(node.arguments)
-    check(result("icmp ne i64 " + current.home + ", 0"), "super needs a method")
+    check(result("icmp ne i64 " + current.home + ", 0"), newFailure("super needs a method", wordOf("@invalid_super")))
     runMethod(locate("@find_super", current.home, name), current.receiver, given)
 }
 

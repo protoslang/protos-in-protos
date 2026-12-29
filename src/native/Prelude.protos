@@ -16,18 +16,83 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Array`, `String`, `Range` and `InvertedRange` exist already, without slots. Here,
-//! `Runtime` is not an object: each of its messages is a function of
-//! `Runtime.protos`, or a rule of `Compiler.protos`. `require` ends the program with
-//! an Error unless its condition is true, `count` is the number of arguments that the
-//! method received, and `arguments` is an Array with them.
+//! `Array`, `String`, `Range`, `InvertedRange` and the prototypes of Errors exist
+//! already, without slots. Here, `Runtime` is not an object: each of its messages is a
+//! function of `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an
+//! Error unless its condition is true, and `support` ends the program. `count` is the
+//! number of arguments that the method received, and `arguments` is an Array with them.
+//! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
+//! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
+//! `leave` continues to there.
+//!
+//! The variables of this module are not visible in the program. The failures of the
+//! language call `signal`. An operator with a wrong first operand signals
+//! `SlotNotFound`, and with a wrong second one, `Error`.
 //!
 //! A method that Protos defines without code of its own accepts only its number of
 //! arguments. Those of the ranges are ordinary Closures, which accept any other one.
 
 text: """
+    // The handlers that are installed, from the nearest one.
+    handlers: null
+
+    delegates: (object, prototype) => {
+        while((object !== null) && (object !== prototype)) { object = Runtime.parent(object) }
+        object !== null
+    }
+    // The handler is chosen before anything is left, and is not chosen again.
+    signal: (error) => {
+        handler: handlers
+        while((handler !== null) && !(handler.waits && delegates(error, handler.prototype))) {
+            handler = handler.outer
+        }
+        if(handler !== null) { handler.waits = false }
+        Runtime.leave(handler, error)
+    }
+    // Something that `attempt` can run. A slot `call` can fail before its code runs.
+    calling: (block) => () => block()
+    runnable: (block) => if(Runtime.isPlain(block)) { block } else { calling(block) }
+
+    Error.signal: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(delegates(this, Error), "an Error was expected")
+        signal(this)
+    }
+    Error.handle: (body, action) => {
+        Runtime.require(delegates(this, Error), "an Error was expected")
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(body) && Runtime.isClosure(action), "a Closure was expected")
+        handled: this
+        handler: { prototype: handled; outer: handlers; waits: true }
+        handlers = handler
+        answer: Runtime.attempt(runnable(body))
+        handlers = handler.outer
+        if(!Runtime.isLeft(answer)) { return answer }
+        destination: Runtime.destination()
+        carried: Runtime.carried()
+        if(destination !== handler) { Runtime.leave(destination, carried) }
+        action(carried)
+    }
+    Runtime.freeze(Error)
+    Runtime.freeze(SlotNotFound)
+    Runtime.freeze(InvalidReturn)
+    Runtime.freeze(InvalidSuper)
+
+    // What leaves `cleanup` replaces what was leaving this Closure.
+    Runtime.object().ensure: (cleanup) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(this) && Runtime.isClosure(cleanup), "a Closure was expected")
+        answer: Runtime.attempt(runnable(this))
+        destination: Runtime.destination()
+        carried: Runtime.carried()
+        cleanup()
+        if(Runtime.isLeft(answer)) { Runtime.leave(destination, carried) }
+        answer
+    }
+    Runtime.freeze(Runtime.object())
+
     Array.call: () => {
-        Runtime.require(this === Array, "calling this value is not supported yet")
+        Runtime.support(this === Array, "calling this value is not supported yet")
         Runtime.arguments()
     }
     Array.size: () => {
@@ -37,20 +102,20 @@ text: """
     Array.at: (index) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         size: Runtime.length(this)
-        Runtime.require((index >= 0) && (index < size), "the index is out of range")
+        Runtime.require((0 <= index) && (index < size), "the index is out of range")
         Runtime.element(this, index)
     }
     Array.atPut: (index, value) => {
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
         size: Runtime.length(this)
-        Runtime.require((index >= 0) && (index < size), "the index is out of range")
+        Runtime.require((0 <= index) && (index < size), "the index is out of range")
         Runtime.replace(this, index, value)
     }
     // The block can change the Array, so this visits a copy.
     Array.each: (block) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         elements: [...this]
-        Runtime.callable(block)
+        Runtime.invokable(block)
         size: Runtime.length(elements)
         index: 0
         while(index < size) {
@@ -68,7 +133,7 @@ text: """
     String.at: (index) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         size: Runtime.scalars(this)
-        Runtime.require((index >= 0) && (index < size), "the index is out of range")
+        Runtime.require((0 <= index) && (index < size), "the index is out of range")
         position: index
         if(size != Runtime.octets(this)) {
             position = 0
@@ -83,7 +148,7 @@ text: """
     String.each: (block) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         end: Runtime.octets(this)
-        Runtime.callable(block)
+        Runtime.invokable(block)
         position: 0
         while(position < end) {
             scalar: Runtime.scalar(this, position)
@@ -95,8 +160,9 @@ text: """
     Runtime.freeze(String)
 
     Range.call: (first, last) => {
-        Runtime.require(this === Range, "calling this value is not supported yet")
+        Runtime.support(this === Range, "calling this value is not supported yet")
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(Runtime.isInteger(first), "an Integer was expected")
         if(first <= last) {
             Runtime.freeze(Range { start: first; stop: last })
         } else {
@@ -105,7 +171,7 @@ text: """
     }
     Range.each: (block) => this.eachStep(1, block)
     Range.eachStep: (step, block) => {
-        Runtime.require(step > 0, "the step of this range must be greater than 0")
+        Runtime.require(0 < step, "the step of this range must be greater than 0")
         current: this.start
         while(current < this.stop) {
             block(current)
@@ -116,8 +182,9 @@ text: """
     Runtime.freeze(Range)
 
     InvertedRange.call: (first, last) => {
-        Runtime.require(this === InvertedRange, "calling this value is not supported yet")
+        Runtime.support(this === InvertedRange, "calling this value is not supported yet")
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(Runtime.isInteger(first), "an Integer was expected")
         if(first >= last) {
             Runtime.freeze(InvertedRange { start: first; stop: last })
         } else {
@@ -126,7 +193,7 @@ text: """
     }
     InvertedRange.each: (block) => this.eachStep(-1, block)
     InvertedRange.eachStep: (step, block) => {
-        Runtime.require(step < 0, "the step of this range must be less than 0")
+        Runtime.require(0 > step, "the step of this range must be less than 0")
         current: this.start
         while(current > this.stop) {
             block(current)

@@ -39,6 +39,8 @@ tests: [
         rejects("missing = 1", "the name missing")
         rejects("Map()", "the name Map")
         rejects("Runtime", "the name Runtime")
+        rejects("handlers", "the name handlers")
+        rejects("Cancelled", "the name Cancelled")
         rejects("f: print", "the name print")
         rejects("if(true) { x: 1 }; x", "the name x")
         rejects("f: (n) => n; n", "the name n")
@@ -47,6 +49,7 @@ tests: [
     }),
     Test("rejects changing the standard names", () => {
         rejects("Array = 1", "the name Array")
+        rejects("Error = 1", "the name Error")
         rejects("f: () => { Range = 1 }; Range: 2", "the name Range")
     }),
     Test("rejects creating a variable twice", () => {
@@ -86,8 +89,9 @@ tests: [
         rejects("f: (a) => a; f(...f)", "Spread")
         rejects("Array: (a) => a; [...Array]", "Spread")
         rejects("[a: 1]", "Named")
-        rejects("f: () => { ^ 1 }", "Return")
-        rejects("for(i, 0, 3) { ^ i }", "Return")
+        rejects("^ 1", "^ outside a function")
+        rejects("if(true) { ^ 1 }", "^ outside a function")
+        rejects("a: { b: ^ 1 }", "^ outside a function")
     })
 ]
 tests.freeze()
