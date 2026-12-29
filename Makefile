@@ -55,7 +55,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeValues)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeValues NativeFutures)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/$*.protos
@@ -78,9 +78,11 @@ test-native-error-%:
 	@echo "passed: line $* of $(ERRORS)"
 
 # An Integer that does not fit must end the program with an Error, and programs that
-# create many objects, Strings and Arrays must finish with 16 MB for them.
+# create many objects, Strings and Arrays must finish with 16 MB for them. Every function
+# takes as many arguments as the longest call, so the prelude must not have one with three.
 test-native-limits:
 	@$(MAKE) -s native PROGRAM=tests/NativeOverflow.protos
+	@grep -q '^@width = internal constant i64 2$$' target/native/NativeOverflow.ll
 	@! target/native/NativeOverflow > target/native/overflow 2> target/native/overflow.message
 	@echo 4611686018427387902 | cmp - target/native/overflow
 	@echo "passed: tests/NativeOverflow.protos"
@@ -92,6 +94,10 @@ test-native-limits:
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts
 	@printf '1000\n999\nétext\n' | cmp - target/native/texts
 	@echo "passed: tests/NativeTexts.protos"
+	@$(MAKE) -s native PROGRAM=tests/NativeTasks.protos
+	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTasks > target/native/tasks
+	@printf '500\n100000\n' | cmp - target/native/tasks
+	@echo "passed: tests/NativeTasks.protos"
 
 # The same for programs that import the Standard Library, and what it has without support
 # must end the program with a message, only when it runs.
@@ -101,8 +107,27 @@ test-native-library:
 	@$(MAKE) -s native PROGRAM=tests/NativeParallel.protos
 	@! target/native/NativeParallel > target/native/parallel 2> target/native/parallel.message
 	@echo before | cmp - target/native/parallel
-	@echo "Error: the message future is not supported yet" | cmp - target/native/parallel.message
+	@echo "Error: the message parallel is not supported yet" | cmp - target/native/parallel.message
 	@echo "passed: tests/NativeParallel.protos"
+	@$(MAKE) -s native PROGRAM=tests/NativeFiles.protos
+	@$(MAKE) -s test-native-files-direct RUN_NATIVE_FILES="$(PROTOS) tests/NativeFiles.protos"
+	@$(MAKE) -s test-native-files-compiled RUN_NATIVE_FILES=target/native/NativeFiles
+	@diff -r --no-dereference target/native/files-direct target/native/files-compiled
+	@cmp target/native/files-direct.output target/native/files-compiled.output
+	@echo "passed: tests/NativeFiles.protos"
+
+# Runs a program in a new directory with some files, and keeps what it prints and its status.
+# The pipe must not stop who reads it.
+test-native-files-%:
+	@rm -rf target/native/files-$*
+	@mkdir -p target/native/files-$*/inner
+	@cd target/native/files-$* && printf 'first ñ\n' > first.txt && printf '\377\376' > wrong && \
+		printf 'content' > emptied && printf 'content' > changed && ln -s first.txt link && \
+		ln -s none broken && mkfifo pipe
+	@$(RUN_NATIVE_FILES) target/native/files-$* one 'ñ €' > target/native/files-$*.output; \
+		echo "status $$?" >> target/native/files-$*.output
+	@rm target/native/files-$*/pipe
+	@grep -q '^status 7$$' target/native/files-$*.output && ! grep WRONG target/native/files-$*.output
 
 # The same program must finish directly in Protos and with this compiler.
 test-library:

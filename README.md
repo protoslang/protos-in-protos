@@ -57,8 +57,8 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 programs that run without Protos.
 [Runtime](src/native/Runtime.protos) is the IR that every program has: its objects
 and its memory. [Prelude](src/native/Prelude.protos) has the methods of Arrays,
-Maps, Strings and ranges, and `signal`, `handle` and `ensure`, written in Protos and
-compiled with the program.
+Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, Paths and files,
+written in Protos and compiled with the program.
 
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> llc, cc -> executable
@@ -83,12 +83,13 @@ needs it.
 ### Native code
 
     make native PROGRAM=program.protos [LIBRARY=/path/to/protos/lib]
-    target/native/program
+    target/native/program [argument...]
 
 `LIBRARY` is only for programs that import the Standard Library.
 
 It needs `llc`, of LLVM, `cc`, and the Boehm collector, `libgc` with its development
-files, which manages the memory of the program. Only a part of Protos works:
+files, which manages the memory of the program. The programs are for Linux on x86-64. Only a
+part of Protos works:
 
 - Integers of up to 63 bits with `+`, `-`, `*`, `div`, `%` and comparisons, Booleans and
   `null`.
@@ -97,8 +98,8 @@ files, which manages the memory of the program. Only a part of Protos works:
   `each`, and also `a[i]` and `a[i] = value`.
 - Maps, with `%{...}` and `Map()`, `size`, `at`, `atPut`, `containsKey`, `atIfAbsent`,
   `remove` and `each`, and also `m[k]` and `m[k] = value`. `IdentityMap()` has the same ones.
-- `Encoding.UTF8`, with `encode` and `decode`, and Bytes, with `size`, `at`, `atPut`, `add`, `addRange`
-  and `each`.
+- `Encoding.UTF8` and `Encoding.Latin1`, with `encode` and `decode`, and Bytes, with `size`,
+  `at`, `atPut`, `add`, `addRange` and `each`.
 - `freeze` of any object except a module.
 - `Range` and `InvertedRange`, with `each` and `eachStep`.
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
@@ -118,7 +119,17 @@ files, which manages the memory of the program. Only a part of Protos works:
 - `import` of `std:collections/array`, without its parallel functions, and of `std:text`,
   without `integer` and, for Strings with a different scalar, `precedes`, and of
   `std:source/parser` and `std:source/lexer`. They are the files of the distribution.
-- `Error`, `SlotNotFound`, `IOError`, `EncodingError`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
+- `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
+  runs at a time, until it waits, and the program ends when its Tasks do.
+- `process.args()` and `process.setExitCode(status)`.
+- `hostPaths.locate`, and Paths, with `Path.relative()`, `child` and `==`, also as keys of Maps.
+- `open` of a Filesystem, and `read`, `write` and `close` of a File, and so
+  `readBytes`, `readText`, `writeBytes` and `writeText` of `std:io/host_files`,
+  `readAllBytes`, `readAllText`, `writeAllBytes` and `writeAllText` of `std:io/files`, and
+  `std:io/paths`. Each operation ends before its Future is answered, so other Tasks do not run
+  during it.
+- `Error`, `SlotNotFound`, `IOError`, `EncodingError`, `InvalidIOArgument`, `IOLifecycleError`,
+  `Cancelled`, `FutureResolutionCycle`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
   `InvalidComparatorResult`, `InvalidComparatorOrder` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
@@ -128,7 +139,7 @@ the library works only as far as its functions do. Larger Integers, other encodi
 conversion to text, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 `context`, a default value that creates a variable, and the
-other standard messages, such as `close`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+other standard messages, such as `parallel`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`.
 
@@ -137,12 +148,14 @@ An Error that nothing handles ends the program with a message, after its cleanup
 
 What is missing also ends the program with a message when it runs, but no handler
 receives it and no cleanup runs: an Integer that does not fit, `print` of an object, a new
-slot of a module created with `this.name: value` or from outside, except in a
-`module.protos`, `parent` of a module, `hasSlot` of a standard object for a slot that is
+slot of a module created from outside or, inside a block or a function, with
+`this.name: value`, `parent` of a module, `hasSlot` of a standard object for a slot that is
 missing here, a call of an object that delegates to `Array`, `Map`
 or an Integer, and `init` of an Integer. So does a key of a Map
-with its own `hash`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
-ends the process without an Error.
+with its own `hash`, a wait for a Task that can never end, `open` of a Path with several
+components, `hostPaths.resolve`, and the other operations of files, such as `entries`,
+`remove`, `replace`, `seek` or `size`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
+ends the process without an Error. The stack of each Task has 8 MB.
 
 ## Development
 
@@ -153,13 +166,13 @@ ends the process without an Error.
 `make test-files LIBRARY=...` runs [another one](tests/Files.protos) that uses files,
 streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
-must end with an Error or use little memory. When all pass, its last line is
+must end with an Error or use little memory, also with Tasks that wait. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
-Standard Library. `make benchmark-native` measures `fib` as
+Standard Library, and with a program that uses files. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
-`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos` and `Modules.protos` measure what their names say, and so does
-`Library.protos` and `Parser.protos`, which need `LIBRARY`.
+`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos` and `Futures.protos` measure what
+their names say, and so do `Library.protos`, `Parser.protos` and `Files.protos`, which need `LIBRARY`.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

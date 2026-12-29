@@ -1,0 +1,225 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `freeze`, IdentityMaps, Bytes, UTF-8 and named arguments. Each check prints a line, and
+//! `make test-native` compares what this prints directly in Protos and as native code.
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+
+// The name of the prototype of the Error that leaves `body`.
+kindOf: (body) => {
+    Error.handle(() => { body(); "none" }, (error) => {
+        found: "other"
+        for(pair in [
+            ["Error", Error], ["SlotNotFound", SlotNotFound], ["IOError", IOError], ["EncodingError", EncodingError],
+            ["InvalidIOArgument", InvalidIOArgument], ["IOLifecycleError", IOLifecycleError], ["Cancelled", Cancelled],
+            ["FutureResolutionCycle", FutureResolutionCycle], ["InvalidReturn", InvalidReturn]
+        ]) { if(error.parent() === pair[1]) { found = pair[0] } }
+        found
+    })
+}
+fails: (name, prototype, body) => check(name, kindOf(body), prototype)
+
+// What happened, in order.
+log: ""
+say: (text) => { log = log + text + " " }
+logged: (name, expected) => {
+    check(name, log, expected)
+    log = ""
+}
+// Lets the Tasks that can run do it.
+rest: () => { (() => null).future().value() }
+
+// ---- future and value -----------------------------------------------------------
+
+first: (() => { say("task"); 5 }).future()
+say("after")
+check("a value", first.value(), 5)
+logged("a Task waits until the current one does", "after task ")
+check("a value twice", first.value() + first.value(), 10)
+check("the prototype", first.parent() === Future, true)
+check("missing arguments are null", ((x) => x).future().value(), null)
+callable: () => 1
+callable.call: () => "slot"
+check("a Closure with its own call", callable.future().value(), "slot")
+adder: { base: 10; add: (n) => (() => this.base + n).future() }
+check("this and variables", adder.add(3).value(), 13)
+maker: { base: 20; make: () => (() => () => this.base).future() }
+check("this of a Closure that a Task answers", maker.make().value()(), 20)
+check("and that then receives", maker.make().then((block) => block()).value(), 20)
+check("and all", Future.all(maker.make()).value()[0](), 20)
+check("a Future of a Future", (() => (() => "inner").future()).future().value(), "inner")
+noted: (() => 1).future()
+noted.note: "x"
+check("a slot of a Future", noted.note, "x")
+check("a composition has only that slot", { ...noted }.note, "x")
+fails("a composition is not a Future", "SlotNotFound", () => ({ ...noted }).value())
+fails("a child is not a Future", "Error", () => { child: noted {}; child.value() })
+fails("the prototype has no value", "Error", () => Future.value())
+fails("a new slot of the prototype", "Error", () => { Future.other: 1 })
+fails("future of an Integer", "Error", () => 5.future())
+fails("future of an object", "Error", () => ({ a: 1 }).future())
+fails("future with an argument", "Error", () => (() => 1).future(1))
+fails("value with an argument", "Error", () => first.value(1))
+
+// ---- Errors ------------------------------------------------------------------------
+
+signaled: null
+broken: (() => { signaled = Error { code: 3 }; signaled.signal() }).future()
+seen: Error.handle(() => broken.value(), (error) => error)
+check("the same Error", seen === signaled, true)
+check("the same Error again", Error.handle(() => broken.value(), (error) => error) === signaled, true)
+fails("a failure of the language", "SlotNotFound", () => (() => adder.note).future().value())
+check("handlers are of their Task", Error.handle(() => {
+    (() => Error.handle(() => (() => Error().signal()).future().value(), (error) => "inner")).future().value()
+}, (error) => "outer"), "inner")
+waiting: (() => { Error.handle(() => { rest(); rest(); Error().signal() }, (error) => "mine") }).future()
+check("handlers of a Task that waits", Error.handle(() => {
+    rest()
+    waiting.value()
+}, (error) => "other"), "mine")
+
+// ---- ^ -----------------------------------------------------------------------------
+
+search: (values) => {
+    values.each((value) => { if((() => value > 1).future().value()) { ^value } })
+    0
+}
+check("^ after a wait", search([1, 2, 3]), 2)
+fails("^ to another Task", "InvalidReturn", () => {
+    method: () => { (() => { ^1 }).future().value() }
+    method()
+})
+inTask: (() => search([0, 9])).future()
+check("^ inside a Task", inTask.value(), 9)
+
+// ---- then --------------------------------------------------------------------------
+
+check("then", first.then((n) => n + 1).value(), 6)
+check("then with a Future", first.then((n) => (() => n * 2).future()).value(), 10)
+check("then with an object", first.then({ call: (n) => n + 2 }).value(), 7)
+fails("then of a failure", "Error", () => broken.then((n) => { say("WRONG") }).value())
+first.then((n) => say("then"))
+say("before")
+rest()
+logged("then runs in another Task", "before then ")
+fails("then without arguments", "Error", () => first.then())
+
+// ---- all ---------------------------------------------------------------------------
+
+slow: (() => { rest(); rest(); "slow" }).future()
+both: Future.all(slow, first, slow).value()
+check("all", both[0] + both[2], "slowslow")
+check("the order of all", both[1], 5)
+both[0] = "changed"
+check("all answers an open Array", both[0], "changed")
+check("all of nothing", Future.all().value().size(), 0)
+stopped: (() => 1).future()
+stopped.cancel()
+fails("the first failure of all", "Error", () => Future.all(slow, broken, stopped).value())
+fails("the first cancellation of all", "Cancelled", () => Future.all(slow, stopped, broken).value())
+fails("all with another value", "Error", () => Future.all(first, 1))
+fails("all of a child of the prototype", "Error", () => { child: Future {}; child.all() })
+
+// ---- cancel --------------------------------------------------------------------------
+
+quiet: (() => say("WRONG")).future()
+check("cancel answers the Future", quiet.cancel() === quiet, true)
+fails("a Task that did not start", "Cancelled", () => quiet.value())
+check("cancel of a finished one", first.cancel().value(), 5)
+fails("then of a cancelled one", "Cancelled", () => quiet.then((n) => 1).value())
+own: null
+own = (() => { own.cancel(); first.value(); say("ended"); "ran" }).future()
+check("only a wait observes a cancellation", own.value(), "ran")
+own = (() => { own.cancel(); rest(); say("WRONG") }).future()
+fails("a wait observes it", "Cancelled", () => own.value())
+own = (() => {
+    (() => { Error.handle(() => { rest(); rest(); rest(); say("WRONG") }, (error) => say("WRONG")) }).ensure(() => {
+        rest()
+        say("cleanup")
+    })
+}).future()
+rest()
+own.cancel()
+fails("handlers do not receive it", "Cancelled", () => own.value())
+logged("a cleanup can wait", "ended cleanup ")
+own = (() => { (() => { rest(); rest(); rest() }).ensure(() => Error().signal()) }).future()
+rest()
+own.cancel()
+fails("a cleanup that fails", "Error", () => own.value())
+long: (() => { rest(); rest(); rest(); "long" }).future()
+follower: (() => long).future()
+joined: Future.all(long)
+next: long.then((text) => say("WRONG"))
+rest()
+follower.cancel()
+joined.cancel()
+next.cancel()
+fails("a Future that follows another", "Cancelled", () => follower.value())
+fails("a cancelled all", "Cancelled", () => joined.value())
+fails("a cancelled then", "Cancelled", () => next.value())
+check("their source continues", long.value(), "long")
+cycle: null
+cycle = (() => cycle).future()
+fails("a cycle", "FutureResolutionCycle", () => cycle.value())
+left: null
+right: null
+left = (() => { rest(); right }).future()
+right = (() => left).future()
+fails("a longer cycle", "FutureResolutionCycle", () => left.value())
+
+// ---- Tasks of Tasks --------------------------------------------------------------------
+
+owner: (() => { (() => { rest(); say("child") }).future(); say("owner"); 1 }).future()
+owner.value()
+logged("a Task waits for those that it started", "owner child ")
+inner: null
+owner = (() => {
+    (() => {
+        inner = (() => { (() => { rest(); rest(); rest(); say("WRONG") }).ensure(() => say("inner")) }).future()
+        rest()
+        Error().signal()
+    }).ensure(() => say("own"))
+}).future()
+fails("a failed owner", "Error", () => owner.value())
+fails("cancels those that it started", "Cancelled", () => inner.value())
+logged("after its cleanups", "own inner ")
+owner = (() => {
+    (() => { inner = (() => { rest(); rest(); rest() }).future(); rest(); rest(); rest() }).ensure(() => {
+        say(kindOf(() => inner.value()))
+    })
+}).future()
+rest()
+owner.cancel()
+fails("a cancelled owner", "Cancelled", () => owner.value())
+logged("cancels them before its cleanups", "Cancelled ")
+owner = (() => { inner = (() => { rest(); rest(); "inner" }).future(); "done" }).future()
+rest()
+owner.cancel()
+check("an owner that only waits for them", owner.value(), "done")
+check("does not cancel them", inner.value(), "inner")
+
+deep: (n) => if(n == 0) { 0 } else { 1 + deep(n - 1) }
+check("a deep recursion in a Task", (() => deep(1000)).future().value(), 1000)
+many: []
+for(index, 0, 200) { many = [...many, (() => { rest(); index }).future()] }
+sum: 0
+for(future in many) { sum = sum + future.value() }
+check("many Tasks at once", sum, 19900)
+
+(() => { rest(); print("the program waits for its Tasks") }).future()
+print("last")

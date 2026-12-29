@@ -1,0 +1,167 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `freeze`, IdentityMaps, Bytes, UTF-8 and named arguments. Each check prints a line, and
+//! `make test-native-library` compares what this prints, the files that it writes and its exit
+//! status, directly in Protos and as native code. Its arguments are a directory, which it
+//! changes, and two texts.
+
+Files: import("std:io/files")
+HostFiles: import("std:io/host_files")
+Paths: import("std:io/paths")
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+
+// The name of the prototype of the Error that leaves `body`.
+kindOf: (body) => {
+    Error.handle(() => { body(); "none" }, (error) => {
+        found: "other"
+        for(pair in [
+            ["Error", Error], ["SlotNotFound", SlotNotFound], ["IOError", IOError], ["EncodingError", EncodingError],
+            ["InvalidIOArgument", InvalidIOArgument], ["IOLifecycleError", IOLifecycleError], ["Cancelled", Cancelled],
+            ["FutureResolutionCycle", FutureResolutionCycle], ["InvalidReturn", InvalidReturn]
+        ]) { if(error.parent() === pair[1]) { found = pair[0] } }
+        found
+    })
+}
+fails: (name, prototype, body) => check(name, kindOf(body), prototype)
+
+utf8: (text) => Encoding.UTF8.encode(text)
+name: (text) => Path.relative().child(text)
+
+// ---- process -----------------------------------------------------------------------
+
+arguments: process.args()
+directory: arguments[0]
+check("the arguments", arguments.size(), 3)
+check("their texts", arguments[1] + arguments[2], "oneñ €")
+fails("they are frozen", "Error", () => { process.args()[0] = "x" })
+fails("args with an argument", "Error", () => process.args(1))
+fails("args of another object", "Error", () => { other: { args: process.args }; other.args() })
+fails("process is frozen", "Error", () => { process.other: 1 })
+check("its prototype", process.parent() === Process, true)
+fails("a status that is not an octet", "Error", () => process.setExitCode(256))
+fails("a status that is a String", "Error", () => process.setExitCode("1"))
+fails("no status", "Error", () => process.setExitCode())
+check("setExitCode", process.setExitCode(7), null)
+check("process and hostPaths are of the program", this.hasSlot("process") && this.hasSlot("hostPaths"), true)
+
+// ---- Path --------------------------------------------------------------------------
+
+check("equal Paths", name("a").child("b") == name("a").child("b"), true)
+check("different Paths", name("a").child("b") == name("a/b"), false)
+check("a Path and a String", name("a") == "a", false)
+check("they are not the same object", name("a") === name("a"), false)
+known: %{}
+known[name("a")] = "found"
+check("a Path is a key", known[name("a")], "found")
+check("an IdentityMap has other ones", { map: IdentityMap(); map[name("a")] = 1; found: map.containsKey(name("a")) }.found, false)
+check("std:io/paths", Paths.format(Paths.join(name("a"), name("b.txt"))) + Paths.extension(name("b.txt")), "a/b.txttxt")
+for(wrong in ["", ".", "..", 1]) { fails("a wrong component", "Error", () => name(wrong)) }
+fails("child of the prototype", "Error", () => Path.child("a"))
+fails("a Path is frozen", "Error", () => { name("a").other: 1 })
+
+// ---- hostPaths -----------------------------------------------------------------------
+
+locate: (text) => hostPaths.locate(text).value()
+place: locate(directory + "/first.txt")
+folder: place.filesystem
+check("the last name is a Path", place.path == name("first.txt"), true)
+check("a directory has no name", locate(directory + "/").path == Path.relative(), true)
+check("neither has ..", locate(directory + "/inner/..").path == Path.relative(), true)
+check("locate does not follow a link", locate(directory + "/link").path == name("link"), true)
+followed: hostPaths.locate(directory + "/link", followLink: true).value()
+check("unless it is asked", followed.path == name("first.txt"), true)
+check("the root", locate("/").path == Path.relative(), true)
+fails("the answer is frozen", "Error", () => { place.other: 1 })
+fails("not a text", "InvalidIOArgument", () => locate(1))
+fails("an empty text", "InvalidIOArgument", () => locate(""))
+fails("the scalar 0", "InvalidIOArgument", () => locate("a\u{0}b"))
+fails("a wrong followLink", "InvalidIOArgument", () => hostPaths.locate(directory, followLink: 1).value())
+fails("a missing directory", "IOError", () => locate(directory + "/none/a"))
+fails("a file is not a directory", "IOError", () => locate(directory + "/first.txt/"))
+fails("a broken link", "IOError", () => hostPaths.locate(directory + "/broken", followLink: true).value())
+fails("an unknown name", "Error", () => hostPaths.locate(directory, other: 1))
+
+// ---- Files ---------------------------------------------------------------------------
+
+file: folder.open(place.path).value()
+check("its messages", file.hasSlot("read") && file.hasSlot("close") && !file.hasSlot("write"), true)
+check("read", Encoding.UTF8.decode(file.read(5).value()), "first")
+check("read the rest", Encoding.UTF8.decode(file.read(100).value()), " ñ\n")
+check("the end", file.read(100).value(), null)
+for(wrong in [0, -1, "1", null, 2147483648]) { fails("a wrong size", "InvalidIOArgument", () => file.read(wrong).value()) }
+fails("read of another object", "Error", () => { other: { read: file.read }; other.read(1) })
+fails("write is missing", "SlotNotFound", () => file.write(utf8("a")))
+check("close", file.close().value() === file, true)
+check("close twice", file.close().value() === file, true)
+fails("read after close", "IOLifecycleError", () => file.read(1).value())
+fails("a missing file", "IOError", () => folder.open(name("none")).value())
+fails("a directory", "IOError", () => folder.open(name("inner")).value())
+fails("the directory itself", "IOError", () => folder.open(Path.relative()).value())
+fails("a link", "IOError", () => folder.open(name("link")).value())
+fails("a pipe", "IOError", () => folder.open(name("pipe")).value())
+fails("a name with /", "IOError", () => folder.open(name("inner/a")).value())
+fails("a String is not a Path", "InvalidIOArgument", () => folder.open("first.txt").value())
+fails("a wrong option", "InvalidIOArgument", () => folder.open(place.path, read: 1).value())
+fails("nothing to do", "InvalidIOArgument", () => folder.open(place.path, read: false).value())
+fails("truncate without write", "InvalidIOArgument", () => folder.open(place.path, truncate: true).value())
+fails("two ways to create", "InvalidIOArgument", () => {
+    folder.open(place.path, write: true, create: true, createNew: true).value()
+})
+fails("open of another object", "Error", () => { other: { open: folder.open }; other.open(place.path) })
+fails("createNew of an existing file", "IOError", () => folder.open(place.path, write: true, createNew: true).value())
+target: folder.open(name("written"), read: false, write: true, createNew: true).value()
+octets: utf8("before")
+pending: target.write(octets)
+octets[0] = 88
+check("write", pending.value() === target, true)
+check("write nothing", target.write(utf8("")).value() === target, true)
+fails("write a String", "InvalidIOArgument", () => target.write("a").value())
+target.close().value()
+fails("write after close", "IOLifecycleError", () => target.write(octets).value())
+folder.open(name("emptied"), true, true, false, false, true).value().close().value()
+changed: folder.open(name("changed"), write: true).value()
+changed.write(utf8("X")).value()
+changed.close().value()
+
+// ---- std:io/host_files and std:io/files ------------------------------------------------
+
+readText: (text) => HostFiles.readText(hostPaths, directory + "/" + text, Encoding.UTF8).value()
+writeText: (text, content) => HostFiles.writeText(hostPaths, directory + "/" + text, content, Encoding.UTF8).value()
+check("readText", readText("first.txt"), "first ñ\n")
+check("writeText", writeText("copy.txt", readText("first.txt") + "é€😀"), null)
+check("what it wrote", readText("copy.txt"), "first ñ\né€😀")
+writeText("copy.txt", "short")
+check("it replaces", readText("copy.txt"), "short")
+fails("a file that does not exist", "IOError", () => readText("none"))
+fails("a file that is not UTF-8", "EncodingError", () => readText("wrong"))
+fails("readText of a link", "IOError", () => readText("link"))
+fails("writeText of a link", "IOError", () => writeText("link", "a"))
+fails("writeText without its directory", "IOError", () => writeText("none/a", "a"))
+check("a text with followLink", HostFiles.readText(hostPaths, directory + "/link", Encoding.UTF8, followLink: true).value(), "first ñ\n")
+line: "0123456789abcdef"
+for(index, 0, 13) { line = line + line }
+writeText("large", line + "end")
+large: HostFiles.readBytes(hostPaths, directory + "/large").value()
+check("131,075 octets", (large.size() == 131075) && (large[131074] == 100) && (large[65536] == 48), true)
+check("readAllText", Files.readAllText(folder, place.path, Encoding.UTF8).value(), "first ñ\n")
+check("writeAllText", Files.writeAllText(folder, name("all"), "all\n", Encoding.UTF8).value() === folder, true)
+check("Latin-1", Files.readAllText(folder, name("wrong"), Encoding.Latin1).value(), "ÿþ")
+fails("Latin-1 without the scalar", "EncodingError", () => Encoding.Latin1.encode("€"))
+texts: Future.all(...[HostFiles.readText(hostPaths, directory + "/all", Encoding.UTF8), (() => "task").future()])
+check("a file and a Task", texts.value()[0] + texts.value()[1], "all\ntask")

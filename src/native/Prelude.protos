@@ -16,24 +16,29 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Object`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`, the
-//! prototype of Bytes and those of Errors exist already, without slots. Here, `Runtime` is not an object: each of its messages is a
-//! function of `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an
-//! Error unless its condition is true, and `support` ends the program. `count` is the
-//! number of arguments that the method received, and `arguments` is an Array with them.
+//! `Object`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
+//! `Future`, `Path`, `Process`, the prototype of Bytes and those of Errors exist already,
+//! without slots. Here, `Runtime` is not an object: each of its messages is a function of
+//! `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an Error unless its
+//! condition is true, and `support` ends the program. `count` is the number of arguments that
+//! the method received, and `arguments` is an Array with them.
 //! `initialize` sends `init` with the same arguments to an object, and answers the object.
 //! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
 //! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
-//! `leave` continues to there. `holds` and `stored` find a slot by a String. `install` gives `signal` and `fail` to the runtime.
+//! `leave` continues to there. `holds` and `stored` find a slot by a String. `install` gives
+//! the runtime the functions that it calls. `attach` gives an object a record that no program
+//! can see, which `attached` answers, or null. `named` gives a method more parameters than two,
+//! which a call can name: it answers an Array, where `received` reads each one and `isLeft`
+//! tells the absent ones.
 //!
 //! The variables of this module are not visible in the program. The failures of the
 //! language call `signal`. An operator with a wrong first operand signals
 //! `SlotNotFound`, and with a wrong second one, `Error`.
 //!
 //! A method that Protos defines without code of its own accepts only its number of
-//! arguments. No function here has more than two parameters without a rest, because every
-//! function of a program receives as many arguments as the one that has the most. Those of
-//! the ranges are ordinary Closures, which accept any other one.
+//! arguments. No function here has more than two parameters without a rest, nor any call more
+//! than two arguments, because every function of a program receives as many arguments as the
+//! one that has the most. Those of the ranges are ordinary Closures, which accept any other one.
 
 text: """
     // The handlers that are installed, from the nearest one.
@@ -60,7 +65,7 @@ text: """
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         signal(Error {})
     }
-    Runtime.install(signal, fail)
+    // The functions are chosen after `execute` and `endScope`, which the runtime calls.
     Error.signal: () => {
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         Runtime.require(delegates(this, Error), "an Error was expected")
@@ -85,6 +90,10 @@ text: """
     Runtime.freeze(SlotNotFound)
     Runtime.freeze(IOError)
     Runtime.freeze(EncodingError)
+    Runtime.freeze(InvalidIOArgument)
+    Runtime.freeze(IOLifecycleError)
+    Runtime.freeze(Cancelled)
+    Runtime.freeze(FutureResolutionCycle)
     Runtime.freeze(InvalidReturn)
     Runtime.freeze(InvalidSuper)
     Runtime.freeze(InvalidPredicateResult)
@@ -129,7 +138,8 @@ text: """
     isStandard: (object) => {
         (object === Object) || (object === Array) || (object === Map) || (object === String) ||
             (object === Integer) || (object === Range) || (object === InvertedRange) || (object === Error) ||
-            (object === IdentityMap) || (object === Encoding) || (object === bytes)
+            (object === IdentityMap) || (object === Encoding) || (object === bytes) || (object === Future) ||
+            (object === Path) || (object === Process)
     }
     holds: (object, name) => {
         Runtime.require(Runtime.isString(name), "a String was expected")
@@ -145,6 +155,12 @@ text: """
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         Runtime.require(holds(this, name), "the object does not have this slot")
         Runtime.stored(this, name)
+    }
+    // Runs the Closure in a new Task.
+    Object.future: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(this), "only a Closure can run in a Task")
+        start(runnable(this))
     }
     Runtime.freeze(Object)
 
@@ -260,6 +276,311 @@ text: """
     }
     createKeyed(Map, 4)
     createKeyed(IdentityMap, 2)
+
+    newQueue: () => ({ first: null; last: null })
+    enqueue: (queue, given) => {
+        entry: { item: given; next: null }
+        if(queue.last === null) { queue.first = entry } else { queue.last.next = entry }
+        queue.last = entry
+        null
+    }
+    // The first element, or null.
+    dequeue: (queue) => {
+        entry: queue.first
+        if(entry === null) { return null }
+        queue.first = entry.next
+        if(entry.next === null) { queue.last = null }
+        entry.item
+    }
+
+    // What a Future has inside. `waiters` are Closures that run when it is not pending any more.
+    // `task` is the Task that it waits for, and `adopted` the state that it will copy. `value`
+    // is in an Array, because a Closure that is read from a slot gets another `this`.
+    states: {}
+    newState: (work) => (states {
+        isPending: true
+        isCancelled: false
+        error: null
+        value: null
+        task: work
+        adopted: null
+        waiters: newQueue()
+    })
+    // The state of a Future, or null.
+    stateIn: (value) => {
+        state: Runtime.attached(value)
+        if((state !== null) && (Runtime.parent(state) === states)) { state } else { null }
+    }
+    stateOf: (future) => {
+        state: stateIn(future)
+        Runtime.require(state !== null, "a Future was expected")
+        state
+    }
+    valueOf: (state) => Runtime.element(state.value, 0)
+    newFuture: (state) => Runtime.attach(Future {}, state)
+
+    settle: (state) => {
+        state.isPending = false
+        state.task = null
+        state.adopted = null
+        waiter: dequeue(state.waiters)
+        while(waiter !== null) {
+            waiter()
+            waiter = dequeue(state.waiters)
+        }
+    }
+    resolve: (state, value) => {
+        state.value = [value]
+        settle(state)
+    }
+    reject: (state, error) => {
+        state.error = error
+        settle(state)
+    }
+    abandon: (state) => {
+        state.isCancelled = true
+        settle(state)
+    }
+    copyOutcome: (state, source) => {
+        state.isCancelled = source.isCancelled
+        state.error = source.error
+        state.value = source.value
+        settle(state)
+    }
+    // The state ends as `source` does.
+    adopt: (state, source) => {
+        link: source
+        while((link !== null) && (link !== state)) { link = link.adopted }
+        if(link !== null) {
+            reject(state, FutureResolutionCycle {})
+        } else {
+            state.task = null
+            state.adopted = source
+            follow: () => if(state.isPending) { copyOutcome(state, source) }
+            if(source.isPending) { enqueue(source.waiters, follow) } else { follow() }
+        }
+    }
+
+    // A Task. `body` has its Closure in an Array, for the same reason. `owner` is the one that
+    // started it, and `children` has those that it started and have not ended. `wake` makes it
+    // continue while it waits for something that a cancellation interrupts. `isLeaving` says
+    // that a cancellation has interrupted it already. `fiber` is null until it runs.
+    newTask: (work, starter) => ({
+        body: [work]
+        owner: starter
+        state: null
+        children: IdentityMap()
+        handlers: null
+        fiber: null
+        wake: null
+        isRequested: false
+        isLeaving: false
+        emptied: newQueue()
+    })
+    // The Task of the program has no state.
+    running: newTask(null, null)
+    running.fiber = Runtime.main_fiber()
+    ready: newQueue()
+    // The fibers without a Task, whose stacks are used again.
+    idle: newQueue()
+
+    start: (work) => {
+        task: newTask(work, running)
+        task.state = newState(task)
+        running.children[task] = true
+        enqueue(ready, task)
+        newFuture(task.state)
+    }
+    // The next Task that can run. Only another Task can make one continue.
+    choose: () => {
+        next: dequeue(ready)
+        Runtime.support(next !== null, "waiting for a Task that never ends is not supported yet")
+        next
+    }
+    switchTo: (next) => {
+        fiber: running.fiber
+        running = next
+        Runtime.switch(fiber, next.fiber)
+    }
+    // Runs other Tasks until something calls one of the Closures that are added to `waiters`.
+    // A cancellation also ends the wait when `isInterruptible`.
+    wait: (waiters, isInterruptible) => {
+        task: running
+        waits: true
+        wake: () => {
+            if(waits) {
+                waits = false
+                enqueue(ready, task)
+            }
+        }
+        enqueue(waiters, wake)
+        if(isInterruptible && !task.isLeaving) { task.wake = wake }
+        task.handlers = handlers
+        next: choose()
+        if(next !== task) {
+            if(next.fiber === null) {
+                next.fiber = dequeue(idle)
+                if(next.fiber === null) { next.fiber = Runtime.new_fiber() }
+            }
+            switchTo(next)
+        }
+        handlers = task.handlers
+        task.wake = null
+    }
+    request: (task) => {
+        task.isRequested = true
+        wake: task.wake
+        if(wake !== null) { wake() }
+    }
+    requestAll: (task) => { task.children.each((child, known) => request(child)) }
+    // Leaves the current Task if its cancellation was requested. This happens once, so its
+    // cleanups can wait.
+    observe: () => {
+        if(running.isRequested && !running.isLeaving) { interrupt() }
+    }
+    interrupt: () => {
+        running.isLeaving = true
+        requestAll(running)
+        Runtime.leave(running, null)
+    }
+    // Waits until the state is not pending.
+    waitFor: (state) => {
+        if(state.isPending) {
+            observe()
+            wait(state.waiters, true)
+            observe()
+        }
+    }
+    // Waits for the Tasks that the current one started, after cancelling them if it failed.
+    endScope: (isFailed) => {
+        task: running
+        if(isFailed) { requestAll(task) }
+        while(task.children.size() > 0) { wait(task.emptied, false) }
+    }
+    execute: (task) => {
+        handlers = null
+        isCancelled: task.isRequested
+        error: null
+        value: null
+        if(!isCancelled) {
+            answer: Runtime.attempt(Runtime.element(task.body, 0))
+            if(Runtime.isLeft(answer)) {
+                isCancelled = Runtime.destination() === task
+                error = Runtime.carried()
+            } else {
+                value = answer
+            }
+        }
+        endScope(isCancelled || (error !== null))
+        siblings: task.owner.children
+        siblings.remove(task)
+        if(siblings.size() == 0) {
+            waiter: dequeue(task.owner.emptied)
+            if(waiter !== null) { waiter() }
+        }
+        source: stateIn(value)
+        if(isCancelled) {
+            abandon(task.state)
+        } else {
+            if(error !== null) {
+                reject(task.state, error)
+            } else {
+                if(source === null) { resolve(task.state, value) } else { adopt(task.state, source) }
+            }
+        }
+    }
+    // What each new fiber runs. A Task that has not started can use the fiber of the last one.
+    work: () => {
+        while(true) {
+            task: running
+            execute(task)
+            next: choose()
+            if(next.fiber === null) {
+                next.fiber = task.fiber
+                running = next
+            } else {
+                enqueue(idle, task.fiber)
+                switchTo(next)
+            }
+        }
+    }
+    // What the program does last. It receives the Error that nothing handled, or null.
+    finish: (error) => {
+        handlers = null
+        endScope(error !== null)
+    }
+    Runtime.install(signal, fail, work, finish)
+
+    Future.value: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        state: stateOf(this)
+        waitFor(state)
+        if(state.isCancelled) { signal(Cancelled {}) }
+        if(state.error !== null) { signal(state.error) }
+        valueOf(state)
+    }
+    Future.then: (transform) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        source: stateOf(this)
+        Runtime.invokable(transform)
+        start(() => {
+            waitFor(source)
+            if(source.isCancelled) { interrupt() }
+            if(source.error !== null) { signal(source.error) }
+            transform(valueOf(source))
+        })
+    }
+    Future.cancel: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        state: stateOf(this)
+        if(state.isPending) {
+            if(state.task === null) { abandon(state) } else { request(state.task) }
+        }
+        this
+    }
+    // The first source that is not resolved decides how the Future ends.
+    Future.all: (...sources) => {
+        Runtime.require(this === Future, "only the prototype waits for several Futures")
+        sources.each((source) => stateOf(source))
+        state: newState(null)
+        size: Runtime.length(sources)
+        values: [...sources]
+        index: 0
+        advance: null
+        advance = () => {
+            waits: false
+            while(state.isPending && !waits && (index < size)) {
+                source: stateIn(Runtime.element(sources, index))
+                if(source.isPending) {
+                    enqueue(source.waiters, advance)
+                    waits = true
+                } else {
+                    if(source.isCancelled || (source.error !== null)) {
+                        copyOutcome(state, source)
+                    } else {
+                        Runtime.replace(values, index, valueOf(source))
+                        index = index + 1
+                    }
+                }
+            }
+            if(state.isPending && !waits) { resolve(state, values) }
+        }
+        advance()
+        newFuture(state)
+    }
+    Runtime.freeze(Future)
+
+    // Futures of operations of the system, which end before they are answered.
+    resolved: (value) => {
+        state: newState(null)
+        resolve(state, value)
+        newFuture(state)
+    }
+    failed: (prototype) => {
+        state: newState(null)
+        reject(state, prototype {})
+        newFuture(state)
+    }
 
     // The octet where the scalar at `index` begins.
     octetOf: (text, index) => {
@@ -414,18 +735,67 @@ text: """
         (size >= 3) && (Runtime.octet(buffer, 0) == 239) && (Runtime.octet(buffer, 1) == 187) &&
             (Runtime.octet(buffer, 2) == 191)
     }
+    // Each scalar of Latin-1 is an octet. In UTF-8, those from 128 have two.
+    encodeLatin1: (text) => {
+        octets: Runtime.octets(text)
+        size: Runtime.scalars(text)
+        buffer: Runtime.blank(size)
+        position: 0
+        index: 0
+        while(position < octets) {
+            octet: Runtime.octet(text, position)
+            position = position + 1
+            if(octet >= 128) {
+                if(octet > 195) { signal(EncodingError {}) }
+                octet = (octet - 192) * 64 + Runtime.octet(text, position) - 128
+                position = position + 1
+            }
+            Runtime.write(buffer, index, octet)
+            index = index + 1
+        }
+        Runtime.wrap(buffer, size)
+    }
+    decodeLatin1: (source) => {
+        size: Runtime.extent(source)
+        buffer: Runtime.buffer(source)
+        octets: size
+        index: 0
+        while(index < size) {
+            if(Runtime.octet(buffer, index) >= 128) { octets = octets + 1 }
+            index = index + 1
+        }
+        text: Runtime.blank(octets)
+        position: 0
+        index = 0
+        while(index < size) {
+            octet: Runtime.octet(buffer, index)
+            index = index + 1
+            if(octet >= 128) {
+                Runtime.write(text, position, 192 + octet.div(64))
+                position = position + 1
+                octet = 128 + octet % 64
+            }
+            Runtime.write(text, position, octet)
+            position = position + 1
+        }
+        Runtime.part(text, 0, octets, size)
+    }
     Encoding.UTF8: Encoding {}
+    Encoding.Latin1: Encoding {}
     utf8: Encoding.UTF8
+    latin1: Encoding.Latin1
     Encoding.encode: (text) => {
-        Runtime.require(this === utf8, "an encoding was expected")
+        Runtime.require((this === utf8) || (this === latin1), "an encoding was expected")
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        if(this === latin1) { return encodeLatin1(text) }
         size: Runtime.octets(text)
         Runtime.wrap(Runtime.part(text, 0, size, 0), size)
     }
     // A mark of the order of octets at the start is not part of the text.
     Encoding.decode: (source) => {
-        Runtime.require(this === utf8, "an encoding was expected")
+        Runtime.require((this === utf8) || (this === latin1), "an encoding was expected")
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        if(this === latin1) { return decodeLatin1(source) }
         size: Runtime.extent(source)
         buffer: Runtime.buffer(source)
         scalars: scalarsIn(buffer, size)
@@ -437,6 +807,7 @@ text: """
         }
     }
     Runtime.freeze(utf8)
+    Runtime.freeze(latin1)
     Runtime.freeze(Encoding)
 
     // What `std:text` receives.
@@ -538,4 +909,268 @@ text: """
         null
     }
     Runtime.freeze(InvertedRange)
+
+    // ---- Paths and files
+
+    // Whether the String has the octet, which is not part of a longer scalar.
+    hasOctet: (text, wanted) => {
+        position: Runtime.octets(text) - 1
+        while((position >= 0) && (Runtime.octet(text, position) != wanted)) { position = position - 1 }
+        position >= 0
+    }
+
+    // A Path has its components, and a String that is the same only in equal Paths: the octet
+    // 255, which no String has, is before each component.
+    paths: {}
+    mark: Runtime.blank(1)
+    Runtime.write(mark, 0, 255)
+    newPath: (names, text) => {
+        path: Runtime.attach(Path {}, paths { components: names; key: text })
+        Runtime.freeze(Runtime.attachKey(path, text))
+    }
+    // The record of a value whose record has this parent, or null.
+    recordIn: (value, kind) => {
+        record: Runtime.attached(value)
+        if((record !== null) && (Runtime.parent(record) === kind)) { record } else { null }
+    }
+    Path.relative: () => {
+        Runtime.require(this === Path, "only the prototype creates the empty Path")
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        newPath([], "")
+    }
+    Path.child: (name) => {
+        record: recordIn(this, paths)
+        Runtime.require(record !== null, "a Path was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isString(name), "a String was expected")
+        Runtime.require((name != "") && (name != ".") && (name != ".."), "this name is not a component")
+        newPath([...record.components, name], Runtime.concat([record.key, mark, name]))
+    }
+    Runtime.freeze(Path)
+    pathKernel: {
+        componentCount: (path) => {
+            record: recordIn(path, paths)
+            if(record === null) { -1 } else { record.components.size() }
+        }
+        componentAt: (path, index) => recordIn(path, paths).components[index]
+    }
+    Runtime.freeze(pathKernel)
+
+    missing: () => {
+        Runtime.support(false, "this operation of files is not supported yet")
+        null
+    }
+
+    // An open File. `number` is that of the system, or -1 when it is closed.
+    files: {}
+    fileOf: (value) => {
+        record: recordIn(value, files)
+        Runtime.require(record !== null, "a File was expected")
+        record
+    }
+    readFile: (maximum) => {
+        record: fileOf(this)
+        if(!Runtime.isInteger(maximum) || (maximum < 1) || (maximum > 2147483647)) {
+            return failed(InvalidIOArgument)
+        }
+        if(record.number < 0) { return failed(IOLifecycleError) }
+        size: maximum
+        if(size > 65536) { size = 65536 }
+        buffer: Runtime.blank(size)
+        count: Runtime.read_file(record.number, buffer, size)
+        if(count < 0) { return failed(IOError) }
+        resolved(if(count == 0) { null } else { Runtime.wrap(buffer, count) })
+    }
+    writeFile: (source) => {
+        record: fileOf(this)
+        if(!Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
+        if(record.number < 0) { return failed(IOLifecycleError) }
+        size: Runtime.extent(source)
+        position: 0
+        while(position < size) {
+            count: Runtime.write_file(record.number, Runtime.buffer(source), position, size)
+            if(count < 0) { return failed(IOError) }
+            position = position + count
+        }
+        resolved(this)
+    }
+    closeFile: () => {
+        record: fileOf(this)
+        number: record.number
+        record.number = -1
+        if((number >= 0) && (Runtime.close_file(number) < 0)) { return failed(IOError) }
+        resolved(this)
+    }
+    newFile: (descriptor, access) => {
+        file: { close: closeFile; position: missing; seek: missing; seekBy: missing; seekToEnd: missing; size: missing }
+        if(access.reads) { file.read: readFile }
+        if(access.writes) {
+            file.truncate: missing
+            file.write: writeFile
+        }
+        Runtime.attach(file, files { number: descriptor })
+    }
+
+    // The options for `open` of the system, in Linux with x86-64.
+    writeOnly: 1
+    readAndWrite: 2
+    createMissing: 64
+    onlyNew: 128
+    emptyFirst: 512
+    // Never waits for the other end of a pipe, follows a link or gives the file to another program.
+    safely: 2048 + 131072 + 524288
+
+    isBoolean: (value) => (value === true) || (value === false)
+    // Answers what finds the argument in a position, or `other` when it is absent.
+    reader: (values) => (place, other) => {
+        isGiven: (place < Runtime.length(values)) && !Runtime.isLeft(Runtime.received(values, place))
+        if(isGiven) { Runtime.received(values, place) } else { other }
+    }
+
+    // `directory` is the text of the directory that it gives access to.
+    filesystems: {}
+    openFile: () => {
+        values: Runtime.named("path", "read", "write", "create", "createNew", "truncate")
+        record: recordIn(this, filesystems)
+        Runtime.require(record !== null, "a Filesystem was expected")
+        given: reader(values)
+        path: recordIn(given(0, null), paths)
+        access: { reads: given(1, true); writes: given(2, false) }
+        creates: given(3, false)
+        createsNew: given(4, false)
+        truncates: given(5, false)
+        if((path === null) || !isBoolean(access.reads) || !isBoolean(access.writes) || !isBoolean(creates) ||
+            !isBoolean(createsNew) || !isBoolean(truncates)) { return failed(InvalidIOArgument) }
+        if((!access.reads && !access.writes) || (truncates && !access.writes) || (creates && createsNew)) {
+            return failed(InvalidIOArgument)
+        }
+        count: path.components.size()
+        Runtime.support(count < 2, "a Path with several components is not supported yet")
+        // The directory itself is not a file.
+        if(count == 0) { return failed(IOError) }
+        name: path.components[0]
+        if(hasOctet(name, 47) || hasOctet(name, 0)) { return failed(IOError) }
+        options: safely
+        if(access.writes) { options = options + (if(access.reads) { readAndWrite } else { writeOnly }) }
+        if(creates) { options = options + createMissing }
+        if(createsNew) { options = options + createMissing + onlyNew }
+        if(truncates) { options = options + emptyFirst }
+        number: Runtime.open_file(Runtime.concat([record.directory, "/", name, "\u{0}"]), options)
+        if(number < 0) { return failed(IOError) }
+        // The kind of a regular file is 8.
+        if(Runtime.file_mode(number).div(4096) != 8) {
+            Runtime.close_file(number)
+            return failed(IOError)
+        }
+        resolved(newFile(number, access))
+    }
+    newFilesystem: (text) => {
+        object: { entries: missing; open: openFile; remove: missing; replace: missing }
+        Runtime.attach(object, filesystems { directory: text })
+    }
+
+    // The String in a buffer of the system, or null when it is not valid.
+    textIn: (buffer) => {
+        size: Runtime.octets(buffer)
+        scalars: scalarsIn(buffer, size)
+        if(scalars < 0) { null } else { Runtime.part(buffer, 0, size, scalars) }
+    }
+    // The octet after the last `/`, which is at 0 when there is none.
+    nameStart: (text) => {
+        position: Runtime.octets(text)
+        while((position > 0) && (Runtime.octet(text, position - 1) != 47)) { position = position - 1 }
+        position
+    }
+    // The text before an octet, and from it.
+    before: (text, end) => textIn(Runtime.part(text, 0, end, 0))
+    after: (text, start) => textIn(Runtime.part(text, start, Runtime.octets(text), 0))
+    located: (directory, found) => {
+        // `/.` accepts only a directory.
+        text: Runtime.real_path(Runtime.concat([directory, "/.\u{0}"]))
+        if(text === null) { return failed(IOError) }
+        resolved(Runtime.freeze({ filesystem: newFilesystem(text); path: found }))
+    }
+    locators: {}
+    locate: () => {
+        values: Runtime.named("text", "followLink")
+        Runtime.require(recordIn(this, locators) !== null, "a hostPaths was expected")
+        given: reader(values)
+        wanted: given(0, null)
+        follows: given(1, false)
+        if(!Runtime.isString(wanted) || !isBoolean(follows)) { return failed(InvalidIOArgument) }
+        if((wanted == "") || hasOctet(wanted, 0)) { return failed(InvalidIOArgument) }
+        if(follows && (Runtime.link_size(Runtime.concat([wanted, "\u{0}"])) >= 0)) {
+            wanted = Runtime.real_path(Runtime.concat([wanted, "\u{0}"]))
+            if(wanted === null) { return failed(IOError) }
+            wanted = textIn(wanted)
+            if(wanted === null) { return failed(IOError) }
+        }
+        start: nameStart(wanted)
+        name: after(wanted, start)
+        if((name == "") || (name == ".") || (name == "..")) { return located(wanted, Path.relative()) }
+        located(if(start == 0) { "." } else { before(wanted, start) }, Path.relative().child(name))
+    }
+    hostPaths: Runtime.attach({ locate: locate; resolve: missing }, locators {})
+
+    // What `std:io/files` receives.
+    filesystemBridge: {
+        // All its operations are for a Filesystem that can do them, and a value that is not one
+        // answers -1.
+        support: (value) => if(recordIn(value, filesystems) === null) { -1 } else { 2 }
+        isPath: (value) => recordIn(value, paths) !== null
+        isEntropy: missing
+        isWritableFilesystem: missing
+        isFileCapability: missing
+        supportsPublication: missing
+        metadata: missing
+        entries: missing
+        remove: missing
+        setPermissions: missing
+        setTimes: missing
+        createDirectory: missing
+        openNew: missing
+        openExisting: missing
+        pathProfile: missing
+        createPrivateDirectory: missing
+        openPrivateFile: missing
+        openWritableExisting: missing
+        fileProfile: missing
+        setStagedMode: missing
+        commit: missing
+        removeOwned: missing
+    }
+    Runtime.freeze(filesystemBridge)
+
+    // ---- The process
+
+    processes: {}
+    requireProcess: (value) => {
+        Runtime.require(recordIn(value, processes) !== null, "a Process was expected")
+    }
+    Process.args: () => {
+        requireProcess(this)
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        size: Runtime.argument_count()
+        found: Runtime.newArray(size)
+        index: 0
+        while(index < size) {
+            text: textIn(Runtime.argument(index))
+            Runtime.require(text !== null, "an argument of the process is not a valid String")
+            Runtime.append(found, text)
+            index = index + 1
+        }
+        Runtime.freeze(found)
+    }
+    Process.setExitCode: (code) => {
+        requireProcess(this)
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(isOctet(code), "an Integer from 0 to 255 was expected")
+        Runtime.end_with(code)
+    }
+    Process.construct: () => {
+        Runtime.require(false, "a Process cannot be created")
+        null
+    }
+    Runtime.freeze(Process)
+    process: Runtime.freeze(Runtime.attach(Process {}, processes {}))
     """

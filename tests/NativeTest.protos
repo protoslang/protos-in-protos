@@ -45,8 +45,8 @@ tests: [
         rejects("missing = 1", "the name missing")
         rejects("Bytes()", "the name Bytes")
         rejects("Runtime", "the name Runtime")
-        rejects("handlers", "the name handlers")
-        rejects("Cancelled", "the name Cancelled")
+        rejects("ready", "the name ready")
+        rejects("Actor", "the name Actor")
         rejects("f: print", "the name print")
         rejects("if(true) { x: 1 }; x", "the name x")
         rejects("f: (n) => n; n", "the name n")
@@ -88,7 +88,7 @@ tests: [
         rejects("import(\"a\")", "import of a")
         rejects("a: \"./a.protos\"; import(a)", "import of a computed name")
         rejects("import(1)", "import of a computed name")
-        rejects("import.resolve(\"./a.protos\")", "the message resolve")
+        rejects("import.resolve(\"./a.protos\")", "the name import")
         rejects("f: import", "the name import")
     }),
     Test("rejects imported files without support", () => {
@@ -108,17 +108,18 @@ tests: [
     Test("rejects creating a variable twice", () => {
         rejects("x: 1; x: 2", "creating x twice")
         rejects("f: (x) => { x: 2 }", "creating x twice")
+        rejects("process: 1", "creating process twice")
     }),
     Test("rejects names of slots that the program does not create", () => {
         rejects("a: {}; a.x", "the slot x")
         rejects("a: {}; a.x = 1", "the slot x")
         rejects("a: {}; a.x()", "the message x")
-        rejects("a: {}; a.close()", "the message close")
+        rejects("a: {}; a.slotNames()", "the message slotNames")
         rejects("a: { m: () => super.x() }", "the message x")
         rejects("a: { m: () => x }", "the name x")
     }),
     Test("rejects names that Protos finds before the slots of this", () => {
-        rejects("a: { Path: 1; m: () => Path }", "the name Path")
+        rejects("a: { Float: 1; m: () => Float }", "the name Float")
         rejects("a: { print: 1; m: () => print }", "the name print")
     }),
     Test("rejects slots with the names of messages that run in place", () => {
@@ -143,7 +144,7 @@ tests: [
         rejects("7.div(...[1])", "Spread")
         rejects("print(value: 1)", "Named")
         rejects("7.div(by: 1)", "Named")
-        rejects("Encoding.Latin1", "the slot Latin1")
+        rejects("Encoding.UTF16", "the slot UTF16")
         rejects("f: () => %{}; Map: 1", "a Map where a variable can hide its name")
         rejects("^ 1", "^ outside a function")
         rejects("if(true) { ^ 1 }", "^ outside a function")

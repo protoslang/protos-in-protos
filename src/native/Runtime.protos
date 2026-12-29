@@ -53,6 +53,15 @@
 //!
 //! Every object comes from `@allocate`, except Strings and `positions`.
 //!
+//! What a Future, a Path, a File and the other objects of the system have inside is in a slot
+//! that no program can name, `@record_name`. Two Paths are equal when the Strings in their slot
+//! `@key_name` are.
+//!
+//! Each Task runs in a `%Fiber`, which has its own stack. `@fibers` has all of them, so the
+//! collector reads the stacks of those that do not run now. The prelude chooses which one
+//! runs. The context of a function with a `^` in its Closures has, after the word of `^`,
+//! the Task that runs the function, because `^` cannot return to another one.
+//!
 //! A function that is left answers 0 or false, after storing in `@destination` who stops
 //! that, and in `@carried` what it receives: for `^`, the context of the function that
 //! returns and its value, and for an Error, its handler in `Prelude.protos`, or null, and
@@ -91,6 +100,10 @@ text: """
     ; code, the object of the module or 0, map of the module without variables
     %Parameter = type { i64, i64 }
     ; String with its name, what it receives when it is absent
+    %Fiber = type { ptr, ptr, ptr, ptr, ptr }
+    ; map, the first word in use of its stack, the end of its stack, its registers, next fiber
+    %Registers = type { i64, ptr, ptr, i64, i64, [928 x i8] }
+    ; flags, what runs after it, stack, flags of the stack, size of the stack, the others
 
     @object_map = internal global %Map { i64 0, i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 16, ptr null, ptr null, i64 0, ptr null, ptr null }
@@ -126,12 +139,29 @@ text: """
     @invalid_comparator_order = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @io_error = internal global %Object { ptr @error_map, ptr null, i64 0, ptr @io_error_map }
     @encoding_error = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
+    @invalid_io_argument = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
+    @io_lifecycle_error = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
+    @cancelled = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @future_resolution_cycle = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @future = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @path = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @process = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @epoch = internal global i64 1
     @destination = internal global i64 0
     @carried = internal global i64 0
     @given = internal global ptr null
     @signaler = internal global i64 0
     @failer = internal global i64 0
+    @worker = internal global i64 0
+    @finisher = internal global i64 0
+    @fibers = internal global ptr null
+    @active = internal global ptr null
+    @other_roots = internal global ptr null
+    @all_arguments = internal global i64 0
+    @argument_values = internal global ptr null
+    @exit_status = internal global i32 0
+    @record_name = internal constant i64 0
+    @key_name = internal constant i64 1
     @failure_step = internal global %Step zeroinitializer
     @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
     @null_text = private constant [5 x i8] c"null\\00"
@@ -176,8 +206,29 @@ text: """
     declare i32 @dprintf(i32, ptr, ...)
     declare void @exit(i32)
     declare void @GC_init()
+    declare void @GC_set_min_bytes_allocd(i64)
     declare ptr @GC_malloc(i64)
     declare ptr @GC_malloc_atomic(i64)
+    declare i32 @GC_get_stack_base(ptr)
+    declare void @GC_set_stackbottom(ptr, ptr)
+    declare ptr @GC_get_push_other_roots()
+    declare void @GC_set_push_other_roots(ptr)
+    declare void @GC_push_all_eager(ptr, ptr)
+    declare ptr @llvm.stacksave.p0()
+    declare i32 @getcontext(ptr) returns_twice
+    declare void @makecontext(ptr, ptr, i32, ...)
+    declare i32 @swapcontext(ptr, ptr)
+    declare ptr @mmap(ptr, i64, i32, i32, i32, i64)
+    declare i32 @mprotect(ptr, i64, i32)
+    declare i64 @strlen(ptr)
+    declare void @free(ptr)
+    declare ptr @realpath(ptr, ptr)
+    declare i64 @readlink(ptr, ptr, i64)
+    declare i32 @open(ptr, i32, ...)
+    declare i32 @fstat(i32, ptr)
+    declare i64 @read(i32, ptr, i64)
+    declare i64 @write(i32, ptr, i64)
+    declare i32 @close(i32)
 
     ; New memory, full of zeros.
     define internal ptr @allocate(i64 %size) {
@@ -247,8 +298,8 @@ text: """
       ret i64 0
     }
 
-    ; Leaves them up to the one whose context is `home`, if it has not ended.
-    define internal void @return_to(i64 %home, i64 %value) {
+    ; Leaves them up to the one whose context is `home`, if it has not ended and `task` runs it.
+    define internal void @return_to(i64 %home, i64 %value, i64 %task) {
       %none = icmp eq i64 %home, 0
       br i1 %none, label %ended, label %context
     context:
@@ -256,7 +307,11 @@ text: """
       %place = getelementptr i64, ptr %address, i64 1
       %state = load i64, ptr %place
       %over = icmp eq i64 %state, 0
-      br i1 %over, label %ended, label %active
+      %task_place = getelementptr i64, ptr %address, i64 2
+      %owner = load i64, ptr %task_place
+      %other = icmp ne i64 %owner, %task
+      %unreachable = or i1 %over, %other
+      br i1 %unreachable, label %ended, label %active
     active:
       call i64 @leave(i64 %home, i64 %value)
       ret void
@@ -675,7 +730,11 @@ text: """
     slot:
       %name_place = getelementptr %Map, ptr %map, i32 0, i32 3
       %name = load ptr, ptr %name_place
-      %mark = icmp eq ptr %name, @frozen_message
+      %frozen = icmp eq ptr %name, @frozen_message
+      %record = icmp eq ptr %name, @record_name
+      %key = icmp eq ptr %name, @key_name
+      %inside = or i1 %record, %key
+      %mark = or i1 %frozen, %inside
       br i1 %mark, label %next, label %search
     search:
       %index = phi i64 [ 0, %slot ], [ %following, %other ]
@@ -763,7 +822,7 @@ text: """
 
     ; What reading a slot of `owner` with this value answers: a Closure becomes a new
     ; one for `receiver`, with the same slots.
-    define internal i64 @read(i64 %value, i64 %receiver, i64 %owner) {
+    define internal i64 @read_value(i64 %value, i64 %receiver, i64 %owner) {
       %kind = call i64 @kind_of(i64 %value)
       %is_closure = icmp eq i64 %kind, 1
       br i1 %is_closure, label %extract, label %done
@@ -1152,6 +1211,15 @@ text: """
       %is_text = call i1 @is_string(i64 %word)
       br i1 %is_text, label %text, label %other
     other:
+      %key = call i64 @own(i64 %word, ptr @key_name)
+      %keyless = icmp eq i64 %key, 0
+      %identical = icmp eq ptr %name, null
+      %plain = or i1 %keyless, %identical
+      br i1 %plain, label %find, label %keyed
+    keyed:
+      %of_key = call i64 @hash_of(i64 %key, ptr null)
+      ret i64 %of_key
+    find:
       %found = call {i64, i64} @lookup(i64 %word, ptr %name)
       %owner = extractvalue {i64, i64} %found, 0
       %absent = icmp eq i64 %owner, 0
@@ -1214,7 +1282,7 @@ text: """
       %removed = icmp eq i64 %stored, 0
       br i1 %removed, label %different, label %compare
     compare:
-      %same_text = call i1 @same_string(i64 %key, i64 %stored)
+      %same_text = call i1 @same_value(i64 %key, i64 %stored)
       ret i1 %same_text
     equal:
       ret i1 true
@@ -1698,7 +1766,7 @@ text: """
     }
 
     ; Changes an octet of a buffer.
-    define internal i64 @write(i64 %buffer, i64 %position, i64 %value) {
+    define internal i64 @write_octet(i64 %buffer, i64 %position, i64 %value) {
       %string = inttoptr i64 %buffer to ptr
       %text = getelementptr %String, ptr %string, i32 1
       %offset = ashr i64 %position, 1
@@ -1857,6 +1925,34 @@ text: """
       ret i1 false
     }
 
+    ; Whether two objects that are not the same one are equal: Strings, or Paths.
+    define internal i1 @same_value(i64 %left, i64 %right) {
+      %text = call i1 @is_string(i64 %left)
+      br i1 %text, label %texts, label %other
+    texts:
+      %same_text = call i1 @same_string(i64 %left, i64 %right)
+      ret i1 %same_text
+    other:
+      %left_bit = and i64 %left, 1
+      %right_bit = and i64 %right, 1
+      %bits = or i64 %left_bit, %right_bit
+      %integer = icmp ne i64 %bits, 0
+      br i1 %integer, label %different, label %objects
+    objects:
+      %left_key = call i64 @own(i64 %left, ptr @key_name)
+      %keyless = icmp eq i64 %left_key, 0
+      br i1 %keyless, label %different, label %path
+    path:
+      %right_key = call i64 @own(i64 %right, ptr @key_name)
+      %none = icmp eq i64 %right_key, 0
+      br i1 %none, label %different, label %compare
+    compare:
+      %same = call i1 @same_string(i64 %left_key, i64 %right_key)
+      ret i1 %same
+    different:
+      ret i1 false
+    }
+
     ; Prints a String, which can have the scalar 0, and the end of the line.
     define internal void @print_string(i64 %word) {
     start:
@@ -1879,6 +1975,285 @@ text: """
     end:
       call i32 @putchar(i32 10)
       ret void
+    }
+
+    ; Gives a new object of the prelude a slot that no program can name.
+    define internal i64 @attach(i64 %word, i64 %value, ptr %name) {
+      %step = alloca %Step
+      store ptr null, ptr %step
+      call i1 @create(ptr %step, i64 %word, ptr %name, i64 %value)
+      ret i64 %word
+    }
+
+    ; What `@attach` gave to the value itself, or null.
+    define internal i64 @attached(i64 %word) {
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %none, label %object
+    object:
+      %record = call i64 @own(i64 %word, ptr @record_name)
+      %absent = icmp eq i64 %record, 0
+      br i1 %absent, label %none, label %found
+    found:
+      ret i64 %record
+    none:
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    ; A fiber whose stack ends at `end`.
+    define internal ptr @add_fiber(ptr %end) {
+      %fiber = call ptr @allocate(i64 40)
+      %registers = call ptr @allocate(i64 968)
+      %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
+      %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
+      %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
+      %next = load ptr, ptr @fibers
+      %top_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 1
+      store ptr @value_map, ptr %fiber
+      store ptr %end, ptr %top_place
+      store ptr %end, ptr %end_place
+      store ptr %registers, ptr %registers_place
+      store ptr %next, ptr %next_place
+      store ptr %fiber, ptr @fibers
+      ret ptr %fiber
+    }
+
+    ; The fiber that runs since the start of the program.
+    define internal i64 @main_fiber() {
+      %base = alloca ptr
+      call i32 @GC_get_stack_base(ptr %base)
+      %end = load ptr, ptr %base
+      %fiber = call ptr @add_fiber(ptr %end)
+      store ptr %fiber, ptr @active
+      %roots = call ptr @GC_get_push_other_roots()
+      store ptr %roots, ptr @other_roots
+      call void @GC_set_push_other_roots(ptr @push_stacks)
+      %word = ptrtoint ptr %fiber to i64
+      ret i64 %word
+    }
+
+    ; Shows the collector the stacks of the fibers that do not run now. Their registers are in
+    ; the memory that it reads.
+    define internal void @push_stacks() {
+    start:
+      %first = load ptr, ptr @fibers
+      %active = load ptr, ptr @active
+      br label %loop
+    loop:
+      %fiber = phi ptr [ %first, %start ], [ %next, %continue ]
+      %ended = icmp eq ptr %fiber, null
+      br i1 %ended, label %others, label %visit
+    visit:
+      %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
+      %next = load ptr, ptr %next_place
+      %running = icmp eq ptr %fiber, %active
+      br i1 %running, label %continue, label %push
+    push:
+      %top_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 1
+      %top = load ptr, ptr %top_place
+      %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
+      %end = load ptr, ptr %end_place
+      call void @GC_push_all_eager(ptr %top, ptr %end)
+      br label %continue
+    continue:
+      br label %loop
+    others:
+      %roots = load ptr, ptr @other_roots
+      %none = icmp eq ptr %roots, null
+      br i1 %none, label %done, label %call
+    call:
+      call void %roots()
+      br label %done
+    done:
+      ret void
+    }
+
+    ; A fiber with a stack of 8 MB, which runs `@work` of the prelude when it is switched to.
+    ; Using more ends the process, because the first page cannot be used.
+    define internal i64 @new_fiber() {
+      %stack = call ptr @mmap(ptr null, i64 8388608, i32 3, i32 34, i32 -1, i64 0)
+      %failed = icmp eq ptr %stack, inttoptr (i64 -1 to ptr)
+      br i1 %failed, label %full, label %create
+    full:
+      call void @stop(ptr @memory_message)
+      unreachable
+    create:
+      call i32 @mprotect(ptr %stack, i64 4096, i32 0)
+      %end = getelementptr i8, ptr %stack, i64 8388608
+      %fiber = call ptr @add_fiber(ptr %end)
+      %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
+      %registers = load ptr, ptr %registers_place
+      call i32 @getcontext(ptr %registers) returns_twice
+      %following_place = getelementptr %Registers, ptr %registers, i32 0, i32 1
+      %stack_place = getelementptr %Registers, ptr %registers, i32 0, i32 2
+      %size_place = getelementptr %Registers, ptr %registers, i32 0, i32 4
+      store ptr null, ptr %following_place
+      store ptr %stack, ptr %stack_place
+      store i64 8388608, ptr %size_place
+      call void (ptr, ptr, i32, ...) @makecontext(ptr %registers, ptr @work, i32 0)
+      %word = ptrtoint ptr %fiber to i64
+      ret i64 %word
+    }
+
+    ; Continues the fiber `to`, and returns when something switches to `from` again.
+    define internal i64 @switch(i64 %from, i64 %to) noinline {
+      %base = alloca ptr
+      %old = inttoptr i64 %from to ptr
+      %new = inttoptr i64 %to to ptr
+      %top = call ptr @llvm.stacksave.p0()
+      %top_place = getelementptr %Fiber, ptr %old, i32 0, i32 1
+      store ptr %top, ptr %top_place
+      store ptr %new, ptr @active
+      %end_place = getelementptr %Fiber, ptr %new, i32 0, i32 2
+      %end = load ptr, ptr %end_place
+      store ptr %end, ptr %base
+      call void @GC_set_stackbottom(ptr null, ptr %base)
+      %old_place = getelementptr %Fiber, ptr %old, i32 0, i32 3
+      %new_place = getelementptr %Fiber, ptr %new, i32 0, i32 3
+      %old_registers = load ptr, ptr %old_place
+      %new_registers = load ptr, ptr %new_place
+      call i32 @swapcontext(ptr %old_registers, ptr %new_registers)
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    ; The functions from here to `@close_file` are the operations of the system. A text for them
+    ; ends with the octet 0, and a failure answers -1.
+
+    define internal ptr @text_of(i64 %word) {
+      %string = inttoptr i64 %word to ptr
+      %text = getelementptr %String, ptr %string, i32 1
+      ret ptr %text
+    }
+
+    define internal i64 @integer_of(i64 %number) {
+      %twice = shl i64 %number, 1
+      %integer = or i64 %twice, 1
+      ret i64 %integer
+    }
+
+    ; A buffer with the octets of a text of the system.
+    define internal i64 @buffer_of(ptr %text) {
+      %size = call i64 @strlen(ptr %text)
+      %new = call ptr @new_string(i64 %size, i64 0)
+      %new_text = getelementptr %String, ptr %new, i32 1
+      call void @llvm.memcpy.p0.p0.i64(ptr %new_text, ptr %text, i64 %size, i1 false)
+      %word = ptrtoint ptr %new to i64
+      ret i64 %word
+    }
+
+    ; How many arguments the process received, without the name of the program.
+    define internal i64 @argument_count() {
+      %count = load i64, ptr @all_arguments
+      %own = sub i64 %count, 1
+      %some = icmp sgt i64 %own, 0
+      %answer = select i1 %some, i64 %own, i64 0
+      %integer = call i64 @integer_of(i64 %answer)
+      ret i64 %integer
+    }
+
+    ; A buffer with an argument of the process.
+    define internal i64 @argument(i64 %index) {
+      %number = ashr i64 %index, 1
+      %position = add i64 %number, 1
+      %values = load ptr, ptr @argument_values
+      %place = getelementptr ptr, ptr %values, i64 %position
+      %text = load ptr, ptr %place
+      %buffer = call i64 @buffer_of(ptr %text)
+      ret i64 %buffer
+    }
+
+    ; Chooses the status of the process when the program ends well.
+    define internal i64 @end_with(i64 %code) {
+      %number = ashr i64 %code, 1
+      %status = trunc i64 %number to i32
+      store i32 %status, ptr @exit_status
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    ; A buffer with the path of an entry that exists, without links, or null.
+    define internal i64 @real_path(i64 %path) {
+      %text = call ptr @text_of(i64 %path)
+      %found = call ptr @realpath(ptr %text, ptr null)
+      %absent = icmp eq ptr %found, null
+      br i1 %absent, label %none, label %copy
+    copy:
+      %buffer = call i64 @buffer_of(ptr %found)
+      call void @free(ptr %found)
+      ret i64 %buffer
+    none:
+      ret i64 ptrtoint (ptr @null to i64)
+    }
+
+    ; The size of what a link says, up to 1, or a failure for anything else.
+    define internal i64 @link_size(i64 %path) {
+      %octet = alloca i8
+      %text = call ptr @text_of(i64 %path)
+      %size = call i64 @readlink(ptr %text, ptr %octet, i64 1)
+      %integer = call i64 @integer_of(i64 %size)
+      ret i64 %integer
+    }
+
+    ; The number of a new open file. A new one gets the permissions that the process allows.
+    define internal i64 @open_file(i64 %path, i64 %options) {
+      %text = call ptr @text_of(i64 %path)
+      %number = ashr i64 %options, 1
+      %flags = trunc i64 %number to i32
+      %file = call i32 (ptr, i32, ...) @open(ptr %text, i32 %flags, i32 438)
+      %wide = sext i32 %file to i64
+      %integer = call i64 @integer_of(i64 %wide)
+      ret i64 %integer
+    }
+
+    ; The kind of an open file, with its permissions.
+    define internal i64 @file_mode(i64 %file) {
+      %state = alloca [144 x i8]
+      %number = ashr i64 %file, 1
+      %descriptor = trunc i64 %number to i32
+      %failed = call i32 @fstat(i32 %descriptor, ptr %state)
+      %known = icmp eq i32 %failed, 0
+      br i1 %known, label %answer, label %reject
+    answer:
+      %place = getelementptr i8, ptr %state, i64 24
+      %mode = load i32, ptr %place
+      %wide = zext i32 %mode to i64
+      %integer = call i64 @integer_of(i64 %wide)
+      ret i64 %integer
+    reject:
+      ret i64 -1
+    }
+
+    ; Reads up to `size` octets into a buffer, and answers how many. There are none at the end.
+    define internal i64 @read_file(i64 %file, i64 %buffer, i64 %size) {
+      %number = ashr i64 %file, 1
+      %descriptor = trunc i64 %number to i32
+      %text = call ptr @text_of(i64 %buffer)
+      %limit = ashr i64 %size, 1
+      %count = call i64 @read(i32 %descriptor, ptr %text, i64 %limit)
+      %integer = call i64 @integer_of(i64 %count)
+      ret i64 %integer
+    }
+
+    ; Writes the octets of a buffer from `first` to `last`, and answers how many it could.
+    define internal i64 @write_file(i64 %file, i64 %buffer, i64 %first, i64 %last) {
+      %number = ashr i64 %file, 1
+      %descriptor = trunc i64 %number to i32
+      %text = call ptr @text_of(i64 %buffer)
+      %start = ashr i64 %first, 1
+      %end = ashr i64 %last, 1
+      %place = getelementptr i8, ptr %text, i64 %start
+      %size = sub i64 %end, %start
+      %count = call i64 @write(i32 %descriptor, ptr %place, i64 %size)
+      %integer = call i64 @integer_of(i64 %count)
+      ret i64 %integer
+    }
+
+    define internal i64 @close_file(i64 %file) {
+      %number = ashr i64 %file, 1
+      %descriptor = trunc i64 %number to i32
+      %failed = call i32 @close(i32 %descriptor)
+      %wide = sext i32 %failed to i64
+      %integer = call i64 @integer_of(i64 %wide)
+      ret i64 %integer
     }
 
     define internal i64 @print(i64 %value) {
@@ -1920,16 +2295,25 @@ text: """
       ret i64 ptrtoint (ptr @null to i64)
     }
 
-    define i32 @main() {
+    ; `@finish` of the prelude waits for the Tasks of the program. It receives its Error, or null.
+    define i32 @main(i32 %count, ptr %values) {
+      %arguments = zext i32 %count to i64
+      store i64 %arguments, ptr @all_arguments
+      store ptr %values, ptr @argument_values
       call void @GC_init()
+      ; Without a minimum, a program with few objects would collect after a few KB.
+      call void @GC_set_min_bytes_allocd(i64 1048576)
       %ready = call i64 @import(ptr @module0)
       %answer = call i64 @import(ptr @module1)
       %finished = icmp ne i64 %answer, 0
       br i1 %finished, label %success, label %error
     success:
-      ret i32 0
+      call void @finish(i64 ptrtoint (ptr @null to i64))
+      %status = load i32, ptr @exit_status
+      ret i32 %status
     error:
       %carried = load i64, ptr @carried
+      call void @finish(i64 %carried)
       %known = call i64 @own(i64 %carried, ptr @failure_step)
       %unknown = icmp eq i64 %known, 0
       %found = inttoptr i64 %known to ptr

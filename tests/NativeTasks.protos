@@ -1,0 +1,44 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `freeze`, IdentityMaps, Bytes, UTF-8 and named arguments. Each check prints a line, and
+//! Tasks that wait keep objects only in their stacks while others create 40 MB of garbage. It
+//! finishes with little memory only when the collector reads those stacks, and when a Task
+//! that ended does not stay.
+
+garbage: () => {
+    total: 0
+    for(index, 0, 2000) {
+        pair: [index, [index]]
+        total = total + pair[1][0]
+    }
+    total
+}
+hold: (n) => {
+    mine: [n, "text" + "s", { inside: [n * 2] }]
+    (() => garbage()).future().value()
+    (() => garbage()).future().value()
+    if((mine[0] == n) && (mine[1] == "texts") && (mine[2].inside[0] == n * 2)) { 1 } else { 0 }
+}
+total: 0
+for(round, 0, 5) {
+    waiting: []
+    for(index, 0, 100) { waiting = [...waiting, (() => hold(index)).future()] }
+    for(future in waiting) { total = total + future.value() }
+}
+print(total)
+ended: 0
+for(index, 0, 100000) { ended = ended + (() => 1).future().value() }
+print(ended)
