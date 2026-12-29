@@ -21,9 +21,9 @@
 //! slots share. A map has its last slot, and the map without it is `previous`. The maps
 //! with one more slot are a list: `extended` is the first one, and `sibling` the next.
 //! The `kind` of a map is 1 in Closures, 2 in objects whose slots cannot change, 3 in
-//! Arrays, 7 in frozen Arrays, 4 in Maps of the program, and 0 in the others. Freezing an
-//! object adds to its map a slot that has no place, so objects with the same slots still
-//! share the map.
+//! Arrays, 7 in frozen Arrays, 4 in Maps of the program, 8 in modules, and 0 in the
+//! others. Freezing an object adds to its map a slot that has no place, so objects with
+//! the same slots still share the map.
 //!
 //! The octets of a String, in UTF-8, come after it. When it has as many octets as
 //! scalars, all are ASCII, and the position of a scalar is that of its octet. Every
@@ -41,6 +41,9 @@
 //!
 //! A function receives `@width` arguments in registers. When a spread gives more, all of them
 //! are in `@given`, until another function is called.
+//!
+//! The variables of a module are in the context of its Closures, and the slots of its object
+//! are the same memory. `@module0` is the prelude, and `@module1` the program.
 //!
 //! Every object comes from `@allocate`, except Strings and `positions`.
 //!
@@ -74,6 +77,8 @@ text: """
     ; map, map with the new slot
     %Failure = type { i64 }
     ; prototype
+    %Module = type { ptr, i64, %Map }
+    ; code, the object of the module or 0, map of the module without variables
 
     @object_map = internal global %Map { i64 0, i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
@@ -88,7 +93,6 @@ text: """
     @null = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @true = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @false = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
-    @module = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @array = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @string = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
@@ -102,6 +106,8 @@ text: """
     @destination = internal global i64 0
     @carried = internal global i64 0
     @given = internal global ptr null
+    @signaler = internal global i64 0
+    @failer = internal global i64 0
     @failure_step = internal global %Step zeroinitializer
     @integer_format = private constant [5 x i8] c"%ld\\0A\\00"
     @null_text = private constant [5 x i8] c"null\\00"
@@ -118,6 +124,7 @@ text: """
     @string_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a String was expected\\00" }
     @join_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"two Integers or two Strings were expected\\00" }
     @exists_message = private constant { %Failure, [24 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [24 x i8] c"the slot already exists\\00" }
+    @module_message = private constant { %Failure, [57 x i8] } { %Failure { i64 0 }, [57 x i8] c"new slots of a module from outside are not supported yet\\00" }
     @memory_message = private constant { %Failure, [18 x i8] } { %Failure { i64 0 }, [18 x i8] c"no memory is left\\00" }
     @value_message = private constant { %Failure, [28 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [28 x i8] c"this value cannot be called\\00" }
     @method_message = private constant { %Failure, [48 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [48 x i8] c"only a slot with a Closure can answer a message\\00" }
@@ -531,9 +538,15 @@ text: """
     look:
       %index = call i64 @index_of(ptr %map, ptr %name)
       %present = icmp sge i64 %index, 0
-      br i1 %present, label %exists, label %extend
+      br i1 %present, label %exists, label %absent
     exists:
       call void @fail(ptr @exists_message)
+      ret i1 false
+    absent:
+      %is_module = icmp eq i64 %kind, 8
+      br i1 %is_module, label %module, label %extend
+    module:
+      call void @fail(ptr @module_message)
       ret i1 false
     extend:
       %position = add i64 %count, 1
@@ -569,6 +582,55 @@ text: """
       br label %done
     done:
       ret i1 true
+    }
+
+    ; The object of a module that starts, whose slots are the variables in `context`.
+    define internal i64 @new_module(ptr %module, ptr %context) {
+      %object = call ptr @allocate(i64 32)
+      %slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
+      %map = getelementptr %Module, ptr %module, i32 0, i32 2
+      store ptr %map, ptr %object
+      store ptr %context, ptr %slots_place
+      %word = ptrtoint ptr %object to i64
+      %instance_place = getelementptr %Module, ptr %module, i32 0, i32 1
+      store i64 %word, ptr %instance_place
+      ret i64 %word
+    }
+
+    ; Makes a variable that a module has just created a slot of its object. `position` is
+    ; that of the variable in the context. This happens once, so `@epoch` always changes.
+    define internal void @publish(i64 %word, ptr %name, i64 %position) {
+      %object = inttoptr i64 %word to ptr
+      %map = load ptr, ptr %object
+      %count = add i64 %position, 1
+      %new = call ptr @extended(ptr %map, ptr %name, i64 8, i64 %count)
+      store ptr %new, ptr %object
+      %epoch = load i64, ptr @epoch
+      %next = add i64 %epoch, 1
+      store i64 %next, ptr @epoch
+      ret void
+    }
+
+    ; The object of a module, which runs when it has none. The code stores the object
+    ; before anything else, and a module that is left loses it.
+    define internal i64 @import(ptr %module) {
+      %instance_place = getelementptr %Module, ptr %module, i32 0, i32 1
+      %known = load i64, ptr %instance_place
+      %absent = icmp eq i64 %known, 0
+      br i1 %absent, label %start, label %done
+    start:
+      %code = load ptr, ptr %module
+      %answer = call i64 %code()
+      %left = icmp eq i64 %answer, 0
+      br i1 %left, label %forget, label %ready
+    forget:
+      store i64 0, ptr %instance_place
+      ret i64 0
+    ready:
+      %instance = load i64, ptr %instance_place
+      ret i64 %instance
+    done:
+      ret i64 %known
     }
 
     ; What reading a slot of `owner` with this value answers: a Closure becomes a new
@@ -1469,8 +1531,8 @@ text: """
 
     define i32 @main() {
       call void @GC_init()
-      %ready = call i64 @prelude()
-      %answer = call i64 @program()
+      %ready = call i64 @import(ptr @module0)
+      %answer = call i64 @import(ptr @module1)
       %finished = icmp ne i64 %answer, 0
       br i1 %finished, label %success, label %error
     success:

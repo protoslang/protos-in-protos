@@ -13,17 +13,27 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Compiles the Protos program in a file to LLVM IR in another one:
+//! Compiles the Protos program in a file, with the files that it imports, to LLVM IR in
+//! another one:
 //!
 //!     protos src/NativeMain.protos program.protos program.ll
 //!
 //! `llc` and `cc` make an executable of it, as `make native` does.
 
+Text: import("std:text")
 HostFiles: import("std:io/host_files")
 Canonicalizer: import("./frontend/Canonicalizer.protos")
 Native: import("./native/Compiler.protos")
 
 arguments: process.args()
+names: Text.split(arguments[0], "/")
+name: names[names.size() - 1]
+directory: Text.slice(arguments[0], 0, arguments[0].size() - name.size())
+
+read: (path) => HostFiles.readText(hostPaths, directory + path, Encoding.UTF8).value()
+
+// An import of a file that cannot be read is rejected.
+readImported: (path) => if(path == name) { read(path) } else { IOError.handle(() => read(path), (error) => null) }
 
 fail: (reason) => {
     print("cannot compile " + arguments[0] + ": " + reason + " is not supported yet")
@@ -32,7 +42,6 @@ fail: (reason) => {
 
 Native.Unsupported.handle(() => {
     Canonicalizer.UnsupportedSyntax.handle(() => {
-        source: HostFiles.readText(hostPaths, arguments[0], Encoding.UTF8).value()
-        HostFiles.writeText(hostPaths, arguments[1], Native.compile(source), Encoding.UTF8).value()
+        HostFiles.writeText(hostPaths, arguments[1], Native.compile(name, readImported), Encoding.UTF8).value()
     }, (error) => fail(error.node))
 }, (error) => fail(error.what))

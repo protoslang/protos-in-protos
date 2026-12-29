@@ -23,6 +23,7 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Canonicalizer](src/frontend/Canonicalizer.protos) simplifies the written tree.
 - [Variables](src/frontend/Variables.protos) finds the variables of each function, to give
   them fixed positions.
+- [Specifiers](src/frontend/Specifiers.protos) finds the file that an `import` names.
 
 [closures](src/closures) is the backend that turns the tree into closures of Protos:
 
@@ -103,22 +104,26 @@ files, which manages the memory of the program. Only a part of Protos works:
 - Default values, rest parameters, and spread in any call.
 - Closures anywhere, with the variables that they capture and slots of their own.
 - `^` and `return` in any function, also from the Closures inside it.
+- `import("./file.protos")` of the program's own files, also with cycles. All of them are in
+  the executable, and each one runs in its first `import`. A module is an object: its variables
+  can be read, called, assigned and inherited, and `this` is the module.
 - `Error`, `SlotNotFound`, `InvalidReturn`, `InvalidSuper` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
 The compiler rejects any other program. `IdentityMap`, larger Integers, other numbers, their
-conversion to text, imports, `^` outside a function, the other prototypes of Errors,
+conversion to text, `import` of `std:`, of a computed name or of a file that cannot be read,
+`import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 `context`, composition, named arguments, a default value that creates a variable, and the
 other standard messages, such as `freeze`, `concat` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
-it reads or sends, and no slot can have the name of a message that the compiler runs in
+it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`.
 
 The program can handle the failures of the language, such as a slot that does not exist.
 An Error that nothing handles ends the program with a message, after its cleanups.
 
 What is missing also ends the program with a message when it runs, but no handler
-receives it and no cleanup runs: an Integer that does not fit, `print` of an object, the
-module used as an object with `this`, a call of an object that delegates to `Array`, `Map`
+receives it and no cleanup runs: an Integer that does not fit, `print` of an object, a new
+slot of a module created with `this.name: value` or from outside, a call of an object that delegates to `Array`, `Map`
 or an Integer, and `init` of an Integer. So does a key of a Map
 with its own `hash`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
 ends the process without an Error.
@@ -136,7 +141,7 @@ must end with an Error or use little memory. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
-`Errors.protos`, `Cleanups.protos`, `Construction.protos` and `Arguments.protos` measure what their names say.
+`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos` and `Modules.protos` measure what their names say.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

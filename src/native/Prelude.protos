@@ -24,7 +24,7 @@
 //! `initialize` sends `init` with the same arguments to an object, and answers the object.
 //! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
 //! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
-//! `leave` continues to there.
+//! `leave` continues to there. `install` gives `signal` and `fail` to the runtime.
 //!
 //! The variables of this module are not visible in the program. The failures of the
 //! language call `signal`. An operator with a wrong first operand signals
@@ -58,6 +58,7 @@ text: """
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         signal(Error {})
     }
+    Runtime.install(signal, fail)
     Error.signal: () => {
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         Runtime.require(delegates(this, Error), "an Error was expected")

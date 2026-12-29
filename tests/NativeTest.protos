@@ -19,15 +19,22 @@
 Test: import("std:test/test")
 Assertions: import("std:test/assertions")
 Native: import("../src/native/Compiler.protos")
+Specifiers: import("../src/frontend/Specifiers.protos")
+Closures: import("../src/closures/Compiler.protos")
 
-rejects: (source, reason) => {
-    error: Assertions.signals(Native.Unsupported, () => Native.compile(source))
+// Compiles a program whose files are those of a Map.
+compile: (files) => Native.compile("program.protos", (path) => files.atIfAbsent(path, () => null))
+
+rejectsFiles: (files, reason) => {
+    error: Assertions.signals(Native.Unsupported, () => compile(files))
     Assertions.require(error.what == reason)
 }
 
+rejects: (source, reason) => rejectsFiles(%{ "program.protos": source }, reason)
+
 tests: [
     Test("compiles a program", () => {
-        Assertions.require(String.recognizes(Native.compile("f: (n) => n + 1; print(f(1))")))
+        Assertions.require(String.recognizes(compile(%{ "program.protos": "f: (n) => n + 1; print(f(1))" })))
     }),
     Test("rejects values that it does not have", () => {
         rejects("1.5", "a number that is not an Integer")
@@ -43,8 +50,47 @@ tests: [
         rejects("f: print", "the name print")
         rejects("if(true) { x: 1 }; x", "the name x")
         rejects("f: (n) => n; n", "the name n")
-        rejects("this", "This")
         rejects("context", "Context")
+    }),
+    Test("knows the names of the prelude", () => {
+        names: Closures.Standard.prelude.slots
+        names.each((name, value) => { Assertions.require(Native.standardNames.containsKey(name)) })
+        // The program receives `print` apart.
+        Assertions.require(Native.standardNames.size() == (names.size() + 1))
+    }),
+    Test("finds the files that specifiers name", () => {
+        path: (specifier) => {
+            place: Specifiers.resolve("program", "a/b.protos", specifier)
+            if(place === null) { null } else { place[0] + ":" + place[1] }
+        }
+        Assertions.require(path("./c.protos") == "program:a/c.protos")
+        Assertions.require(path("../c.protos") == "program:c.protos")
+        Assertions.require(path("std:text") == "std:text/module.protos")
+        Assertions.require(path("c") == "modules:c.protos")
+        for(wrong in ["", ".", "./c", "../../c.protos", "./module.protos", ".//c.protos", "./d/./c.protos", "std:", "std:../c"]) {
+            Assertions.require(path(wrong) === null)
+        }
+    }),
+    Test("compiles a program of several files", () => {
+        text: compile(%{ "program.protos": "a: import(\"./b/a.protos\"); a.c"; "b/a.protos": "c: 1" })
+        Assertions.require(String.recognizes(text))
+    }),
+    Test("rejects imports without support", () => {
+        rejects("import(\"std:text\")", "import of std:text")
+        rejects("import(\"./a.protos\")", "import of ./a.protos")
+        rejects("import(\"../a.protos\")", "import of ../a.protos")
+        rejects("import(\"a\")", "import of a")
+        rejects("a: \"./a.protos\"; import(a)", "import of a computed name")
+        rejects("import(1)", "import of a computed name")
+        rejects("import.resolve(\"./a.protos\")", "the message resolve")
+        rejects("f: import", "the name import")
+    }),
+    Test("rejects imported files without support", () => {
+        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "1.5" }, "a number that is not an Integer")
+        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "print(1)" }, "the name print")
+        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "import(\"./b.protos\")" }, "import of ./b.protos")
+        error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (path) => ""))
+        Assertions.require(error.what == "a module.protos")
     }),
     Test("rejects changing the standard names", () => {
         rejects("Array = 1", "the name Array")
@@ -73,6 +119,7 @@ tests: [
         rejects("a: { not: () => 1 }", "a slot with the name not")
         rejects("a: {}; a.ifTrue: 1", "a slot with the name ifTrue")
         rejects("a: { div: 1 }", "a slot with the name div")
+        rejects("div: 1", "a slot with the name div")
     }),
     Test("rejects an assignment to a register or a slot", () => {
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")

@@ -1,0 +1,102 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! A program of several files, with a cycle and a module that fails. `make test-native`
+//! compares what this prints directly in Protos and as native code.
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name) }
+}
+
+// ---- Milestone ------------------------------------------------------------------
+
+before: "before"
+Cycle: import("./modules/Cycle.protos")
+after: "after"
+check("a cycle reads what exists", Cycle.early, "before")
+check("a cycle does not read what is missing", Cycle.late, "missing")
+check("a cycle receives the same module", Cycle.program() === this, true)
+check("a cycle reads later what was missing", Cycle.program().after, "after")
+check("a cycle of two imported modules", Cycle.partner().sawEarly, "missing")
+check("a cycle of two imported modules later", Cycle.partner().readLater(), "before")
+
+importFailing: () => import("./modules/Failing.protos")
+Log: import("./modules/Log.protos")
+check("a module that fails", Error.handle(importFailing, (error) => "failed"), "failed")
+check("a module that fails ran once", Log.attempts, 1)
+Failing: importFailing()
+check("a module that failed runs again", Log.attempts, 2)
+check("the new module finishes", Failing.finished, true)
+check("the new module is another one", Failing === Log.first, false)
+Log.first.change()
+check("the Closures of the first one keep it", Log.first.read(), 11)
+check("the Closures of the new one do not see it", Failing.read(), 2)
+check("the first one did not finish", Error.handle(() => Log.first.finished, (error) => "missing"), "missing")
+check("a module that finished does not run again", importFailing() === Failing, true)
+check("the attempts do not change", Log.attempts, 2)
+
+// ---- Instances ---------------------------------------------------------------------
+
+lazy: () => import("./modules/Lazy.protos")
+check("an import that did not run", Log.attempts, 2)
+check("an import in a function", lazy().answer, 42)
+check("an import runs its module", Log.attempts, 3)
+check("an import runs its module once", lazy().nested(), 42)
+check("an import does not run it again", Log.attempts, 3)
+check("a name of another module", Error.handle(() => lazy().outside(), (error) => "missing"), "missing")
+check("another path of the same file", import("./modules/../modules/Log.protos") === Log, true)
+
+// ---- The module as an object ---------------------------------------------------------
+
+Counter: import("./modules/Counter.protos")
+check("a call of a function", Counter.increment(), 1)
+check("the function changes the variable", Counter.count, 1)
+Counter.count = 5
+check("an assignment from outside", Counter.current(), 5)
+increment: Counter.increment
+check("a function read as a value", increment(), 6)
+check("both see the same variable", Counter.count, 6)
+Counter.current = () => 8
+check("a function assigned from outside", Counter.current(), 8)
+check("this in a function of a module", Counter.itself() === Counter, true)
+Pair: Counter.Pair
+check("a constructor of a module", Pair(1, 2).second, 2)
+check("a construction in a message", Counter.Pair === Pair, true)
+check("a variable with a standard name", Counter.size, 7)
+check("a slot that does not exist", SlotNotFound.handle(() => Counter.after, (error) => "missing"), "missing")
+check("creating a variable again", Error.handle(() => { Counter.count: 1 }, (error) => "exists"), "exists")
+
+Child: Counter { count: 100 }
+check("a child has its own slot", Child.count, 100)
+check("a child inherits", Child.size, 7)
+check("a child is this", Child.itself() === Child, true)
+check("a function of the module in a child", Child.increment(), 7)
+check("a child cannot assign what it inherits", Error.handle(() => { Child.size = 1 }, (error) => "own"), "own")
+
+check("this in the program", this.before, "before")
+own: () => this
+check("this in a function of the program", own() === this, true)
+this.before = "changed"
+check("an assignment to this", before, "changed")
+unborn: this {}
+check("a child before the slot exists", Error.handle(() => unborn.born, (error) => "missing"), "missing")
+readBorn: () => unborn.born
+born: "born"
+check("a child after the slot exists", readBorn(), "born")
+modules: %{}
+modules[Counter] = "counter"
+check("a module as a key", modules[import("./modules/Counter.protos")], "counter")
+hidden: () => { import: (name) => name; import("./modules/None.protos") }
+check("a variable named import", hidden(), "./modules/None.protos")

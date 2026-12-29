@@ -13,7 +13,7 @@ only a slot with a Closure can answer a message|a: { b: 1 }; a.b()
 the number of arguments is wrong|a: {}; a(1)
 only a slot with a Closure can answer a message|a: { call: 1 }; a(1)
 super needs a method|a: { b: 1 }; f: () => super.b(); f()
-the module is not supported as an object yet|f: () => this; f()
+there is no slot b|f: () => this; a: { b: 1 }; f().b
 print of an object is not supported yet|print({})
 a Boolean was expected|if({}) { 1 }
 there is no slot +|{} + 1
@@ -75,7 +75,7 @@ print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
 print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
 the standard freeze is not supported yet|a: { freeze: 1 }; o: {}; Error.handle(() => o.freeze(), (e) => 1)
 calling this value is not supported yet|a: Array {}; Error.handle(() => a(), (e) => 1)
-the module is not supported as an object yet|f: () => this; Error.handle(f, (e) => 1)
+new slots of a module from outside are not supported yet|f: () => this; Error.handle(() => { f().x: 1 }, (e) => 1)
 calling this value is not supported yet|f: () => { (() => { a: Array {}; a() }).ensure(() => { ^1 }) }; f()
 the Map does not have this key|m: %{ "a": 1 }; m["b"]
 the Map does not have this key|m: %{}; m.remove(1)

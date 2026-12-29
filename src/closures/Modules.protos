@@ -27,6 +27,7 @@
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
+Specifiers: import("../frontend/Specifiers.protos")
 Objects: import("./Objects.protos")
 
 /// The modules of one run of a program. `readSource(owner, path)` answers the
@@ -44,12 +45,10 @@ newLoader: (readSource, runBody) => ({
 /// For programs without modules.
 readNothing: (owner, path) => { Error().signal() }
 
-initializer: "module.protos"
-
 newModule: (modules, owningName, filePath) => {
     public: null
     private: Objects.create(Objects.contexts, null)
-    if(fileName(filePath) == initializer) {
+    if(Specifiers.fileName(filePath) == Specifiers.initializer) {
         public = Objects.create(Objects.root, null)
     } else {
         public = private
@@ -63,54 +62,11 @@ newModule: (modules, owningName, filePath) => {
     }
 }
 
-// ---- Resolution ----------------------------------------------------------
-
-fileName: (path) => {
-    names: Text.split(path, "/")
-    names[names.size() - 1]
-}
-
-requireName: (name) => {
-    Objects.require((name != "") && (name != ".") && (name != ".."))
-    Objects.require(Text.split(name, "\\").size() == 1)
-}
-
-// The path of `specifier` from the directory of the file `path`. It cannot
-// leave the owner.
-relativePath: (path, specifier) => {
-    names: Text.split(path, "/")
-    names = Arrays.take(names, names.size() - 1)
-    steps: Text.split(specifier, "/")
-    // `.` is only the first step.
-    if(steps[0] == ".") { steps = Arrays.drop(steps, 1) }
-    for(step in steps) {
-        if(step == "..") {
-            Objects.require(names.size() > 0)
-            names = Arrays.take(names, names.size() - 1)
-        } else {
-            requireName(step)
-            names = [...names, step]
-        }
-    }
-    Text.join(names, "/")
-}
-
 // Answers the owner and the path of the file that `specifier` names in `module`.
 resolve: (module, specifier) => {
-    if(Text.startsWith(specifier, "std:")) {
-        name: Text.slice(specifier, 4, specifier.size())
-        for(step in Text.split(name, "/")) { requireName(step) }
-        return ["std", name + "/" + initializer]
-    }
-    if(!Text.startsWith(specifier, ".")) {
-        requireName(specifier)
-        return ["modules", specifier + ".protos"]
-    }
-    Objects.require(Text.startsWith(specifier, "./") || Text.startsWith(specifier, "../"))
-    Objects.require(Text.endsWith(specifier, ".protos"))
-    path: relativePath(module.path, specifier)
-    Objects.require(fileName(path) != initializer)
-    [module.owner, path]
+    place: Specifiers.resolve(module.owner, module.path, specifier)
+    Objects.require(place !== null)
+    place
 }
 
 // ---- Loading -------------------------------------------------------------
