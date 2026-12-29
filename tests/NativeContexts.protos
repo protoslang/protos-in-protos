@@ -1,0 +1,111 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE LICENSE
+// DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY BE OBTAINED AT THE
+// FOLLOWING WEB SITE: https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+// The context of each execution, and several names at once. `make test-native` compares what
+// this prints directly in Protos and as an executable.
+
+show: (block) => print(Error.handle(block, (error) => "an Error"))
+
+// A function that reaches its own context.
+fn: () => {
+    x: 1
+    here: context
+    print(here.hasSlot("x"))
+    print(here.slotValue("x"))
+    print(context.updateSlot("x", 2))
+    print(x)
+    print(context.createSlot("added", 5))
+    print(added)
+    print(context.removeSlot("added"))
+    show(() => added)
+    context
+}
+seen: fn()
+print(seen.hasSlot("x"))
+print(seen.slotValue("x"))
+
+// A Closure observes what happens to the context that it captured.
+maker: () => {
+    reader: () => late
+    late: 42
+    [reader(), context, reader]
+}
+(kept, escaped, again): maker()
+print(kept)
+escaped.createSlot("fresh", 7)
+print(escaped.slotValue("fresh"))
+escaped.updateSlot("late", 9)
+print(again())
+print(escaped.slotValue("late"))
+
+// A binding created through the context shadows an outer one, and removing it reveals that
+// one again.
+outer: () => {
+    probe: "outer"
+    inner: () => {
+        here: context
+        here.createSlot("probe", "inner")
+        first: probe
+        here.removeSlot("probe")
+        [first, probe]
+    }
+    inner()
+}
+shadow: outer()
+print(shadow[0])
+print(shadow[1])
+
+// The destination of an assignment is chosen before its value runs.
+chosen: () => {
+    probe: "kept"
+    inner: () => {
+        here: context
+        probe = (() => { here.createSlot("probe", "nearer"); "assigned" })()
+        probe
+    }
+    [inner(), probe]
+}
+after: chosen()
+print(after[0])
+print(after[1])
+
+// close and freeze keep the values and reject the rest.
+states: () => {
+    a: 1
+    here: context
+    here.close()
+    show(() => { here.b: 2 })
+    a = 5
+    print(a)
+    show(() => here.removeSlot("a"))
+    here.freeze()
+    show(() => { a = 6 })
+    print(a)
+}
+states()
+
+// Several names at once.
+(first, second): ["one", "two"]
+print(first)
+print(second)
+show(() => { (first, second): ["only"] })
+
+// A block runs in an activation of its own, and the program is one context.
+if(true) { print(context.hasSlot("first")) }
+print(context.hasSlot("first"))
+print(this === context)
+this.extra: 3
+print(extra)
+print(context.hasSlot("extra"))

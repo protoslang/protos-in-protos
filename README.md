@@ -115,6 +115,14 @@ part of Protos works:
 - Composition of objects, with `{ ...other }`, and `parent`, `hasSlot`, `slotValue`,
   `slotNames`, `createSlot`, `updateSlot`, `removeSlot`, `alias`, `without` and `close`. The
   name of a slot can be computed.
+- The context of a function, of a block or of a module, with `context`: a value that can be
+  stored, returned, passed and compared, and the messages of objects work on it. Its variables
+  are its slots, also those that the program creates, changes and removes while it runs, with
+  any name, before and after a Closure captured it, and `close` and `freeze` limit it. A block
+  that uses `context` runs in an activation of its own, and the variables of a module are also
+  the slots of its context. A function or a module that does not use `context` keeps its
+  variables at fixed positions.
+- `(a, b): source`, which creates several variables from the first elements of an Array.
 - `recognizes` of `Array`, `Integer` and `String`, and `Integer(...)` of an Integer.
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
@@ -147,10 +155,12 @@ something without support ends the program with a message when it runs, so anoth
 the library works only as far as its functions do. Larger Integers, other encodings, other numbers, their
 conversion to text, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
-`context`, a default value that creates a variable, and the
+a default value that creates a variable, and the
 other standard messages, such as `parallel`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
-place, such as `not` or `ifTrue`.
+place, such as `not` or `ifTrue`. In a function or a module that uses `context`, a name that the
+program can create in a context while it runs is also found, but one that nothing creates is
+still rejected.
 
 The program can handle the failures of the language, such as a slot that does not exist.
 An Error that nothing handles ends the program with a message, after its cleanups.
@@ -203,8 +213,8 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 824 pass, 613 have no support, 2 give another result, because they need `Vector` and
-`Matrix`, and 6 files do not load. It needs about 500 MB in `target`.
+Now 880 pass, 565 have no support, 2 give another result, because they need `Vector` and
+`Matrix`, and 5 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

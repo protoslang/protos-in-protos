@@ -49,7 +49,9 @@
 //! and what it receives when it is absent, which is 0 when its default has to run.
 //!
 //! The variables of a module are in the context of its Closures, and the slots of its object
-//! are the same memory. `@module0` is the prelude, and `@module1` the program.
+//! are the same memory. The code that uses `context` has its variables in an ordinary object
+//! instead, whose parent is `@execution_context`, and the context of its Closures has the word
+//! of that object in the cell `context`. `@module0` is the prelude, and `@module1` the program.
 //!
 //! Every object comes from `@allocate`, except Strings and `positions`.
 //!
@@ -122,6 +124,7 @@ text: """
     @null = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @true = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @false = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
+    @execution_context = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @array = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @identity_table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }

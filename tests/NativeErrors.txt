@@ -162,3 +162,9 @@ a Path was expected|base: Path.relative(); p: base {}; m: %{}; m[p] = 1
 only the prototype converts numbers|i: Integer {}; i(5)
 a Number was expected|Integer("5")
 Integers of more than 63 bits are not supported yet|Error.handle(() => Integer(4611686018427387903 + 1), (e) => 1)
+there is no slot x|f: () => { x: 1; context.removeSlot("x"); x }; f()
+the slot already exists|f: () => { context.createSlot("x", 1); x: 2 }; f()
+a frozen object cannot change|f: () => { x: 1; context.freeze(); x = 2 }; f()
+this value cannot have new slots|Context.x: 1
+the Array has fewer elements than names|(a, b): [1]
+an Array was expected|(a, b): "ab"

@@ -53,9 +53,8 @@ tests: [
         rejects("f: print", "the name print")
         rejects("if(true) { x: 1 }; x", "the name x")
         rejects("f: (n) => n; n", "the name n")
-        rejects("context", "Context")
-        rejects("context.close()", "Context")
-        rejects("x: 1; context.removeSlot(\"x\")", "Context")
+        rejects("f: () => { context; x }", "the name x")
+        rejects("Context = 1", "the name Context")
     }),
     Test("knows the names of the prelude", () => {
         names: Closures.Standard.prelude.slots
@@ -148,6 +147,8 @@ tests: [
         rejects("a: {}; a.ifTrue: 1", "a slot with the name ifTrue")
         rejects("a: { div: 1 }", "a slot with the name div")
         rejects("div: 1", "a slot with the name div")
+        rejects("f: () => { context; div: 1 }", "a slot with the name div")
+        rejects("a: { (b, not): [1, 2] }", "a slot with the name not")
     }),
     Test("rejects an assignment to a register or a slot", () => {
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")

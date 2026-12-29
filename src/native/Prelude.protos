@@ -16,7 +16,7 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Object`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
+//! `Object`, `Context`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
 //! `Future`, `Path`, `Process`, the prototype of Bytes and those of Errors exist already,
 //! without slots. Here, `Runtime` is not an object: each of its messages is a function of
 //! `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an Error unless its
@@ -345,6 +345,7 @@ text: """
         start(runnable(this))
     }
     Runtime.freeze(Object)
+    Runtime.freeze(Context)
 
     // The other numbers have no support.
     Integer.construct: (value) => {

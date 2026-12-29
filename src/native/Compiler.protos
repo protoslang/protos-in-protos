@@ -31,6 +31,12 @@
 //! because they are also the slots of its object. A block of `if`, `while`, `&&` or `||` runs in place, and
 //! creates its variables always in the same order, so their scopes are known here.
 //!
+//! A function or a module that uses `context` is different: a program can create, change and
+//! remove its variables with any name while it runs. They are the slots of an ordinary object,
+//! whose parent is `Context`, and each use looks for the name in it and then in the contexts
+//! outside. A block that uses `context` does not run in place, because it has a context of its
+//! own.
+//!
 //! A program creates slots only with names that are written in it, so any other name
 //! is of something standard. Those that `sends` and `tests` have are for Integers,
 //! Strings, Booleans and Closures written in place, and no object can have a slot with
@@ -67,6 +73,8 @@ unsupported: (reason) => {
 //     removed   the names of the variables that it removes
 //     missing   in the Standard Library, the names of its variables with a value that has no
 //               support, with what that is
+//     isExposed whether a program can reach the context of its code, whose variables are then
+//               the slots of an object found by name
 //     isPublic  whether its variables are the slots of its object. Those of a `module.protos`
 //               are not
 //     repeats   whether it can run again after it fails. The prelude and the program cannot,
@@ -98,6 +106,9 @@ provided: null
 
 // Whether the prelude is being compiled, which can use the functions of the runtime.
 inPrelude: false
+
+// Whether each Closure uses its context, by the Closure itself.
+contextUses: null
 
 // The code of the prelude, of the program and of each Closure.
 functions: null
@@ -143,6 +154,7 @@ compile: (path, read) => {
     if(Specifiers.fileName(path) == Specifiers.initializer) { unsupported("a " + Specifiers.initializer) }
     // An unsupported program can have left its function here.
     current = null
+    contextUses = IdentityMap()
     functions = newCollector()
     sites = newCollector()
     messages = %{}
@@ -203,6 +215,7 @@ facilitiesOf: (module) => {
 
 addModule: (owningName, file, text) => {
     tree: treeOf(text)
+    isPublic: Specifiers.fileName(file) != Specifiers.initializer
     new: {
         number: modules.size()
         owner: owningName
@@ -211,7 +224,10 @@ addModule: (owningName, file, text) => {
         names: namesIn(tree)
         removed: %{}
         missing: %{}
-        isPublic: Specifiers.fileName(file) != Specifiers.initializer
+        // A program can reach the context of the code when it uses `context`, and then its
+        // variables are the slots of an object instead of cells at fixed positions.
+        isExposed: if(isPublic) { usesContext(Canonicalizer.closure([], tree)) } else { exposes(tree) }
+        isPublic: isPublic
         repeats: entry !== null
     }
     // In the object of a module, `this.name: value` creates a variable too.
@@ -290,6 +306,7 @@ children["Send"] = (node) => [node.receiver, ...node.arguments]
 children["SuperSend"] = (node) => node.arguments
 children["Call"] = (node) => [node.target, ...node.arguments]
 children["Create"] = (node) => if(node.receiver === null) { [node.value] } else { [node.receiver, node.value] }
+children["CreateAll"] = (node) => [node.value]
 children["Assign"] = children["Create"]
 children["AssignAt"] = (node) => [node.receiver, node.index, node.value]
 children["Map"] = (node) => {
@@ -351,6 +368,8 @@ survey: (node) => {
     for(child in childrenOf(node)) { survey(child) }
     if(node.kind == "Object") {
         namesIn(node.body).each((name, position) => { slots[name] = true })
+        // There, `context` is the object.
+        if(usesContext(Canonicalizer.closure([], node.body))) { removesSlots = true }
     }
 }
 
@@ -373,10 +392,25 @@ hasLargeInteger: (node) => {
 // Whether `node` removes a variable of the context with a name that is written.
 isRemoval: (node) => {
     (node.kind == "Send") && (node.receiver.kind == "Context") && (node.name == "removeSlot") &&
-        (node.arguments.size() == 1) && (node.arguments[0].kind == "Literal")
+        (node.arguments.size() == 1) && (literalIn(node, 0) !== null)
 }
 
-isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0)
+// Whether the code of a Closure uses its context, and not that of another Closure inside it.
+usesContext: (closure) => {
+    if(!contextUses.containsKey(closure)) { contextUses[closure] = Variables.of(closure).usesContext }
+    contextUses[closure]
+}
+
+// The same for the code of a module with a private context, without what only removes one of
+// its variables by a written name.
+exposes: (node) => {
+    if(node.kind == "Context") { return true }
+    if(isRemoval(node) || (node.kind == "Closure")) { return false }
+    if(node.kind == "Object") { return (node.parent !== null) && exposes(node.parent) }
+    Arrays.any(childrenOf(node), exposes)
+}
+
+isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0) && !usesContext(node)
 
 // Whether the blocks of the message `node` run without being created. Any other value can only
 // be the argument of the method of the prelude.
@@ -408,6 +442,7 @@ trueWord: wordOf("@true")
 falseWord: wordOf("@false")
 objectWord: wordOf("@object")
 errorWord: wordOf("@error")
+contextWord: wordOf("@execution_context")
 
 numbered: (prefix, number) => prefix + Text.decimal(number)
 
@@ -523,10 +558,11 @@ moduleText: () => {
     texts.add(Runtime.text)
     for(module in modules) {
         code: numbered("{ ptr @body", module.number)
-        map: "%Map { i64 " + objectWord + ", i64 10, ptr null, ptr null, i64 0, ptr null, ptr null }"
+        map: "%Map { i64 " + contextWord + ", i64 10, ptr null, ptr null, i64 0, ptr null, ptr null }"
         texts.add(recordOf(module) + " = internal global %Module " + code + ", i64 0, " + map + " }")
         if(!module.repeats) {
-            type: "[" + Text.decimal(module.names.size() + 1) + " x i64]"
+            cells: if(module.isExposed) { 2 } else { module.names.size() + 1 }
+            type: "[" + Text.decimal(cells) + " x i64]"
             texts.add(numbered("@context", module.number) + " = internal global " + type + " zeroinitializer")
         }
     }
@@ -889,6 +925,9 @@ largest: (first, second) => if(first < second) { second } else { first }
 //     cells      Map from the name of each captured variable to its position in `context`
 //     created    names of the cells or slots that exist when the code runs
 //     address    register with the address of the context, or null without cells
+//     holder     word of the object whose slots are the variables, when a program can reach
+//                its context with `context`. The context has it in the cell `context`
+//     names      names of the variables that the code of that scope creates
 //     composes   whether the body has a composition, which creates slots with any name
 //     isFixed    whether the address is a global, which any function can use
 //
@@ -902,6 +941,8 @@ newScope: (outerScope, body) => ({
     created: %{}
     address: null
     isFixed: false
+    holder: null
+    names: null
     composes: false
 })
 
@@ -923,15 +964,30 @@ enterScope: (node, isFunction) => {
         // No variable has this name either.
         scope.cells["this"] = 2
     }
-    Variables.of(node).names.each((name, position) => {
-        if(captured.containsKey(name)) { scope.cells[name] = scope.cells.size() + 1 }
-    })
+    names: Variables.of(node).names
+    isExposed: usesContext(node)
+    if(isExposed) {
+        // No variable has this name.
+        scope.cells["context"] = scope.cells.size() + 1
+    } else {
+        names.each((name, position) => {
+            if(captured.containsKey(name)) { scope.cells[name] = scope.cells.size() + 1 }
+        })
+    }
     if(scope.cells.size() > 0) {
         outer: contextOf(scope.outer)
         scope.address = newContext(scope)
         emit("store ptr " + outer + ", ptr " + scope.address)
     }
     current.scope = scope
+    if(isExposed) { createHolder(scope, names) }
+}
+
+// Creates the object whose slots are the variables of a scope that a program can reach.
+createHolder: (scope, names) => {
+    scope.names = names
+    scope.holder = result("call i64 @new_object(i64 " + contextWord + ", i64 " + Text.decimal(names.size()) + ")")
+    emit("store i64 " + scope.holder + ", ptr " + cellOf(scope, "context"))
 }
 
 newContext: (scope) => {
@@ -941,9 +997,13 @@ newContext: (scope) => {
 // Starts the scope of the current module, and creates its object.
 enterModule: () => {
     scope: newScope(null, null)
-    module.names.each((name, position) => { scope.cells[name] = position + 1 })
-    // No variable has this name.
-    if(!module.isPublic) { scope.cells["this"] = module.names.size() + 1 }
+    // No variable has the names `context` and `this`.
+    if(module.isExposed) {
+        scope.cells["context"] = 1
+    } else {
+        module.names.each((name, position) => { scope.cells[name] = position + 1 })
+    }
+    if(!module.isPublic) { scope.cells["this"] = scope.cells.size() + 1 }
     if(module.repeats) {
         scope.address = newContext(scope)
     } else {
@@ -951,9 +1011,15 @@ enterModule: () => {
         scope.isFixed = true
     }
     current.scope = scope
-    if(module.isPublic) {
+    if(module.isExposed) { createHolder(scope, module.names) }
+    if(module.isPublic && module.isExposed) {
+        current.receiver = scope.holder
+        emit("call void @present(ptr " + recordOf(module) + ", i64 " + current.receiver + ")")
+    }
+    if(module.isPublic && !module.isExposed) {
         current.receiver = result("call i64 @new_module(ptr " + recordOf(module) + ", ptr " + scope.address + ")")
-    } else {
+    }
+    if(!module.isPublic) {
         current.receiver = result("call i64 @new_object(i64 " + objectWord + ", i64 0)")
         emit("store i64 " + current.receiver + ", ptr " + cellOf(scope, "this"))
         emit("call void @present(ptr " + recordOf(module) + ", i64 " + current.receiver + ")")
@@ -992,6 +1058,10 @@ cellOf: (scope, name) => {
 // Creates a variable in the current scope, that of a module, function or block.
 createVariable: (name, assigned) => {
     scope: current.scope
+    if(scope.holder !== null) {
+        createSlot(scope.holder, name, assigned)
+        return null
+    }
     if(scope.variables.containsKey(name) || scope.created.containsKey(name)) {
         unsupported("creating " + name + " twice")
     }
@@ -1047,6 +1117,15 @@ placeIn: (scope, name) => {
         if(exists || added.containsKey(name) || (scope.composes && slots.containsKey(name))) { return newPlace(exists, null, null) }
         return null
     }
+    if(scope.holder !== null) {
+        // Only a name that the program can create in the context is looked for there.
+        known: computesNames || added.containsKey(name) || scope.names.containsKey(name) ||
+            ((scope.outer === null) && facilitiesOf(module).containsKey(name))
+        if(!known) { return null }
+        place: newPlace(false, null, null)
+        place.holder = cellOf(scope, "context")
+        return place
+    }
     if(scope.variables.containsKey(name)) { return newPlace(true, scope.variables[name], null) }
     // Another function can run before the variable exists, or after the module removes it,
     // but this one cannot.
@@ -1094,6 +1173,7 @@ for(name in [
 // The words of the standard objects that a program can name.
 standardWords: %{
     "Object": objectWord
+    "Context": contextWord
     "Array": wordOf("@array")
     "Integer": wordOf("@integer")
     "Map": wordOf("@table")
@@ -1186,12 +1266,50 @@ readPlaces: (places, name) => {
     chooseUsually(exists, "i64", () => word, () => readPlaces(Arrays.drop(places, 1), name))
 }
 
+// Chooses which of `places` an assignment changes, when some are slots of an object that is
+// not `this`. Answers the word of the object, or the address of a cell with its last bit set.
+chooseDestination: (places, name) => {
+    place: newPlace(false, null, null)
+    if(places.size() > 0) { place = places[0] }
+    destination: () => {
+        if(place.address !== null) {
+            return result("or i64 " + result("ptrtoint ptr " + place.address + " to i64") + ", 1")
+        }
+        if(place.holder === null) { current.receiver } else { result("load i64, ptr " + place.holder) }
+    }
+    if(place.certain) { return destination() }
+    exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
+    if((places.size() == 0) || isLast(places, name)) {
+        check(exists, missing(name))
+        return destination()
+    }
+    chooseUsually(exists, "i64", destination, () => chooseDestination(Arrays.drop(places, 1), name))
+}
+
+// Assigns to what was chosen before the value runs, because the slot can be removed or frozen
+// meanwhile. The last bit of the chosen word says whether it is a cell.
+assignChosen: (places, name, node) => {
+    destination: chooseDestination(places, name)
+    word: compileNode(node)
+    choose(
+        result("icmp ne i64 " + result("and i64 " + destination + ", 1") + ", 0"),
+        "i64",
+        () => {
+            emit("store i64 " + word + ", ptr " + pointer(result("sub i64 " + destination + ", 1")))
+            word
+        },
+        () => {
+            assignSlot(destination, name, word)
+            word
+        }
+    )
+}
+
 // Chooses which of `places` an assignment changes. Answers its address, or "null" for a
 // slot of `this`.
 chooseAddress: (places, name) => {
     place: newPlace(false, null, null)
     if(places.size() > 0) { place = places[0] }
-    if(place.holder !== null) { unsupported("assigning to " + name + ", a slot of a module") }
     address: if(place.address === null) { "null" } else { place.address }
     if(place.certain) { return address }
     exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
@@ -2022,12 +2140,30 @@ rules["Member"] = (node) => {
     readSlot(compileNode(node.receiver), node.name)
 }
 
+// Rejects a new slot whose name is that of a message that runs without looking for it.
+requireNewName: (name, isSlot) => {
+    if(!inPrelude && (sends.containsKey(name) || tests.containsKey(name))) {
+        if(isSlot || inObject() || inModule() || (current.scope.holder !== null)) {
+            unsupported("a slot with the name " + name)
+        }
+    }
+}
+
+// Creates a slot of the object whose body is this code, or a variable.
+createHere: (name, word) => {
+    if(inObject()) {
+        createSlot(current.scope.object, name, word)
+        current.scope.created[name] = true
+    } else {
+        createVariable(name, word)
+    }
+}
+
 rules["Create"] = (node) => {
     name: node.name
-    if(!inPrelude && (sends.containsKey(name) || tests.containsKey(name))) {
-        if((node.receiver !== null) || inObject() || inModule()) { unsupported("a slot with the name " + name) }
-    }
-    isVariable: isOwnSlot(node) && inModule() && module.isPublic && module.names.containsKey(name)
+    requireNewName(name, node.receiver !== null)
+    isVariable: isOwnSlot(node) && inModule() && module.isPublic && !module.isExposed &&
+        module.names.containsKey(name)
     if((node.receiver !== null) && !isVariable) {
         receiver: compileNode(node.receiver)
         assigned: compileNode(node.value)
@@ -2037,13 +2173,25 @@ rules["Create"] = (node) => {
     // The functions that use this variable end the program when they run.
     if(inModule() && module.missing.containsKey(name)) { return nullWord }
     word: compileNode(node.value)
-    if(inObject()) {
-        createSlot(current.scope.object, name, word)
-        current.scope.created[name] = true
-        return word
-    }
-    createVariable(name, word)
+    createHere(name, word)
     word
+}
+
+// Each element is read before creating anything.
+rules["CreateAll"] = (node) => {
+    for(name in node.names) { requireNewName(name, false) }
+    array: compileNode(node.value)
+    size: continueWith(result("call i64 @length(i64 " + array + ")"))
+    check(
+        result("icmp sge i64 " + size + ", " + integerWord(node.names.size())),
+        failure("the Array has fewer elements than names")
+    )
+    words: []
+    for(index, 0, node.names.size()) {
+        words = [...words, result("call i64 @element(i64 " + array + ", i64 " + integerWord(index) + ")")]
+    }
+    for(index, 0, words.size()) { createHere(node.names[index], words[index]) }
+    array
 }
 
 // Whether the code is directly in the body of an object.
@@ -2067,6 +2215,9 @@ rules["Assign"] = (node) => {
     }
     if(Arrays.any(places, (place) => place.variable !== null)) {
         unsupported("assigning to " + name + ", a variable or a slot")
+    }
+    if(Arrays.any(places, (place) => place.holder !== null)) {
+        return assignChosen(places, name, node.value)
     }
     address: chooseAddress(places, name)
     word: compileNode(node.value)
@@ -2124,12 +2275,24 @@ rules["Compose"] = (node) => {
     nullWord
 }
 
+// In the body of an object, `context` is the object.
+rules["Context"] = (node) => {
+    if(inObject()) { return current.scope.object }
+    scope: current.scope
+    while((scope !== null) && (scope.holder === null)) {
+        if(scope.object !== null) { return scope.object }
+        scope = scope.outer
+    }
+    if(scope === null) { unsupported("Context") }
+    scope.holder
+}
+
 // The value of the variable that a module with a private context removes.
 compileRemoval: (node) => {
     if(!isRemoval(node)) { unsupported("Context") }
     name: node.arguments[0].value
     scope: current.scope
-    if(!inModule() || module.isPublic || !scope.created.containsKey(name)) { unsupported("Context") }
+    if(!inModule() || !scope.created.containsKey(name)) { unsupported("Context") }
     cell: cellOf(scope, name)
     word: result("load i64, ptr " + cell)
     emit("store i64 0, ptr " + cell)
@@ -2165,7 +2328,7 @@ rules["Send"] = (node) => {
         send: sends[name]
         return send(node)
     }
-    if(node.receiver.kind == "Context") { return compileRemoval(node) }
+    if(isRemoval(node) && inModule() && !module.isExposed) { return compileRemoval(node) }
     if(name == "call") { return compileCall(node.receiver, node.arguments) }
     requireSlot("message", name)
     receiver: compileNode(node.receiver)
