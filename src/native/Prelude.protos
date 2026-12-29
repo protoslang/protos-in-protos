@@ -952,7 +952,6 @@ text: """
     Path.child: (name) => {
         record: recordIn(this, paths)
         Runtime.require(record !== null, "a Path was expected")
-        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         Runtime.require(Runtime.isString(name), "a String was expected")
         Runtime.require((name != "") && (name != ".") && (name != ".."), "this name is not a component")
         newPath([...record.components, name], Runtime.concat([record.key, mark, name]))

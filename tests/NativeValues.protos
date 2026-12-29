@@ -326,3 +326,5 @@ fails("relative of a Path", () => root.relative())
 fails("relative of a child of a Path", () => likePath.relative())
 pathBorrower: { relative: Path.relative }
 fails("relative of another object", () => pathBorrower.relative())
+check("child ignores another argument", root.child("a", 1) == root.child("a"), true)
+fails("child without arguments", () => root.child())

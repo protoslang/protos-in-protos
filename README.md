@@ -198,8 +198,7 @@ Standard Library.
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
 Now 653 pass, 784 have no support, 2 give another result, because they need `Vector` and
-`Matrix`, and 6 files do not load. It needs about 500 MB in
-`target`.
+`Matrix`, and 6 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).
