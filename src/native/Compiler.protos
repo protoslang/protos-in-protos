@@ -101,8 +101,12 @@ sites: null
 // The names of slots, with the globals that identify them.
 slotNames: null
 
-// The names that each composition does not create.
+// The names that each composition does not create, those of the arguments of each call that has
+// names, and the parameters of the functions then.
 lists: null
+
+// Whether some call gives names to its arguments.
+usesNames: false
 
 // The messages of failures, with their positions and the failures.
 messages: null
@@ -137,6 +141,7 @@ compile: (path, read) => {
     messages = %{}
     slotNames = %{}
     lists = []
+    usesNames = false
     strings = %{}
     width = 0
     modules = []
@@ -264,6 +269,7 @@ children["Map"] = (node) => {
     inside
 }
 children["Spread"] = (node) => [node.expression]
+children["Named"] = (node) => [node.expression]
 children["Return"] = (node) => [node.expression]
 children["Object"] = (node) => if(node.parent === null) { [node.body] } else { [node.parent, node.body] }
 children["Closure"] = (node) => {
@@ -425,10 +431,11 @@ continueWith: (word) => {
 
 moduleText: () => {
     calling: callValueText()
+    codes: Arrays.map(functions, functionText)
     texts: [Runtime.text]
     for(module in modules) {
         code: numbered("{ ptr @body", module.number)
-        map: "%Map { i64 " + objectWord + ", i64 8, ptr null, ptr null, i64 0, ptr null, ptr null }"
+        map: "%Map { i64 " + objectWord + ", i64 10, ptr null, ptr null, i64 0, ptr null, ptr null }"
         texts = [...texts, recordOf(module) + " = internal global %Module " + code + ", i64 0, " + map + " }"]
         if(!module.repeats) {
             type: "[" + Text.decimal(module.names.size() + 1) + " x i64]"
@@ -451,8 +458,7 @@ moduleText: () => {
         texts = [...texts, failureText(numbered("@m", message.position), message.failure)]
     })
     strings.each((text, position) => { texts = [...texts, stringText(numbered("@t", position), text)] })
-    for(function in functions) { texts = [...texts, functionText(function)] }
-    texts = [...texts, signalText(), applyText(), calling, "@width = internal constant i64 " + Text.decimal(width)]
+    texts = [...texts, ...codes, signalText(), applyText(), calling, "@width = internal constant i64 " + Text.decimal(width)]
     Text.join(texts, "\n") + "\n"
 }
 
@@ -554,6 +560,29 @@ stringText: (name, text) => {
 
 digits: "0123456789ABCDEF"
 
+// What comes before the code of a function: where its parameters are, if some call needs it.
+prefixOf: (function) => {
+    if(!usesNames || (function.parameters === null)) { return "" }
+    if(!function.acceptsNames && !function.forwards) { return " prefix i64 0" }
+    parameters: "@forwarding"
+    if(function.acceptsNames) {
+        named: Arrays.filter(function.parameters, (formal) => !formal.rest)
+        parameters = newList("%Parameter", Arrays.map(named, (formal) => {
+            other: if(formal.default === null) { nullWord } else { "0" }
+            "%Parameter { i64 " + stringWord(formal.name) + ", i64 " + other + " }"
+        }))
+    }
+    " prefix i64 sub (i64 " + wordOf(parameters) + ", i64 " + wordOf(function.name) + ")"
+}
+
+// A global with a number of elements and, after it, the elements.
+newList: (type, elements) => {
+    count: Text.decimal(elements.size())
+    array: "[" + count + " x " + type + "]"
+    lists = [...lists, "{ i64, " + array + " } { i64 " + count + ", " + array + " [ " + Text.join(elements, ", ") + " ] }"]
+    numbered("@l", lists.size() - 1)
+}
+
 functionText: (function) => {
     accepted: []
     if(function.parameters !== null) {
@@ -590,7 +619,7 @@ functionText: (function) => {
         ]
     }
     Text.join([
-        "define internal i64 " + function.name + "(" + Text.join(accepted, ", ") + ") {",
+        "define internal i64 " + function.name + "(" + Text.join(accepted, ", ") + ")" + prefixOf(function) + " {",
         ...function.lines,
         ...ends,
         "left:",
@@ -624,6 +653,8 @@ compileFunction: (global, closure, body) => {
         rejections: []
         identity: null
         ending: null
+        acceptsNames: !inPrelude
+        forwards: false
     }
     functions = [...functions, function]
     current = function
@@ -670,11 +701,14 @@ compileCode: (closure, body) => {
     returnFrom(compileNode(body))
 }
 
-// The value of a parameter. Its default runs only when the call did not give it.
+// The value of a parameter. Its default runs only when the call did not give it: there are
+// fewer arguments, or a call with names left 0 in its place.
 compileParameter: (formal, index) => {
     if(formal.default === null) { return receivedWord(index) }
     if(namesIn(formal.default).size() > 0) { unsupported("a default value that creates a variable") }
-    isGiven: result("icmp ugt i64 %count, " + countWord(index, 1))
+    isReached: result("icmp ugt i64 %count, " + countWord(index, 1))
+    isPresent: result("icmp ne i64 " + receivedWord(index) + ", 0")
+    isGiven: result("and i1 " + isReached + ", " + isPresent)
     choose(isGiven, "i64", () => receivedWord(index), () => compileNode(formal.default))
 }
 
@@ -934,11 +968,15 @@ standardWords: %{
     "Array": wordOf("@array")
     "Integer": wordOf("@integer")
     "Map": wordOf("@table")
+    "IdentityMap": wordOf("@identity_table")
+    "Encoding": wordOf("@encoding")
     "String": wordOf("@string")
     "Range": wordOf("@range")
     "InvertedRange": wordOf("@inverted_range")
     "Error": errorWord
     "SlotNotFound": wordOf("@slot_not_found")
+    "IOError": wordOf("@io_error")
+    "EncodingError": wordOf("@encoding_error")
     "InvalidReturn": wordOf("@invalid_return")
     "InvalidSuper": wordOf("@invalid_super")
     "InvalidPredicateResult": wordOf("@invalid_predicate_result")
@@ -1033,6 +1071,7 @@ chooseAddress: (places, name) => {
 integerFailures: %{
     "ensure": "a Closure was expected"
     "construct": "this value cannot be called"
+    "freeze": "this value cannot be frozen"
 }
 
 // The failure for a slot that does not exist.
@@ -1041,7 +1080,7 @@ missing: (name) => {
     if(name == "recognizes") { return limit("the standard recognizes is not supported yet") }
     if(integerFailures.containsKey(name)) { return failure(integerFailures[name]) }
     isMissing: (owner) => owner.hasSlot(name)
-    others: [Number, Integer, Array, String, Range]
+    others: [Number, Integer, Array, String, Range, Encoding, Encoding.UTF8.encode("").parent()]
     if(Object.hasSlot(name) || (!provided.containsKey(name) && Arrays.any(others, isMissing))) {
         limit("the standard " + name + " is not supported yet")
     } else {
@@ -1113,8 +1152,11 @@ assignSlot: (receiver, name, word) => {
     emit("store i64 " + word + ", ptr " + place.address)
 }
 
+// A file of the Standard Library can use a slot that nothing here creates, which fails when it
+// runs. If the slot is a standard one, the function that uses it has no support.
 requireSlot: (what, name) => {
-    if(!slots.containsKey(name) && !isVariableOfEntry(name)) { unsupported("the " + what + " " + name) }
+    if(slots.containsKey(name) || isVariableOfEntry(name)) { return null }
+    if((module.owner != "std") || (missing(name).category == "0")) { unsupported("the " + what + " " + name) }
 }
 
 // ---- Control -----------------------------------------------------------------
@@ -1420,11 +1462,13 @@ countWord: (count, role) => Text.decimal(count * 2 + role)
 //     array  word of an Array with all of them then
 //     count  word with their number, for a function
 //     other  answers the word of the argument in a position after `words`
+//     labels global with the names of the last ones in `array`, or null
 newArguments: (given, elements, number, following) => ({
     words: given
     array: elements
     count: number
     other: following
+    labels: null
 })
 
 absentWord: (index) => nullWord
@@ -1433,8 +1477,18 @@ receivedWord: (index) => numbered("%a", index)
 argumentsOf: (words) => newArguments(words, null, countWord(words.size(), 0), absentWord)
 
 compileArguments: (nodes) => {
-    if(!Arrays.any(nodes, isSpread)) { return argumentsOf(compileAll(nodes)) }
-    array: compileArray(nodes)
+    named: Arrays.filter(nodes, isNamed)
+    if((named.size() == 0) && !Arrays.any(nodes, isSpread)) { return argumentsOf(compileAll(nodes)) }
+    given: inArray(compileArray(nodes))
+    if(named.size() > 0) {
+        usesNames = true
+        given.labels = newList("i64", Arrays.map(named, (node) => "i64 " + stringWord(node.name)))
+    }
+    given
+}
+
+// The arguments that are in an Array.
+inArray: (array) => {
     size: result("load i64, ptr " + field("%Array", pointer(array), 2))
     newArguments(null, array, result("shl i64 " + size + ", 1"), null)
 }
@@ -1444,6 +1498,12 @@ codeOf: (closure) => result("load ptr, ptr " + field("%Closure", pointer(closure
 // Runs `code`, that of `closure`, with `this` and the home. `count` is the word with the
 // number of arguments and whether it is a method. Answers 0 when the Closure is left.
 run: (code, closure, receiver, home, count, given) => {
+    if(given.labels !== null) {
+        operands: "ptr " + code + ", i64 " + given.array + ", ptr " + given.labels
+        arranged: inArray(continueWith(result("call i64 @arrange(" + operands + ")")))
+        role: result("and i64 " + count + ", 1")
+        return run(code, closure, receiver, home, result("or i64 " + arranged.count + ", " + role), arranged)
+    }
     if(given.array !== null) {
         words: Text.join(Arrays.map([closure, receiver, home, count, given.array], (word) => "i64 " + word), ", ")
         return result("call i64 @apply(ptr " + code + ", " + words + ")")
@@ -1477,7 +1537,8 @@ runMethod: (place, receiver, given) => {
     check(result("icmp eq i64 " + bit + ", 0"), notMethod)
     map: result("load ptr, ptr " + pointer(method))
     kind: result("load i64, ptr " + field("%Map", map, 1))
-    check(result("icmp eq i64 " + kind + ", 1"), notMethod)
+    // Only the kind of Closures is odd.
+    check(result("trunc i64 " + kind + " to i1"), notMethod)
     count: result("or i64 " + given.count + ", 1")
     continueWith(run(codeOf(method), method, receiver, place.owner, count, given))
 }
@@ -1485,7 +1546,7 @@ runMethod: (place, receiver, given) => {
 // A Closure without slots, the usual target, runs itself. Any other value runs its slot
 // `call` as a method, or `construct` when it has only the standard `call`.
 compileCall: (targetNode, argumentNodes) => {
-    if(isStandardName(targetNode, "Array")) { return compileArray(argumentNodes) }
+    if(isStandardName(targetNode, "Array") && !Arrays.any(argumentNodes, isNamed)) { return compileArray(argumentNodes) }
     target: compileNode(targetNode)
     given: compileArguments(argumentNodes)
     continueWith(runValue(target, given))
@@ -1495,6 +1556,7 @@ compileCall: (targetNode, argumentNodes) => {
 runValue: (target, given) => {
     bit: result("and i64 " + target + ", 1")
     check(result("icmp eq i64 " + bit + ", 0"), failure("this value cannot be called"))
+    if(given.labels !== null) { return runNamed(target, given) }
     map: result("load ptr, ptr " + pointer(target))
     chooseUsually(
         result("icmp eq ptr " + map + ", @closure_map"),
@@ -1504,12 +1566,30 @@ runValue: (target, given) => {
     )
 }
 
+// The same for a call with names, which go to the parameters of the Closure that runs.
+runNamed: (target, given) => {
+    names: "ptr " + slotNamed("call") + ", ptr " + slotNamed("construct")
+    pair: result("call {i64, i64} @callable(ptr " + newSite("%Site") + ", i64 " + target + ", " + names + ")")
+    closure: continueWith(result("extractvalue {i64, i64} " + pair + ", 0"))
+    owner: result("extractvalue {i64, i64} " + pair + ", 1")
+    method: result("icmp ne i64 " + owner + ", 0")
+    count: result("or i64 " + given.count + ", " + result("zext i1 " + method + " to i64"))
+    choose(
+        method,
+        "i64",
+        () => run(codeOf(closure), closure, target, owner, count, given),
+        () => runFunction(closure, count, given)
+    )
+}
+
 isSpread: (node) => node.kind == "Spread"
+isNamed: (node) => node.kind == "Named"
 
 // Each element is in the Array before the next argument runs, so what a spread adds does
-// not change later.
+// not change later. The values of named arguments are the last ones.
 compileArray: (nodes) => {
     rest: 0
+    named: []
     for(node in nodes) { if(!isSpread(node)) { rest = rest + 1 } }
     array: result("call i64 @new_array(i64 " + Text.decimal(rest) + ")")
     for(node in nodes) {
@@ -1517,10 +1597,15 @@ compileArray: (nodes) => {
             given: "(i64 " + array + ", i64 " + compileNode(node.expression) + ", i64 " + Text.decimal(rest) + ")"
             continueIf(result("call i1 @append_all" + given), "left")
         } else {
-            emit("call void @append(i64 " + array + ", i64 " + compileNode(node) + ")")
-            rest = rest - 1
+            if(isNamed(node)) {
+                named = [...named, compileNode(node.expression)]
+            } else {
+                emit("call void @append(i64 " + array + ", i64 " + compileNode(node) + ")")
+                rest = rest - 1
+            }
         }
     }
+    for(word in named) { emit("call void @append(i64 " + array + ", i64 " + word + ")") }
     array
 }
 
@@ -1561,11 +1646,11 @@ question: (name, test) => {
     primitives[name] = (node) => booleanOf(test(compileNode(node.arguments[0])))
 }
 
+isOfKind: (word, kind) => result("icmp eq i64 " + result("call i64 @kind_of(i64 " + word + ")") + ", " + kind)
+
 question("isLeft", (word) => result("icmp eq i64 " + word + ", 0"))
 question("isInteger", (word) => areIntegers(word, word))
-question("isClosure", (word) => {
-    result("icmp eq i64 " + result("call i64 @kind_of(i64 " + word + ")") + ", 1")
-})
+question("isClosure", (word) => isOfKind(word, "1"))
 question("isPlain", (word) => {
     result("icmp eq ptr " + result("load ptr, ptr " + pointer(word)) + ", @closure_map")
 })
@@ -1574,13 +1659,8 @@ question("isFrozen", (word) => result("call i1 @is_frozen(i64 " + word + ")"))
 question("constructs", (word) => result("call i1 @constructs(i64 " + word + ")"))
 
 question("isString", (word) => result("call i1 @is_string(i64 " + word + ")"))
-question("isArray", (word) => {
-    kind: result("call i64 @kind_of(i64 " + word + ")")
-    result("icmp eq i64 " + result("and i64 " + kind + ", 3") + ", 3")
-})
-question("isModule", (word) => {
-    result("icmp eq i64 " + result("call i64 @kind_of(i64 " + word + ")") + ", 8")
-})
+question("isArray", (word) => isOfKind(word, "6"))
+question("isModule", (word) => isOfKind(word, "10"))
 
 primitives["stored"] = (node) => result("call i64 @stored(" + Text.join(operandsOf(node), ", ") + ")")
 primitives["holds"] = (node) => {
@@ -1601,6 +1681,8 @@ primitives["arguments"] = (node) => gather("@array_of", 0)
 
 // Sends `init` to a new object with all the arguments that this method received.
 primitives["initialize"] = (node) => {
+    current.forwards = true
+    current.acceptsNames = false
     object: compileNode(node.arguments[0])
     compileSend(object, "init", newArguments([], null, "%count", receivedWord))
     object
@@ -1611,7 +1693,11 @@ primitives["invokable"] = (node) => {
     continueWith(result("call i64 @accept(i64 " + block + ", ptr " + slotNamed("call") + ")"))
 }
 
-primitives["newTable"] = (node) => result("call i64 @new_table()")
+primitives["newTable"] = (node) => result("call i64 @new_table(ptr @table_map)")
+primitives["newIdentityTable"] = (node) => result("call i64 @new_table(ptr @identity_table_map)")
+
+// The prototype of Bytes, which has no name in a program.
+primitives["bytes"] = (node) => wordOf("@bytes")
 
 // The name of the slot `hash`, with which the runtime finds keys that have their own.
 hashName: () => "ptr " + slotNamed("hash")
@@ -1814,7 +1900,7 @@ compileRemoval: (node) => {
 
 rules["Map"] = (node) => {
     if(!isStandardName(node.factory, "Map")) { unsupported("a Map where a variable can hide its name") }
-    map: result("call i64 @new_table()")
+    map: result("call i64 @new_table(ptr @table_map)")
     for(entry in node.entries) {
         key: compileNode(entry.key)
         value: compileNode(entry.value)

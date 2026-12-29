@@ -16,8 +16,8 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Object`, `Array`, `Map`, `String`, `Range`, `InvertedRange` and the prototypes of Errors exist
-//! already, without slots. Here, `Runtime` is not an object: each of its messages is a
+//! `Object`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`, the
+//! prototype of Bytes and those of Errors exist already, without slots. Here, `Runtime` is not an object: each of its messages is a
 //! function of `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an
 //! Error unless its condition is true, and `support` ends the program. `count` is the
 //! number of arguments that the method received, and `arguments` is an Array with them.
@@ -83,6 +83,8 @@ text: """
     }
     Runtime.freeze(Error)
     Runtime.freeze(SlotNotFound)
+    Runtime.freeze(IOError)
+    Runtime.freeze(EncodingError)
     Runtime.freeze(InvalidReturn)
     Runtime.freeze(InvalidSuper)
     Runtime.freeze(InvalidPredicateResult)
@@ -116,10 +118,18 @@ text: """
         Runtime.support(!Runtime.isModule(this), "the parent of a module is not supported yet")
         Runtime.parent(this)
     }
+    Object.freeze: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(Runtime.constructs(this), "this value cannot be frozen")
+        Runtime.support(!Runtime.isModule(this), "freezing a module is not supported yet")
+        Runtime.freeze(this)
+    }
+    bytes: Runtime.bytes()
     // The standard objects do not have all their slots here.
     isStandard: (object) => {
         (object === Object) || (object === Array) || (object === Map) || (object === String) ||
-            (object === Integer) || (object === Range) || (object === InvertedRange) || (object === Error)
+            (object === Integer) || (object === Range) || (object === InvertedRange) || (object === Error) ||
+            (object === IdentityMap) || (object === Encoding) || (object === bytes)
     }
     holds: (object, name) => {
         Runtime.require(Runtime.isString(name), "a String was expected")
@@ -191,53 +201,65 @@ text: """
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
         Runtime.newTable()
     }
-    Map.size: () => {
+    IdentityMap.construct: () => {
+        Runtime.support(this === IdentityMap, "calling this value is not supported yet")
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-        Runtime.associations(this)
+        Runtime.newIdentityTable()
     }
-    Map.containsKey: (key) => {
-        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
-        Runtime.search(this, key) >= 0
-    }
-    // The value of an entry is two words after its key.
-    Map.at: (key) => {
-        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
-        position: Runtime.search(this, key)
-        Runtime.require(position >= 0, "the Map does not have this key")
-        Runtime.element(this, position + 2)
-    }
-    Map.atIfAbsent: (key, fallback) => {
-        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
-        position: Runtime.search(this, key)
-        if(position >= 0) { Runtime.element(this, position + 2) } else { fallback() }
-    }
-    Map.atPut: (key, value) => {
-        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
-        Runtime.put(this, key, value)
-    }
-    Map.remove: (key) => {
-        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
-        position: Runtime.search(this, key)
-        Runtime.require(position >= 0, "the Map does not have this key")
-        value: Runtime.element(this, position + 2)
-        Runtime.erase(this, position)
-        value
-    }
-    // The block can change the Map, so this visits a copy.
-    Map.each: (block) => {
-        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
-        Runtime.associations(this)
-        Runtime.invokable(block)
-        pairs: Runtime.pairs(this)
-        size: Runtime.length(pairs)
-        index: 0
-        while(index < size) {
-            block(Runtime.element(pairs, index), Runtime.element(pairs, index + 1))
-            index = index + 2
+    // Creates the methods for the Maps of a kind. Those of the other one do not accept them.
+    createKeyed: (prototype, kind) => {
+        prototype.size: () => {
+            Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+            Runtime.associations(this, kind)
         }
-        this
+        prototype.containsKey: (key) => {
+            Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+            Runtime.search(this, key, kind) >= 0
+        }
+        // The value of an entry is two words after its key.
+        prototype.at: (key) => {
+            Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+            position: Runtime.search(this, key, kind)
+            Runtime.require(position >= 0, "the Map does not have this key")
+            Runtime.element(this, position + 2)
+        }
+        prototype.atIfAbsent: (key, fallback) => {
+            Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+            position: Runtime.search(this, key, kind)
+            if(position >= 0) { Runtime.element(this, position + 2) } else { fallback() }
+        }
+        prototype.atPut: (key, value) => {
+            Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+            Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+            Runtime.put(this, key, value, kind)
+        }
+        prototype.remove: (key) => {
+            Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+            Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+            position: Runtime.search(this, key, kind)
+            Runtime.require(position >= 0, "the Map does not have this key")
+            value: Runtime.element(this, position + 2)
+            Runtime.erase(this, position)
+            value
+        }
+        // The block can change the Map, so this visits a copy.
+        prototype.each: (block) => {
+            Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+            Runtime.associations(this, kind)
+            Runtime.invokable(block)
+            pairs: Runtime.pairs(this)
+            size: Runtime.length(pairs)
+            index: 0
+            while(index < size) {
+                block(Runtime.element(pairs, index), Runtime.element(pairs, index + 1))
+                index = index + 2
+            }
+            this
+        }
+        Runtime.freeze(prototype)
     }
-    Runtime.freeze(Map)
+    createKeyed(Map, 4)
+    createKeyed(IdentityMap, 2)
 
     // The octet where the scalar at `index` begins.
     octetOf: (text, index) => {
@@ -280,6 +302,142 @@ text: """
         this
     }
     Runtime.freeze(String)
+
+    isOctet: (value) => Runtime.isInteger(value) && (0 <= value) && (value <= 255)
+    // Gives a Bytes place for `wanted` octets, at least twice as much as before when it grows.
+    reserve: (target, wanted) => {
+        buffer: Runtime.buffer(target)
+        capacity: Runtime.octets(buffer)
+        if(capacity < wanted) {
+            capacity = capacity * 2
+            if(capacity < wanted) { capacity = wanted }
+            size: Runtime.extent(target)
+            Runtime.resize(target, Runtime.copy(Runtime.blank(capacity), 0, buffer, 0, size), size)
+        }
+    }
+    bytes.construct: () => {
+        Runtime.support(this === bytes, "calling this value is not supported yet")
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.wrap(Runtime.blank(0), 0)
+    }
+    bytes.size: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.extent(this)
+    }
+    bytes.at: (index) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.extent(this)
+        Runtime.require((0 <= index) && (index < size), "the index is out of range")
+        Runtime.octet(Runtime.buffer(this), index)
+    }
+    bytes.atPut: (index, value) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        size: Runtime.extent(this)
+        Runtime.require((0 <= index) && (index < size), "the index is out of range")
+        Runtime.require(isOctet(value), "an Integer from 0 to 255 was expected")
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        Runtime.write(Runtime.buffer(this), index, value)
+    }
+    bytes.add: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.extent(this)
+        Runtime.require(isOctet(value), "an Integer from 0 to 255 was expected")
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        reserve(this, size + 1)
+        buffer: Runtime.buffer(this)
+        Runtime.write(buffer, size, value)
+        Runtime.resize(this, buffer, size + 1)
+        value
+    }
+    // It receives a Bytes and two positions.
+    bytes.addRange: (...given) => {
+        Runtime.require(Runtime.count() == 3, "the number of arguments is wrong")
+        source: Runtime.element(given, 0)
+        start: Runtime.element(given, 1)
+        end: Runtime.element(given, 2)
+        size: Runtime.extent(this)
+        limit: Runtime.extent(source)
+        Runtime.require((0 <= start) && (start <= end) && (end <= limit), "the range is wrong")
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        total: size + end - start
+        reserve(this, total)
+        Runtime.resize(this, Runtime.copy(Runtime.buffer(this), size, Runtime.buffer(source), start, end), total)
+    }
+    // The block can change the Bytes, so this visits a copy.
+    bytes.each: (block) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.extent(this)
+        Runtime.invokable(block)
+        octets: Runtime.part(Runtime.buffer(this), 0, size, 0)
+        index: 0
+        while(index < size) {
+            block(Runtime.octet(octets, index))
+            index = index + 1
+        }
+        this
+    }
+    Runtime.freeze(bytes)
+
+    // How many scalars the first `size` octets of a buffer have in UTF-8, or -1 when they are
+    // not valid. The first octet of a scalar limits the second one.
+    scalarsIn: (buffer, size) => {
+        count: 0
+        position: 0
+        while(position < size) {
+            first: Runtime.octet(buffer, position)
+            position = position + 1
+            if(first >= 128) {
+                if((first < 194) || (first > 244)) { return -1 }
+                end: position + 1
+                if(first >= 224) { end = end + 1 }
+                if(first >= 240) { end = end + 1 }
+                if(end > size) { return -1 }
+                least: 128
+                most: 191
+                if(first == 224) { least = 160 }
+                if(first == 237) { most = 159 }
+                if(first == 240) { least = 144 }
+                if(first == 244) { most = 143 }
+                while(position < end) {
+                    octet: Runtime.octet(buffer, position)
+                    if((octet < least) || (octet > most)) { return -1 }
+                    least = 128
+                    most = 191
+                    position = position + 1
+                }
+            }
+            count = count + 1
+        }
+        count
+    }
+    startsWithMark: (buffer, size) => {
+        (size >= 3) && (Runtime.octet(buffer, 0) == 239) && (Runtime.octet(buffer, 1) == 187) &&
+            (Runtime.octet(buffer, 2) == 191)
+    }
+    Encoding.UTF8: Encoding {}
+    utf8: Encoding.UTF8
+    Encoding.encode: (text) => {
+        Runtime.require(this === utf8, "an encoding was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.octets(text)
+        Runtime.wrap(Runtime.part(text, 0, size, 0), size)
+    }
+    // A mark of the order of octets at the start is not part of the text.
+    Encoding.decode: (source) => {
+        Runtime.require(this === utf8, "an encoding was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        size: Runtime.extent(source)
+        buffer: Runtime.buffer(source)
+        scalars: scalarsIn(buffer, size)
+        if(scalars < 0) { signal(EncodingError {}) }
+        if(startsWithMark(buffer, size)) {
+            Runtime.part(buffer, 3, size, scalars - 1)
+        } else {
+            Runtime.part(buffer, 0, size, scalars)
+        }
+    }
+    Runtime.freeze(utf8)
+    Runtime.freeze(Encoding)
 
     // What `std:text` receives.
     textRanges: {

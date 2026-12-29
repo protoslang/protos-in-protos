@@ -1,0 +1,269 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `freeze`, IdentityMaps, Bytes, UTF-8 and named arguments. Each check prints a line, and
+//! `make test-native` compares what this prints directly in Protos and as native code.
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+
+// The name of the prototype of the Error that leaves `body`.
+kindOf: (body) => {
+    Error.handle(() => {
+        SlotNotFound.handle(() => {
+            EncodingError.handle(() => { body(); "none" }, (error) => "EncodingError")
+        }, (error) => "SlotNotFound")
+    }, (error) => "Error")
+}
+fails: (name, body) => check(name, kindOf(body), "Error")
+
+// ---- freeze ---------------------------------------------------------------------
+
+config: { port: 1; inner: { x: 1 } }
+check("freeze answers the object", config.freeze() === config, true)
+check("freeze twice", config.freeze() === config, true)
+check("a frozen object has its slots", config.port, 1)
+fails("assigning a frozen slot", () => { config.port = 2 })
+fails("a new slot of a frozen object", () => { config.other: 2 })
+config.inner.x = 5
+check("freeze is not deep", config.inner.x, 5)
+child: config { port: 3 }
+child.port = 4
+check("a child of a frozen object is open", child.port + child.inner.x, 9)
+copied: { ...config }
+copied.port = 7
+check("a composition of a frozen object is open", copied.port + config.port, 8)
+empty: {}
+empty.freeze()
+fails("a new slot of a frozen object without slots", () => { empty.other: 2 })
+own: { freeze: () => "mine" }
+check("a freeze of its own", own.freeze(), "mine")
+
+setPort: (object) => { object.port = 10 }
+open: { port: 1 }
+setPort(open)
+open.freeze()
+fails("the same assignment after freeze", () => setPort(open))
+addSlot: (object) => { object.added: 1 }
+addSlot({})
+fails("the same creation after freeze", () => addSlot(empty))
+
+array: [1, 2]
+array.note: "x"
+array.freeze()
+check("a frozen Array", array[1] + array.size(), 4)
+check("a slot of a frozen Array", array.note, "x")
+check("it is an Array", Array.recognizes(array), true)
+check("a spread of a frozen Array", [...array, 3].size(), 3)
+fails("changing a frozen Array", () => { array[0] = 2 })
+fails("a new slot of a frozen Array", () => { array.other: 2 })
+fails("assigning a slot of a frozen Array", () => { array.note = "y" })
+
+map: %{ "a": 1 }
+map.freeze()
+check("a frozen Map", map["a"] + map.size(), 2)
+fails("replacing in a frozen Map", () => { map["a"] = 2 })
+fails("adding to a frozen Map", () => { map["b"] = 2 })
+fails("removing from a frozen Map", () => map.remove("a"))
+fails("a new slot of a frozen Map", () => { map.other: 1 })
+
+closure: (n) => n + 1
+closure.note: 1
+closure.freeze()
+check("a frozen Closure", closure(1), 2)
+fails("a new slot of a frozen Closure", () => { closure.other: 1 })
+fails("assigning a slot of a frozen Closure", () => { closure.note = 1 })
+holder: { method: closure }
+check("a frozen Closure as a method", holder.method(2), 3)
+fails("a method read from a frozen Closure", () => { holder.method.other: 1 })
+plain: () => 4
+plain.freeze()
+check("a frozen Closure without slots", plain(), 4)
+holder.plain: plain
+fails("the same read as a method", () => { holder.plain.other: 1 })
+
+fails("freeze of an Integer", () => 1.freeze())
+fails("freeze of a String", () => "a".freeze())
+fails("freeze of null", () => null.freeze())
+fails("freeze of true", () => true.freeze())
+fails("freeze with an argument", () => ({}).freeze(1))
+
+// ---- IdentityMap ----------------------------------------------------------------
+
+identity: IdentityMap()
+first: {}
+second: {}
+identity[first] = 1
+identity[second] = 2
+identity["a" + "b"] = 3
+identity[5] = 4
+check("size", identity.size(), 4)
+check("an object", identity[first] * 10 + identity[second], 12)
+check("a String", identity["ab"], 3)
+check("an Integer", identity[2 + 3], 4)
+check("another object", identity.containsKey({}), false)
+hashed: { hash: () => fail() }
+identity[hashed] = 6
+check("a key with its own hash", identity[hashed], 6)
+check("atPut answers the value", identity.atPut(first, 8), 8)
+check("atIfAbsent", identity.atIfAbsent({}, () => 9), 9)
+check("remove", identity.remove(second), 2)
+total: 0
+check("each answers the Map", identity.each((key, value) => { total = total + value }) === identity, true)
+check("each", total, 21)
+check("its prototype", identity.parent() === IdentityMap, true)
+fails("a key that it does not have", () => identity[second])
+fails("IdentityMap with an argument", () => IdentityMap(1))
+identity.borrowed: Map.at
+fails("a method of Map", () => identity.borrowed(first))
+plainMap: %{ 1: 2 }
+plainMap.borrowed: IdentityMap.at
+fails("a method of IdentityMap in a Map", () => plainMap.borrowed(1))
+identity.freeze()
+fails("a frozen IdentityMap", () => { identity[first] = 1 })
+
+// ---- Bytes ------------------------------------------------------------------------
+
+utf8: Encoding.UTF8
+bytes: utf8.encode("aé")
+check("encode", bytes.size(), 3)
+check("at", bytes[0] * 1000 + bytes[1], 97195)
+check("add answers the value", bytes.add(65), 65)
+check("addRange answers the Bytes", bytes.addRange(bytes, 0, 4) === bytes, true)
+check("both change it", utf8.decode(bytes), "aéAaéA")
+check("atPut answers the value", bytes.atPut(0, 98), 98)
+bytes[3] = 66
+check("atPut", utf8.decode(bytes), "béBaéA")
+bytes.addRange(bytes, 1, 1)
+check("an empty range", bytes.size(), 8)
+fails("add of 256", () => bytes.add(256))
+fails("add of -1", () => bytes.add(-1))
+fails("add of a String", () => bytes.add("a"))
+fails("atPut of 256", () => { bytes[0] = 256 })
+fails("at out of range", () => bytes[8])
+fails("atPut out of range", () => { bytes[8] = 1 })
+fails("a range in the wrong order", () => bytes.addRange(bytes, 2, 1))
+fails("a range out of range", () => bytes.addRange(bytes, 0, 9))
+fails("a range that starts before", () => bytes.addRange(bytes, -1, 1))
+fails("a range of an Array", () => bytes.addRange([1], 0, 1))
+fails("addRange with two arguments", () => bytes.addRange(bytes, 0))
+visited: 0
+growing: utf8.encode("ab")
+check("each answers the Bytes", growing.each((octet) => { growing.add(octet); visited = visited + octet }) === growing, true)
+check("each visits a copy", visited * 10 + growing.size(), 1954)
+check("equality of Bytes", utf8.encode("a") == utf8.encode("a"), false)
+check("each encode has its own", utf8.encode("").size(), 0)
+another: bytes.parent()()
+another.add(67)
+check("a new Bytes", utf8.decode(another), "C")
+bytes.freeze()
+check("a frozen Bytes", bytes[0], 98)
+fails("add to a frozen Bytes", () => bytes.add(1))
+fails("atPut to a frozen Bytes", () => { bytes[0] = 1 })
+fails("addRange to a frozen Bytes", () => bytes.addRange(bytes, 0, 0))
+large: utf8.encode("")
+for(index, 0, 1000) { large.add(48 + index % 10) }
+check("a large Bytes", utf8.decode(large).size(), 1000)
+
+// ---- UTF-8 ------------------------------------------------------------------------
+
+decoded: (octets) => {
+    source: utf8.encode("")
+    for(octet in octets) { source.add(octet) }
+    utf8.decode(source)
+}
+invalid: (name, octets) => check(name, kindOf(() => decoded(octets)), "EncodingError")
+check("nothing", decoded([]), "")
+check("two octets", decoded([194, 128]).size(), 1)
+check("the last scalar of two", decoded([223, 191]).size(), 1)
+check("three octets", decoded([226, 130, 172]), "€")
+check("the first scalar of three", decoded([224, 160, 128]).size(), 1)
+check("the last one before the surrogates", decoded([237, 159, 191]).size(), 1)
+check("the first one after them", decoded([238, 128, 128]).size(), 1)
+check("four octets", decoded([240, 159, 152, 128, 33]), "😀!")
+check("the first scalar of four", decoded([240, 144, 128, 128]).size(), 1)
+check("the last scalar", decoded([244, 143, 191, 191]).size(), 1)
+check("a mark at the start", decoded([239, 187, 191, 65]), "A")
+check("only a mark", decoded([239, 187, 191]).size(), 0)
+check("two marks", decoded([239, 187, 191, 239, 187, 191]).size(), 1)
+check("a mark later", decoded([65, 239, 187, 191]).size(), 2)
+invalid("a continuation alone", [128])
+invalid("an overlong scalar of two", [193, 191])
+invalid("an overlong scalar of three", [224, 159, 191])
+invalid("an overlong scalar of four", [240, 143, 191, 191])
+invalid("a surrogate", [237, 160, 128])
+invalid("a scalar that is too large", [244, 144, 128, 128])
+invalid("a first octet that is too large", [245, 128, 128, 128])
+invalid("an incomplete scalar", [65, 226, 130])
+invalid("a scalar without its continuation", [226, 65, 130])
+invalid("a wrong last octet", [240, 159, 152, 65])
+fails("encode of an Integer", () => utf8.encode(1))
+fails("decode of a String", () => utf8.decode("a"))
+fails("encode without a String", () => utf8.encode())
+fails("encode of the prototype", () => Encoding.encode("a"))
+fails("encode of a child", () => { other: utf8 {}; other.encode("a") })
+check("EncodingError is an IOError", IOError.handle(() => decoded([255]), (error) => "handled"), "handled")
+check("the parent of an encoding", utf8.parent() === Encoding, true)
+
+// ---- Named arguments ----------------------------------------------------------------
+
+digit: (value) => if(value === null) { 9 } else { value }
+three: (a, b: 2, c: a) => digit(a) * 100 + digit(b) * 10 + digit(c)
+check("the last one", three(c: 5), 925)
+check("the first one", three(a: 1), 121)
+check("in another order", three(c: 3, a: 1, b: 4), 143)
+check("after a positional one", three(1, c: 3), 123)
+check("before a positional one", three(c: 3, 1), 123)
+check("null is given", three(1, b: null), 191)
+check("with a spread", three(...[1, 4], c: 6), 146)
+check("a name after a spread that is empty", three(...[], a: 4), 424)
+fails("a name that is already given", () => three(1, a: 2))
+fails("a name that it does not have", () => three(z: 2))
+fails("a spread that gives the name", () => three(...[1, 2, 3], c: 1))
+fails("more than it has", () => three(1, 2, 3, 4, c: 1))
+withRest: (a, ...rest) => digit(a) * 10 + rest.size()
+check("a rest", withRest(a: 1), 10)
+fails("the name of a rest", () => withRest(rest: 1))
+fails("a rest with values", () => withRest(1, 2, a: 1))
+order: ""
+note: (text) => { order = order + text; text }
+joined: (x, y, z) => x + y + z
+check("the values in order", joined(z: note("1"), note("2"), y: note("3")), "231")
+check("the order", order, "123")
+ran: 0
+withDefault: (a: { ran = ran + 1; 1 }, b) => a
+kindOf(() => withDefault(z: 1))
+check("no default runs before", ran, 0)
+withDefault(b: 1)
+check("then it runs", ran, 1)
+point: {
+    x: 1
+    move: (dx: 0, dy: 0) => this.x * 100 + dx * 10 + dy
+}
+check("a method", point.move(dy: 5), 105)
+derived: point { x: 2; move: (dx: 0, dy: 0) => super.move(dy: dx, dx: dy) }
+check("super", derived.move(dx: 3), 203)
+callable: { call: (a, b) => a - b }
+check("an object with call", callable(b: 1, a: 5), 4)
+custom: { construct: (a, b) => a - b }
+check("an object with construct", custom(b: 1, a: 5), 4)
+fails("a method of the prelude", () => [1].at(index: 0))
+fails("an Array", () => Array(a: 1))
+fails("an Integer", () => { five: 5; five(a: 1) })
+check("a slot that is missing", kindOf(() => ({}).move(dx: 1)), "SlotNotFound")
+early: (a) => { [1].each((n) => { ^ a + n }); 0 }
+check("a return from inside", early(a: 4), 5)
+check("a Closure in place", ((a, b) => a - b)(b: 2, a: 9), 7)

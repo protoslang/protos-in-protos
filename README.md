@@ -96,7 +96,10 @@ files, which manages the memory of the program. Only a part of Protos works:
 - Arrays, with `[...]` and `Array(...)`, `size`, `at`, `atPut` and
   `each`, and also `a[i]` and `a[i] = value`.
 - Maps, with `%{...}` and `Map()`, `size`, `at`, `atPut`, `containsKey`, `atIfAbsent`,
-  `remove` and `each`, and also `m[k]` and `m[k] = value`.
+  `remove` and `each`, and also `m[k]` and `m[k] = value`. `IdentityMap()` has the same ones.
+- `Encoding.UTF8`, with `encode` and `decode`, and Bytes, with `size`, `at`, `atPut`, `add`, `addRange`
+  and `each`.
+- `freeze` of any object except a module.
 - `Range` and `InvertedRange`, with `each` and `eachStep`.
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
   Maps and ranges.
@@ -106,25 +109,26 @@ files, which manages the memory of the program. Only a part of Protos works:
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
 - Default values, rest parameters, and spread in any call.
+- Named arguments, except to construct an object with the standard `construct`.
 - Closures anywhere, with the variables that they capture and slots of their own.
 - `^` and `return` in any function, also from the Closures inside it.
 - `import("./file.protos")` of the program's own files, also with cycles. All of them are in
   the executable, and each one runs in its first `import`. A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
 - `import` of `std:collections/array`, without its parallel functions, and of `std:text`,
-  without `integer` and, for Strings with a different scalar, `precedes`. They are the files
-  of the distribution.
-- `Error`, `SlotNotFound`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
+  without `integer` and, for Strings with a different scalar, `precedes`, and of
+  `std:source/parser` and `std:source/lexer`. They are the files of the distribution.
+- `Error`, `SlotNotFound`, `IOError`, `EncodingError`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
   `InvalidComparatorResult`, `InvalidComparatorOrder` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. `IdentityMap`, larger Integers, other numbers, their
+the library works only as far as its functions do. Larger Integers, other encodings, other numbers, their
 conversion to text, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
-`context`, named arguments, a default value that creates a variable, and the
-other standard messages, such as `freeze`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+`context`, a default value that creates a variable, and the
+other standard messages, such as `close`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`.
 
@@ -155,7 +159,7 @@ Standard Library. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos` and `Modules.protos` measure what their names say, and so does
-`Library.protos`, which needs `LIBRARY`.
+`Library.protos` and `Parser.protos`, which need `LIBRARY`.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

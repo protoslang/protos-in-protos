@@ -1,0 +1,106 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Parses sources with `std:source/parser` and prints their trees. `make test-native-library`
+//! compares what this prints directly in Protos and as native code.
+
+Arrays: import("std:collections/array")
+Text: import("std:text")
+Parser: import("std:source/parser")
+Lexer: import("std:source/lexer")
+
+// The slots that a node can have, in the order in which they are shown.
+fields: [
+    "kind", "start", "end", "literalKind", "form", "parameterForm", "spelling", "name", "nameSpan", "operator",
+    "operatorSpan", "keywordSpan", "binder", "binderSpan", "headerSpan", "argumentSpan", "bracketSpan", "bodySpan",
+    "parameterSpan", "arrowSpan", "targetSpan", "elseSpan", "value", "receiver", "target", "targets", "left", "right",
+    "operand", "index", "arguments", "trailingBody", "table", "entries", "key", "parentExpression", "items",
+    "parameters", "defaultValue", "condition", "trueBody", "falseBody", "iterable", "initial", "terminal", "step",
+    "subject", "expression", "expressions", "body"
+]
+
+show: (value) => {
+    if(value === null) { return "null" }
+    if(value === true) { return "true" }
+    if(value === false) { return "false" }
+    if(Integer.recognizes(value)) { return Text.decimal(value) }
+    if(String.recognizes(value)) { return "\"" + value + "\"" }
+    if(Array.recognizes(value)) { return "[" + Text.join(Arrays.map(value, show), ", ") + "]" }
+    present: Arrays.filter(fields, (name) => value.hasSlot(name))
+    "{" + Text.join(Arrays.map(present, (name) => name + ": " + show(value.slotValue(name))), ", ") + "}"
+}
+
+failed: (prototype) => (error) => prototype + " " + error.code + " " + show(error.start) + " " + show(error.end)
+limited: (prototype) => (error) => prototype + " " + error.limit + " " + show(error.maximum)
+
+outcome: (body) => {
+    Error.handle(() => {
+        Parser.ParserLimitError.handle(() => {
+            Lexer.LexerLimitError.handle(() => {
+                Parser.ParseError.handle(() => {
+                    Lexer.LexicalError.handle(body, failed("LexicalError"))
+                }, failed("ParseError"))
+            }, limited("LexerLimitError"))
+        }, limited("ParserLimitError"))
+    }, (error) => "Error")
+}
+
+parse: (source) => print(outcome(() => show(Parser.parse(source).root)))
+
+// ---- Valid sources -----------------------------------------------------------------
+
+parse("")
+parse("a: 1 + 2 * 3")
+parse("x = -a.b[1](c, ...d, e: 2)")
+parse("[1, 2.5, 0xFF, 0b101, 1e10, true, false, null, \"text\"]")
+parse("%{ \"a\": 1; b: [2] }")
+parse("p: Point { x: 1; m: (a, b: 2, ...c) => { ^ a }; ...other }")
+parse("(a, b): c; f: n => n; g: () => { return super.g(1) }")
+parse("if(a) { b } else { c }; while(a) { b }; { b } until(a)")
+parse("for(a in b) { c }; for(i, 0, 10, 2) { i }; match(a) { 1: 2 }")
+parse("a.each { (x) => x }; this.x: context; !a && b || c == d")
+parse("// a comment\na /* another\n one */ + b\n\nc")
+parse("\"\\n\\t\\\"\\u{1F600}é\"; \"\"\"\n    one\n      two\n    \"\"\"")
+parse("año: niño + été; 変数: 1")
+
+// ---- Wrong sources -----------------------------------------------------------------
+
+parse("a: (1 + ")
+parse("a: )")
+parse("1 = 2")
+parse("1: 2")
+parse("(a, a) => 1")
+parse("f(a: 1, a: 2)")
+parse("\"text")
+parse("\"\\q\"")
+parse("/* comment")
+parse("a: 1 ` 2")
+parse("0x")
+parse(5)
+print(outcome(() => show(Parser.parse("a: 1", maxScalars: 2).root)))
+print(outcome(() => show(Parser.parse("a: [[1]]", maxDepth: 2).root)))
+print(outcome(() => show(Parser.parse("a: [1, 2, 3]", maxRecords: 3).root)))
+print(outcome(() => show(Parser.parse("a", retainSource: 1).root)))
+
+// ---- A longer source ---------------------------------------------------------------
+
+lines: []
+for(index, 0, 300) { lines = [...lines, "f" + Text.decimal(index) + ": (a, b: 1) => if(a > b) { \"é\" + a } else { [a, b] }"] }
+source: Text.join(lines, "\n")
+kept: Parser.parse(source, retainSource: true)
+print(kept.root.expressions.size())
+print(kept.source == source)
+print(kept.pieces.size())
+print(show(kept.root.expressions[299]))

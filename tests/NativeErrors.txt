@@ -5,7 +5,7 @@ there is no slot b|a: { b: 1 }; f: () => b; f()
 there is no slot late|f: () => late; f(); late: 1
 there is no slot b|a: { c: () => super.b() }; o: { b: 1 }; a.c()
 there is no slot b|a: { b: 1 }; 5.b
-the standard freeze is not supported yet|a: { freeze: 1 }; o: {}; o.freeze()
+the standard close is not supported yet|a: { close: 1 }; o: {}; o.close()
 the slot already exists|a: { b: 1 }; a.b: 2
 this value cannot have new slots|a: null; a.b: 1
 this value cannot have new slots|a: 5; a.b: 1
@@ -72,7 +72,7 @@ an Error was expected|a: { signal: Error.signal }; a.signal()
 Integers of more than 63 bits are not supported yet|Error.handle(() => 4611686018427387903 + 1, (e) => 1)
 print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
 print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
-the standard freeze is not supported yet|a: { freeze: 1 }; o: {}; Error.handle(() => o.freeze(), (e) => 1)
+the standard close is not supported yet|a: { close: 1 }; o: {}; Error.handle(() => o.close(), (e) => 1)
 calling this value is not supported yet|a: Array {}; Error.handle(() => a(), (e) => 1)
 new slots of a module from outside are not supported yet|f: () => this; Error.handle(() => { f().x: 1 }, (e) => 1)
 calling this value is not supported yet|f: () => { (() => { a: Array {}; a() }).ensure(() => { ^1 }) }; f()
@@ -112,7 +112,7 @@ there is no slot b|a: { b: 1 }; o: {}; o.b(...[1])
 the standard init is not supported yet|Error.handle(() => 5.init(), (e) => 1)
 calling this value is not supported yet|five: 5; a: five {}; Error.handle(() => a(), (e) => 1)
 a Closure cannot construct|(() => 1).construct()
-this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("freeze"), (e) => 1)
+this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("close"), (e) => 1)
 the parent of a module is not supported yet|Error.handle(() => this.parent(), (e) => 1)
 only an object with slots can be composed|a: { ...5 }
 the slot already exists|b: { c: 1 }; a: { ...b; ...b }
@@ -121,3 +121,17 @@ the object does not have this slot|{}.slotValue("a")
 a String was expected|"a".concat(1)
 new slots of a module from outside are not supported yet|this.b: 1
 the standard recognizes is not supported yet|Error.handle(() => ({}).recognizes(1), (e) => 1)
+a frozen object cannot change|m: %{}; m.freeze(); m[1] = 2
+this value cannot be frozen|1.freeze()
+this value cannot be frozen|"a".freeze()
+freezing a module is not supported yet|Error.handle(() => this.freeze(), (e) => 1)
+a Bytes was expected|Encoding.UTF8.decode("a")
+an Integer from 0 to 255 was expected|Encoding.UTF8.encode("").add(256)
+the range is wrong|b: Encoding.UTF8.encode("a"); b.addRange(b, 1, 0)
+an encoding was expected|Encoding.encode("a")
+nothing handled an Error of the program|b: Encoding.UTF8.encode(""); b.add(128); Encoding.UTF8.decode(b)
+the standard removeAt is not supported yet|a: { removeAt: 1 }; b: Encoding.UTF8.encode("a"); Error.handle(() => b.removeAt(0), (e) => 1)
+a named argument has no parameter for it|f: (a) => a; f(b: 1)
+this function does not accept named arguments|[1].at(index: 0)
+constructing with named arguments is not supported yet|P: { init: (x) => { this.x: x } }; Error.handle(() => P(x: 1), (e) => 1)
+this function does not accept named arguments|[a: 1]

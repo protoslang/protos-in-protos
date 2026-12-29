@@ -55,7 +55,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeValues)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/$*.protos
@@ -97,6 +97,7 @@ test-native-limits:
 # must end the program with a message, only when it runs.
 test-native-library:
 	@$(MAKE) -s test-native-same-NativeLibrary
+	@$(MAKE) -s test-native-same-NativeParser
 	@$(MAKE) -s native PROGRAM=tests/NativeParallel.protos
 	@! target/native/NativeParallel > target/native/parallel 2> target/native/parallel.message
 	@echo before | cmp - target/native/parallel

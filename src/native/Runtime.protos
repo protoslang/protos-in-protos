@@ -20,14 +20,16 @@
 //! The first word of an object is its map, which objects with the same parent and
 //! slots share. A map has its last slot, and the map without it is `previous`. The maps
 //! with one more slot are a list: `extended` is the first one, and `sibling` the next.
-//! The `kind` of a map is 1 in Closures, 2 in objects whose slots cannot change, 3 in
-//! Arrays, 7 in frozen Arrays, 4 in Maps of the program, 8 in modules, and 0 in the
-//! others. Freezing an object adds to its map a slot that has no place, so objects with
+//! The `kind` of a map is 1 in Closures, 2 in IdentityMaps, 4 in Maps of the program, 6 in
+//! Arrays, 8 in Bytes, 10 in modules, and 0 in the others, plus 16 when the object is
+//! frozen, so only that of Closures is odd. Freezing an object adds to its map a slot that has no place, so objects with
 //! the same slots still share the map.
 //!
 //! The octets of a String, in UTF-8, come after it. When it has as many octets as
 //! scalars, all are ASCII, and the position of a scalar is that of its octet. Every
-//! String has the map `@string_map`. The elements of an Array are in a block of memory.
+//! String has the map `@string_map`. The elements of an Array are in a block of memory. The
+//! octets of a Bytes are the first ones of a String that no program can reach, whose size is
+//! how many fit.
 //!
 //! `children` is the map of the objects without slots whose parent is the object, or
 //! null. When an object that has it gains a slot, `@epoch` changes, and the sites that
@@ -41,6 +43,10 @@
 //!
 //! A function receives `@width` arguments in registers. When a spread gives more, all of them
 //! are in `@given`, until another function is called.
+//!
+//! In a program with named arguments, the word before the code of each function is the distance
+//! from the code to its parameters, or 0 when it accepts no names. Each parameter has its name
+//! and what it receives when it is absent, which is 0 when its default has to run.
 //!
 //! The variables of a module are in the context of its Closures, and the slots of its object
 //! are the same memory. `@module0` is the prelude, and `@module1` the program.
@@ -65,6 +71,8 @@ text: """
     ; object, elements, size
     %Table = type { %Object, ptr, i64, i64, i64, ptr }
     ; object, entries, how many are used, how many are not removed, capacity, positions
+    %Bytes = type { %Object, i64, i64 }
+    ; object, String with place for the octets, size
     %Entry = type { i64, i64, i64 }
     ; key, hash, value
     %String = type { ptr, i64, i64 }
@@ -81,22 +89,30 @@ text: """
     ; String, address that is the name of the slot
     %Module = type { ptr, i64, %Map }
     ; code, the object of the module or 0, map of the module without variables
+    %Parameter = type { i64, i64 }
+    ; String with its name, what it receives when it is absent
 
     @object_map = internal global %Map { i64 0, i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
-    @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 16, ptr null, ptr null, i64 0, ptr null, ptr null }
     @empty_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr null }
-    @array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 3, ptr null, ptr null, i64 0, ptr null, ptr null }
-    @frozen_array_map = internal constant %Map { i64 ptrtoint (ptr @array to i64), i64 7, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 6, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @frozen_array_map = internal constant %Map { i64 ptrtoint (ptr @array to i64), i64 22, ptr null, ptr null, i64 0, ptr null, ptr null }
     @table_map = internal global %Map { i64 ptrtoint (ptr @table to i64), i64 4, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @identity_table_map = internal global %Map { i64 ptrtoint (ptr @identity_table to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @bytes_map = internal global %Map { i64 ptrtoint (ptr @bytes to i64), i64 8, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @io_error_map = internal global %Map { i64 ptrtoint (ptr @io_error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @error_map = internal global %Map { i64 ptrtoint (ptr @error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
-    @string_map = internal constant %Map { i64 ptrtoint (ptr @string to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @string_map = internal constant %Map { i64 ptrtoint (ptr @string to i64), i64 16, ptr null, ptr null, i64 0, ptr null, ptr null }
     @object = internal global %Object { ptr @object_map, ptr null, i64 0, ptr @empty_map }
     @null = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @true = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @false = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @array = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @identity_table = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @bytes = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+    @encoding = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @string = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @integer = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
@@ -108,6 +124,8 @@ text: """
     @invalid_predicate_result = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @invalid_comparator_result = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
     @invalid_comparator_order = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+    @io_error = internal global %Object { ptr @error_map, ptr null, i64 0, ptr @io_error_map }
+    @encoding_error = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
     @epoch = internal global i64 1
     @destination = internal global i64 0
     @carried = internal global i64 0
@@ -138,6 +156,11 @@ text: """
     @plus_message = private constant { %Failure, [19 x i8] } { %Failure { i64 ptrtoint (ptr @slot_not_found to i64) }, [19 x i8] c"there is no slot +\\00" }
     @return_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @invalid_return to i64) }, [46 x i8] c"the function that this returns from has ended\\00" }
     @signal_message = private constant { %Failure, [40 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [40 x i8] c"nothing handled an Error of the program\\00" }
+    @bytes_message = private constant { %Failure, [21 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [21 x i8] c"a Bytes was expected\\00" }
+    @names_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [46 x i8] c"this function does not accept named arguments\\00" }
+    @label_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"a named argument has no parameter for it\\00" }
+    @forward_message = private constant { %Failure, [55 x i8] } { %Failure { i64 0 }, [55 x i8] c"constructing with named arguments is not supported yet\\00" }
+    @forwarding = private constant i64 0
     @failure_format = private constant [11 x i8] c"Error: %s\\0A\\00"
     !0 = !{!"branch_weights", i32 100000, i32 1}
 
@@ -248,25 +271,34 @@ text: """
       ret ptr %map
     }
 
+    ; The kind of a value, frozen or not, or 14 for an Integer.
     define internal i64 @kind_of(i64 %word) {
       %bit = and i64 %word, 1
       %integer = icmp ne i64 %bit, 0
       br i1 %integer, label %number, label %object
     number:
-      ret i64 2
+      ret i64 14
     object:
       %map = call ptr @map_of(i64 %word)
       %place = getelementptr %Map, ptr %map, i32 0, i32 1
-      %kind = load i64, ptr %place
+      %all = load i64, ptr %place
+      %kind = and i64 %all, 15
       ret i64 %kind
     }
 
     ; Whether the slots, and the elements of an Array, cannot change.
     define internal i1 @is_frozen(i64 %word) {
-      %kind = call i64 @kind_of(i64 %word)
-      %object = icmp eq i64 %kind, 2
-      %array = icmp eq i64 %kind, 7
-      %frozen = or i1 %object, %array
+      %bit = and i64 %word, 1
+      %integer = icmp ne i64 %bit, 0
+      br i1 %integer, label %number, label %object
+    number:
+      ret i1 true
+    object:
+      %map = call ptr @map_of(i64 %word)
+      %place = getelementptr %Map, ptr %map, i32 0, i32 1
+      %kind = load i64, ptr %place
+      %mark = and i64 %kind, 16
+      %frozen = icmp ne i64 %mark, 0
       ret i1 %frozen
     }
 
@@ -550,7 +582,7 @@ text: """
       call void @fail(ptr @exists_message)
       ret i1 false
     absent:
-      %is_module = icmp eq i64 %kind, 8
+      %is_module = icmp eq i64 %kind, 10
       br i1 %is_module, label %module, label %extend
     module:
       call void @fail(ptr @module_message)
@@ -699,7 +731,7 @@ text: """
       %object = inttoptr i64 %word to ptr
       %map = load ptr, ptr %object
       %count = add i64 %position, 1
-      %new = call ptr @extended(ptr %map, ptr %name, i64 8, i64 %count)
+      %new = call ptr @extended(ptr %map, ptr %name, i64 10, i64 %count)
       store ptr %new, ptr %object
       %epoch = load i64, ptr @epoch
       %next = add i64 %epoch, 1
@@ -743,11 +775,11 @@ text: """
       %context = load ptr, ptr %context_place
       %new = call i64 @new_closure(ptr %code, ptr %context, i64 %receiver, i64 %owner)
       %map = load ptr, ptr %stored
+      %plain = icmp eq ptr %map, @closure_map
+      br i1 %plain, label %extracted, label %copy
+    copy:
       %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
       %count = load i64, ptr %count_place
-      %empty = icmp eq i64 %count, 0
-      br i1 %empty, label %extracted, label %copy
-    copy:
       %object = inttoptr i64 %new to ptr
       %slots_place = getelementptr %Object, ptr %stored, i32 0, i32 1
       %slots = load ptr, ptr %slots_place
@@ -847,10 +879,18 @@ text: """
     define internal i64 @freeze(i64 %word) {
       %object = inttoptr i64 %word to ptr
       %map = load ptr, ptr %object
+      %done = call i1 @is_frozen(i64 %word)
+      br i1 %done, label %answer, label %change
+    change:
+      %kind_place = getelementptr %Map, ptr %map, i32 0, i32 1
+      %kind = load i64, ptr %kind_place
+      %frozen_kind = or i64 %kind, 16
       %count_place = getelementptr %Map, ptr %map, i32 0, i32 4
       %count = load i64, ptr %count_place
-      %frozen = call ptr @extended(ptr %map, ptr @frozen_message, i64 2, i64 %count)
+      %frozen = call ptr @extended(ptr %map, ptr @frozen_message, i64 %frozen_kind, i64 %count)
       store ptr %frozen, ptr %object
+      br label %answer
+    answer:
       ret i64 %word
     }
 
@@ -971,6 +1011,91 @@ text: """
       ret ptr %new
     }
 
+    ; An Array with the arguments of a call in the order of the parameters of `code`. The last
+    ; ones of `given` have the names in `labels`. Names are the same String when they are equal.
+    define internal i64 @arrange(ptr %code, i64 %given, ptr %labels) {
+      %before = getelementptr i64, ptr %code, i64 -1
+      %distance = load i64, ptr %before
+      %parameters = getelementptr i8, ptr %code, i64 %distance
+      %nameless = icmp eq i64 %distance, 0
+      br i1 %nameless, label %reject, label %known
+    reject:
+      call void @fail(ptr @names_message)
+      ret i64 0
+    known:
+      %forwards = icmp eq ptr %parameters, @forwarding
+      br i1 %forwards, label %limit, label %measure
+    limit:
+      call void @stop(ptr @forward_message)
+      unreachable
+    measure:
+      %count = load i64, ptr %parameters
+      %first = getelementptr i64, ptr %parameters, i64 1
+      %named = load i64, ptr %labels
+      %first_label = getelementptr i64, ptr %labels, i64 1
+      %source = inttoptr i64 %given to ptr
+      %size_place = getelementptr %Array, ptr %source, i32 0, i32 2
+      %size = load i64, ptr %size_place
+      %values_place = getelementptr %Array, ptr %source, i32 0, i32 1
+      %values = load ptr, ptr %values_place
+      %positional = sub i64 %size, %named
+      %named_values = getelementptr i64, ptr %values, i64 %positional
+      %fits = icmp ule i64 %positional, %count
+      br i1 %fits, label %create, label %unknown
+    unknown:
+      call void @fail(ptr @label_message)
+      ret i64 0
+    create:
+      %word = call i64 @new_array(i64 %count)
+      %array = inttoptr i64 %word to ptr
+      %elements = getelementptr %Array, ptr %array, i32 1
+      %count_place = getelementptr %Array, ptr %array, i32 0, i32 2
+      store i64 %count, ptr %count_place
+      %bytes = mul i64 %positional, 8
+      call void @llvm.memcpy.p0.p0.i64(ptr %elements, ptr %values, i64 %bytes, i1 false)
+      br label %fill
+    fill:
+      %index = phi i64 [ %positional, %create ], [ %next, %absent ]
+      %filled = icmp eq i64 %index, %count
+      br i1 %filled, label %visit, label %absent
+    absent:
+      %other_place = getelementptr %Parameter, ptr %first, i64 %index, i32 1
+      %other = load i64, ptr %other_place
+      %element_place = getelementptr i64, ptr %elements, i64 %index
+      store i64 %other, ptr %element_place
+      %next = add i64 %index, 1
+      br label %fill
+    visit:
+      %number = phi i64 [ 0, %fill ], [ %following, %found ]
+      %ended = icmp eq i64 %number, %named
+      br i1 %ended, label %done, label %label
+    label:
+      %label_place = getelementptr i64, ptr %first_label, i64 %number
+      %name = load i64, ptr %label_place
+      br label %search
+    search:
+      %position = phi i64 [ %positional, %label ], [ %after, %different ]
+      %missing = icmp eq i64 %position, %count
+      br i1 %missing, label %unknown, label %compare
+    compare:
+      %parameter = getelementptr %Parameter, ptr %first, i64 %position
+      %candidate = load i64, ptr %parameter
+      %same = icmp eq i64 %candidate, %name
+      br i1 %same, label %found, label %different
+    different:
+      %after = add i64 %position, 1
+      br label %search
+    found:
+      %value_place = getelementptr i64, ptr %named_values, i64 %number
+      %value = load i64, ptr %value_place
+      %place = getelementptr i64, ptr %elements, i64 %position
+      store i64 %value, ptr %place
+      %following = add i64 %number, 1
+      br label %visit
+    done:
+      ret i64 %word
+    }
+
     ; Whether `each` accepts the value, which is null or 0. `name` is that of the slot `call`.
     define internal i64 @accept(i64 %word, ptr %name) {
       %place = call {i64, i64} @lookup(i64 %word, ptr %name)
@@ -1061,17 +1186,18 @@ text: """
       ret i64 %of_text
     }
 
-    define internal i64 @new_table() {
+    ; A Map or an IdentityMap, as `map` says.
+    define internal i64 @new_table(ptr %map) {
       %table = call ptr @allocate(i64 72)
-      store ptr @table_map, ptr %table
+      store ptr %map, ptr %table
       %word = ptrtoint ptr %table to i64
       ret i64 %word
     }
 
-    ; Whether the value is a Map. Fails when it is not.
-    define internal i1 @require_table(i64 %word) {
+    ; Whether the value is a Map of this kind. Fails when it is not.
+    define internal i1 @require_table(i64 %word, i64 %wanted) {
       %kind = call i64 @kind_of(i64 %word)
-      %is_table = icmp eq i64 %kind, 4
+      %is_table = icmp eq i64 %kind, %wanted
       br i1 %is_table, label %done, label %reject
     done:
       ret i1 true
@@ -1267,15 +1393,14 @@ text: """
       ret i1 false
     }
 
-    ; The functions from here to `@scalar` are for the prelude. The Integers that they
-    ; receive and answer are those of the program. Only the ones that answer a size
-    ; check the value, and only the prelude checks the positions.
+    ; The functions from here to `@concat` are for the prelude. The Integers that they
+    ; receive and answer are those of the program. Only the ones that answer the size of an
+    ; Array, a String or a Bytes, and those that receive the kind of a Map, check the value, and only the prelude checks the positions.
 
     ; The size of an Array.
     define internal i64 @length(i64 %word) {
       %kind = call i64 @kind_of(i64 %word)
-      %open_kind = and i64 %kind, 3
-      %is_array = icmp eq i64 %open_kind, 3
+      %is_array = icmp eq i64 %kind, 6
       br i1 %is_array, label %answer, label %reject
     answer:
       %array = inttoptr i64 %word to ptr
@@ -1312,15 +1437,18 @@ text: """
 
     ; The position of the key of an entry among the words of the entries of a Map, or -1. Its
     ; hash and its value are the next ones, and `@element` reads them. `name` is that of the
-    ; slot `hash`.
-    define internal i64 @search(i64 %word, i64 %key, ptr %name) {
-      %valid = call i1 @require_table(i64 %word)
+    ; slot `hash`, which an IdentityMap does not look for: no slot has the name null.
+    define internal i64 @search(i64 %word, i64 %key, i64 %integer_kind, ptr %name) {
+      %wanted = ashr i64 %integer_kind, 1
+      %valid = call i1 @require_table(i64 %word, i64 %wanted)
       br i1 %valid, label %find, label %left
     left:
       ret i64 0
     find:
       %table = inttoptr i64 %word to ptr
-      %hash = call i64 @hash_of(i64 %key, ptr %name)
+      %identity = icmp eq i64 %wanted, 2
+      %used_name = select i1 %identity, ptr null, ptr %name
+      %hash = call i64 @hash_of(i64 %key, ptr %used_name)
       %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
       %absent = icmp slt i64 %index, 0
       %words = mul i64 %index, 6
@@ -1330,14 +1458,17 @@ text: """
     }
 
     ; Replaces the value of a key of a Map, or adds it.
-    define internal i64 @put(i64 %word, i64 %key, i64 %value, ptr %name) {
-      %valid = call i1 @require_table(i64 %word)
+    define internal i64 @put(i64 %word, i64 %key, i64 %value, i64 %integer_kind, ptr %name) {
+      %wanted = ashr i64 %integer_kind, 1
+      %valid = call i1 @require_table(i64 %word, i64 %wanted)
       br i1 %valid, label %find, label %left
     left:
       ret i64 0
     find:
       %table = inttoptr i64 %word to ptr
-      %hash = call i64 @hash_of(i64 %key, ptr %name)
+      %identity = icmp eq i64 %wanted, 2
+      %used_name = select i1 %identity, ptr null, ptr %name
+      %hash = call i64 @hash_of(i64 %key, ptr %used_name)
       %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
       %absent = icmp slt i64 %index, 0
       br i1 %absent, label %add, label %replace
@@ -1367,8 +1498,9 @@ text: """
     }
 
     ; How many entries a Map has.
-    define internal i64 @associations(i64 %word) {
-      %valid = call i1 @require_table(i64 %word)
+    define internal i64 @associations(i64 %word, i64 %integer_kind) {
+      %wanted = ashr i64 %integer_kind, 1
+      %valid = call i1 @require_table(i64 %word, i64 %wanted)
       br i1 %valid, label %answer, label %left
     left:
       ret i64 0
@@ -1513,6 +1645,84 @@ text: """
       %twice = shl i64 %value, 1
       %answer = or i64 %twice, 1
       ret i64 %answer
+    }
+
+    ; The size of a Bytes.
+    define internal i64 @extent(i64 %word) {
+      %kind = call i64 @kind_of(i64 %word)
+      %is_bytes = icmp eq i64 %kind, 8
+      br i1 %is_bytes, label %answer, label %reject
+    answer:
+      %bytes = inttoptr i64 %word to ptr
+      %size_place = getelementptr %Bytes, ptr %bytes, i32 0, i32 2
+      %size = load i64, ptr %size_place
+      ret i64 %size
+    reject:
+      call void @fail(ptr @bytes_message)
+      ret i64 0
+    }
+
+    ; The String with the octets of a Bytes.
+    define internal i64 @buffer(i64 %word) {
+      %bytes = inttoptr i64 %word to ptr
+      %place = getelementptr %Bytes, ptr %bytes, i32 0, i32 1
+      %buffer = load i64, ptr %place
+      ret i64 %buffer
+    }
+
+    ; Gives a Bytes a buffer and a size.
+    define internal i64 @resize(i64 %word, i64 %buffer, i64 %size) {
+      %bytes = inttoptr i64 %word to ptr
+      %place = getelementptr %Bytes, ptr %bytes, i32 0, i32 1
+      %size_place = getelementptr %Bytes, ptr %bytes, i32 0, i32 2
+      store i64 %buffer, ptr %place
+      store i64 %size, ptr %size_place
+      ret i64 %word
+    }
+
+    ; A Bytes with this buffer and size.
+    define internal i64 @wrap(i64 %buffer, i64 %size) {
+      %bytes = call ptr @allocate(i64 48)
+      store ptr @bytes_map, ptr %bytes
+      %word = ptrtoint ptr %bytes to i64
+      call i64 @resize(i64 %word, i64 %buffer, i64 %size)
+      ret i64 %word
+    }
+
+    ; A buffer with place for some octets.
+    define internal i64 @blank(i64 %capacity) {
+      %count = ashr i64 %capacity, 1
+      %new = call ptr @new_string(i64 %count, i64 0)
+      %word = ptrtoint ptr %new to i64
+      ret i64 %word
+    }
+
+    ; Changes an octet of a buffer.
+    define internal i64 @write(i64 %buffer, i64 %position, i64 %value) {
+      %string = inttoptr i64 %buffer to ptr
+      %text = getelementptr %String, ptr %string, i32 1
+      %offset = ashr i64 %position, 1
+      %place = getelementptr i8, ptr %text, i64 %offset
+      %number = ashr i64 %value, 1
+      %octet = trunc i64 %number to i8
+      store i8 %octet, ptr %place
+      ret i64 %value
+    }
+
+    ; Copies the octets of `source` from `first` to `last` to the octet `position` of a buffer.
+    define internal i64 @copy(i64 %buffer, i64 %position, i64 %source, i64 %first, i64 %last) {
+      %target = inttoptr i64 %buffer to ptr
+      %target_text = getelementptr %String, ptr %target, i32 1
+      %offset = ashr i64 %position, 1
+      %to = getelementptr i8, ptr %target_text, i64 %offset
+      %string = inttoptr i64 %source to ptr
+      %text = getelementptr %String, ptr %string, i32 1
+      %start = ashr i64 %first, 1
+      %end = ashr i64 %last, 1
+      %from = getelementptr i8, ptr %text, i64 %start
+      %count = sub i64 %end, %start
+      call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %count, i1 false)
+      ret i64 %buffer
     }
 
     ; A String with those of an Array, one after another. The size is known before copying.
