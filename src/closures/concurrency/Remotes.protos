@@ -20,7 +20,7 @@
 //! slot. The host always gives the same one for the same Actor, and here each one
 //! has only one object, so both keep their identity.
 
-Objects: import("./Objects.protos")
+Objects: import("../Objects.protos")
 
 // The prototypes, which `Standard.protos` fills.
 actors: Objects.create(Objects.root, null)

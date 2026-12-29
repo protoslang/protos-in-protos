@@ -14,8 +14,8 @@
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
 //! The LLVM IR that every native program has: its standard objects, the functions
-//! that work with the memory of objects, and its start. `Native.protos` generates the
-//! rest, and `NativePrelude.protos` has the methods of the standard objects.
+//! that work with the memory of objects, and its start. `Compiler.protos` generates the
+//! rest, and `Prelude.protos` has the methods of the standard objects.
 //!
 //! The first word of an object is its map, which objects with the same parent and
 //! slots share. A map has its last slot, and the map without it is `previous`. The maps

@@ -20,11 +20,11 @@
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
-Calls: import("./Calls.protos")
-Errors: import("./Errors.protos")
+Calls: import("../Calls.protos")
+Errors: import("../Errors.protos")
 Futures: import("./Futures.protos")
 Graphs: import("./Graphs.protos")
-Objects: import("./Objects.protos")
+Objects: import("../Objects.protos")
 
 // Neither an ActorRef nor a resolved module crosses.
 rules: Graphs.newRules(NonParallelValue, true, false, false)
@@ -36,7 +36,7 @@ rules: Graphs.newRules(NonParallelValue, true, false, false)
 // is null when it cannot cross.
 work: (payload) => {
     needed: null
-    loader: import("./Compiler.protos").newWorkerLoader(payload.sources, (key) => { needed = key })
+    loader: import("../Compiler.protos").newWorkerLoader(payload.sources, (key) => { needed = key })
     signaled: false
     result: Error.handle(() => {
         values: Graphs.decode(payload.graph, loader)

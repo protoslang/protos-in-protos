@@ -20,8 +20,8 @@
 //! `llc` and `cc` make an executable of it, as `make native` does.
 
 HostFiles: import("std:io/host_files")
-Canonicalizer: import("./Canonicalizer.protos")
-Native: import("./Native.protos")
+Canonicalizer: import("./frontend/Canonicalizer.protos")
+Native: import("./native/Compiler.protos")
 
 arguments: process.args()
 

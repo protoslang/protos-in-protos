@@ -120,7 +120,7 @@ test-parser:
 	$(PROTOS) run benchmarks/parser "$(LIBRARY)"
 
 benchmark-parser:
-	$(PROTOS) run benchmarks/parser "$(LIBRARY)" src/Maps.protos
+	$(PROTOS) run benchmarks/parser "$(LIBRARY)" src/closures/Maps.protos
 
 # Runs a program directly in Protos, with this compiler, and with this compiler
 # run by itself, and compares the results.

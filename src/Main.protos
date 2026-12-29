@@ -24,7 +24,7 @@
 Arrays: import("std:collections/array")
 HostFiles: import("std:io/host_files")
 Text: import("std:text")
-Compiler: import("./Compiler.protos")
+Compiler: import("./closures/Compiler.protos")
 
 readText: (path) => HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
 

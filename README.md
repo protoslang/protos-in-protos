@@ -18,35 +18,44 @@ implementation.
 source -> std:source/parser -> canonicalize -> compile -> Protos closures
 ```
 
-- [Canonicalizer](src/Canonicalizer.protos) simplifies the written tree.
-- [Variables](src/Variables.protos) finds the variables of each function, to give
+[frontend](src/frontend) prepares the tree for both backends:
+
+- [Canonicalizer](src/frontend/Canonicalizer.protos) simplifies the written tree.
+- [Variables](src/frontend/Variables.protos) finds the variables of each function, to give
   them fixed positions.
-- [Compiler](src/Compiler.protos) turns each node into a closure and runs it.
-- [Objects](src/Objects.protos) implements the objects of the executed program.
-- [Calls](src/Calls.protos) runs its closures.
-- [Inline](src/Inline.protos) runs the standard messages without sending them,
+
+[closures](src/closures) is the backend that turns the tree into closures of Protos:
+
+- [Compiler](src/closures/Compiler.protos) turns each node into a closure and runs it.
+- [Objects](src/closures/Objects.protos) implements the objects of the executed program.
+- [Calls](src/closures/Calls.protos) runs its closures.
+- [Inline](src/closures/Inline.protos) runs the standard messages without sending them,
   unless they are overridden.
-- [Maps](src/Maps.protos), [Matching](src/Matching.protos) and
-  [Errors](src/Errors.protos) implement what their names say.
-- [Futures](src/Futures.protos) gives each Future of the program one of the host.
-- [Parallel](src/Parallel.protos) runs `parallel` in another domain of the host.
-- [Actors](src/Actors.protos) gives each Actor of the program one of the host. It
-  receives the texts of the files that its module imports with a literal, so it cannot
-  import another one, unless the program had read it.
-- [Graphs](src/Graphs.protos) copies the values that cross to them, and
-  [Remotes](src/Remotes.protos) has the references to Actors and Groups.
-- [Resources](src/Resources.protos) has `process`, files, streams and `Path`. Each one
+- [Maps](src/closures/Maps.protos), [Matching](src/closures/Matching.protos) and
+  [Errors](src/closures/Errors.protos) implement what their names say.
+- [Standard](src/closures/Standard.protos) defines the standard behavior and the prelude.
+- [Modules](src/closures/Modules.protos) finds and loads what a program imports.
+- [Printer](src/closures/Printer.protos) shows values.
+- [Resources](src/closures/Resources.protos) has `process`, files, streams and `Path`. Each one
   has one of the host, which keeps its permissions, state and life cycle. A program
   receives only what `Compiler.run` is given. The functions of `std:io/files` that need
   what Protos gives only to that module are those of the host.
-- [Standard](src/Standard.protos) defines the standard behavior and the prelude.
-- [Modules](src/Modules.protos) finds and loads what a program imports.
-- [Printer](src/Printer.protos) shows values.
 
-[Native](src/Native.protos) is another backend, which has just started. It compiles the
-same canonical tree to LLVM IR, for programs that run without Protos.
-[NativeRuntime](src/NativeRuntime.protos) is the IR that every program has: its objects
-and its memory. [NativePrelude](src/NativePrelude.protos) has the methods of Arrays,
+[concurrency](src/closures/concurrency) is its part with Futures, `parallel` and Actors:
+
+- [Futures](src/closures/concurrency/Futures.protos) gives each Future of the program one of the host.
+- [Parallel](src/closures/concurrency/Parallel.protos) runs `parallel` in another domain of the host.
+- [Actors](src/closures/concurrency/Actors.protos) gives each Actor of the program one of the host. It
+  receives the texts of the files that its module imports with a literal, so it cannot
+  import another one, unless the program had read it.
+- [Graphs](src/closures/concurrency/Graphs.protos) copies the values that cross to them, and
+  [Remotes](src/closures/concurrency/Remotes.protos) has the references to Actors and Groups.
+
+[native](src/native) is another backend, which has just started. Its
+[Compiler](src/native/Compiler.protos) turns the same canonical tree into LLVM IR, for
+programs that run without Protos.
+[Runtime](src/native/Runtime.protos) is the IR that every program has: its objects
+and its memory. [Prelude](src/native/Prelude.protos) has the methods of Arrays,
 Strings and ranges, written in Protos and compiled with the program.
 
 ```text

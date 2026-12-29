@@ -19,8 +19,8 @@
 
 Test: import("std:test/test")
 Assertions: import("std:test/assertions")
-Compiler: import("../src/Compiler.protos")
-Canonicalizer: import("../src/Canonicalizer.protos")
+Compiler: import("../src/closures/Compiler.protos")
+Canonicalizer: import("../src/frontend/Canonicalizer.protos")
 
 expect: (source, expected) => {
     Assertions.require(Compiler.run(source) === expected)

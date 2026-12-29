@@ -19,7 +19,7 @@
 //!
 //!     protos run benchmarks/self library
 
-Compiler: import("../../src/Compiler.protos")
+Compiler: import("../../src/closures/Compiler.protos")
 Support: import("../Support.protos")
 Sample: import("./Sample.protos")
 
@@ -50,7 +50,7 @@ if(last != expected.size()) { Error().signal() }
 step("run with the compiler")
 
 // `null` is printed when the inner compiler is ready.
-inner: "Compiler: import(\"./Compiler.protos\")\nprint(null)\nCompiler.run(" +
+inner: "Compiler: import(\"./closures/Compiler.protos\")\nprint(null)\nCompiler.run(" +
     Support.quoted(program) + ", (value) => { print(value) })\n"
 check = newCheck()
 last = 0

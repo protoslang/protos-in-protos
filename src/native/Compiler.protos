@@ -18,7 +18,7 @@
 //! A value is a 64-bit word. The Integer n is 2n+1, when it fits, and any other value
 //! is the address of its object, which is even. The word 0 is never a value: a function
 //! answers it when an Error leaves it, after storing the message, and its caller does
-//! the same. `NativeRuntime.protos` describes the objects.
+//! the same. `Runtime.protos` describes the objects.
 //!
 //! A module variable is a global. The variables of functions and blocks are registers,
 //! except those that a Closure inside them uses, which are in a context: the address of
@@ -29,7 +29,7 @@
 //! A program creates slots only with names that are written in it, so any other name
 //! is of something standard. Those that `sends` and `tests` have are for Integers,
 //! Strings, Booleans and Closures written in place, and no object can have a slot with
-//! that name. The other standard messages are methods of `NativePrelude.protos`, which is
+//! that name. The other standard messages are methods of `Prelude.protos`, which is
 //! compiled with every program.
 //!
 //! What has no rule here signals `Unsupported`.
@@ -37,11 +37,11 @@
 Arrays: import("std:collections/array")
 Text: import("std:text")
 Parser: import("std:source/parser")
-Canonicalizer: import("./Canonicalizer.protos")
-Variables: import("./Variables.protos")
-Runtime: import("./NativeRuntime.protos")
-Prelude: import("./NativePrelude.protos")
-Standard: import("./Standard.protos")
+Canonicalizer: import("../frontend/Canonicalizer.protos")
+Variables: import("../frontend/Variables.protos")
+Runtime: import("./Runtime.protos")
+Prelude: import("./Prelude.protos")
+Standard: import("../closures/Standard.protos")
 
 /// Signaled for a program that cannot be compiled to native code yet. `what` is what
 /// has no support.

@@ -22,7 +22,7 @@
 HostFiles: import("std:io/host_files")
 ProcessStreams: import("std:io/process_streams")
 Text: import("std:text")
-Compiler: import("../src/Compiler.protos")
+Compiler: import("../src/closures/Compiler.protos")
 Fibonacci: import("./Fibonacci.protos")
 Words: import("./Words.protos")
 

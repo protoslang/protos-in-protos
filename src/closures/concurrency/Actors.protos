@@ -20,12 +20,12 @@
 //! files that it can import, because it cannot read them.
 
 Arrays: import("std:collections/array")
-Calls: import("./Calls.protos")
-Compiler: import("./Compiler.protos")
+Calls: import("../Calls.protos")
+Compiler: import("../Compiler.protos")
 Futures: import("./Futures.protos")
 Graphs: import("./Graphs.protos")
-Modules: import("./Modules.protos")
-Objects: import("./Objects.protos")
+Modules: import("../Modules.protos")
+Objects: import("../Objects.protos")
 Remotes: import("./Remotes.protos")
 
 // Resolved modules cross only when an Actor is created.

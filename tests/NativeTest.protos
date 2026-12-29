@@ -18,7 +18,7 @@
 
 Test: import("std:test/test")
 Assertions: import("std:test/assertions")
-Native: import("../src/Native.protos")
+Native: import("../src/native/Compiler.protos")
 
 rejects: (source, reason) => {
     error: Assertions.signals(Native.Unsupported, () => Native.compile(source))

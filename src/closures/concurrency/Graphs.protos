@@ -25,12 +25,12 @@
 //! captured. So a Closure crosses as its canonical tree, and is compiled again.
 
 Arrays: import("std:collections/array")
-Objects: import("./Objects.protos")
+Objects: import("../Objects.protos")
 Futures: import("./Futures.protos")
-Maps: import("./Maps.protos")
-Modules: import("./Modules.protos")
+Maps: import("../Maps.protos")
+Modules: import("../Modules.protos")
 Remotes: import("./Remotes.protos")
-Resources: import("./Resources.protos")
+Resources: import("../Resources.protos")
 
 // ---- Standard objects ----------------------------------------------------
 
@@ -236,7 +236,7 @@ decodeObject: (item, object, find, loader) => {
 // A Closure that crosses loses what it captured and finds only the prelude.
 decodeCode: (sent, loader) => {
     if(sent.standard === null) {
-        import("./Compiler.protos").compileProjected(sent.tree, loader, sent.owner, sent.path)
+        import("../Compiler.protos").compileProjected(sent.tree, loader, sent.owner, sent.path)
     } else {
         Objects.newFunction(standardCodes[sent.standard], null, null, null, null)
     }

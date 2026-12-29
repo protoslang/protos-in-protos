@@ -24,9 +24,9 @@ Calls: import("./Calls.protos")
 Maps: import("./Maps.protos")
 Matching: import("./Matching.protos")
 Errors: import("./Errors.protos")
-Futures: import("./Futures.protos")
-Parallel: import("./Parallel.protos")
-Remotes: import("./Remotes.protos")
+Futures: import("./concurrency/Futures.protos")
+Parallel: import("./concurrency/Parallel.protos")
+Remotes: import("./concurrency/Remotes.protos")
 Resources: import("./Resources.protos")
 
 isBoolean: (value) => (value === true) || (value === false)
@@ -247,7 +247,7 @@ isFactory: (receiver, factory) => Objects.isObject(receiver) && Objects.delegate
 actor: Objects.create(Objects.root, null)
 
 // `Actors.protos` imports the compiler, so it is loaded when it is used.
-actorOperations: () => import("./Actors.protos")
+actorOperations: () => import("./concurrency/Actors.protos")
 
 Objects.createSlot(actor, "spawn", Objects.forwarding((receiver, packet) => {
     Objects.require((receiver === actor) && (packet.named === null) && (packet.module !== null))

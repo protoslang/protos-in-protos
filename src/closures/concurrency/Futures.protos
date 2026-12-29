@@ -21,8 +21,8 @@
 //! `Future.all`, the reply of an Actor or a reference to one.
 
 Arrays: import("std:collections/array")
-Objects: import("./Objects.protos")
-Calls: import("./Calls.protos")
+Objects: import("../Objects.protos")
+Calls: import("../Calls.protos")
 Remotes: import("./Remotes.protos")
 
 newFuture: (hostFuture) => {
@@ -52,7 +52,7 @@ programValueOf: (value) => {
     }
     if(!Array.recognizes(value)) {
         if(!Objects.isObject(value) || value.hasSlot("slots")) { return value }
-        return import("./Resources.protos").programOf(value)
+        return import("../Resources.protos").programOf(value)
     }
     if(!value.hasSlot("converted")) {
         value.converted: Objects.newArray(Objects.arrays, Arrays.map(value, (element) => programValueOf(element)))

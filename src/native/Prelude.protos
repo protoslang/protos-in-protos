@@ -18,7 +18,7 @@
 //!
 //! `Array`, `String`, `Range` and `InvertedRange` exist already, without slots. Here,
 //! `Runtime` is not an object: each of its messages is a function of
-//! `NativeRuntime.protos`, or a rule of `Native.protos`. `require` ends the program with
+//! `Runtime.protos`, or a rule of `Compiler.protos`. `require` ends the program with
 //! an Error unless its condition is true, `count` is the number of arguments that the
 //! method received, and `arguments` is an Array with them.
 //!

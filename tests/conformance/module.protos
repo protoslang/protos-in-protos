@@ -24,7 +24,7 @@
 ProcessStreams: import("std:io/process_streams")
 Text: import("std:text")
 Arrays: import("std:collections/array")
-Compiler: import("../../src/Compiler.protos")
+Compiler: import("../../src/closures/Compiler.protos")
 Support: import("../../benchmarks/Support.protos")
 
 output: ProcessStreams.stdoutWriter(process)

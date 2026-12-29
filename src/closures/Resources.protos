@@ -26,9 +26,9 @@ Arrays: import("std:collections/array")
 Files: import("std:io/files")
 Paths: import("std:io/paths")
 Calls: import("./Calls.protos")
-Futures: import("./Futures.protos")
+Futures: import("./concurrency/Futures.protos")
 Objects: import("./Objects.protos")
-Remotes: import("./Remotes.protos")
+Remotes: import("./concurrency/Remotes.protos")
 
 // The prototypes.
 paths: Objects.create(Objects.root, null)

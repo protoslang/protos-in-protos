@@ -23,7 +23,7 @@
 //! source of the compiler once, to check the trees.
 
 Text: import("std:text")
-Compiler: import("../../src/Compiler.protos")
+Compiler: import("../../src/closures/Compiler.protos")
 Support: import("../Support.protos")
 Tree: import("./Tree.protos")
 
@@ -33,18 +33,18 @@ read: Support.newModuleReader(readText, "benchmarks/parser/", process.args()[0])
 
 names: [
     "src/Main.protos",
-    "src/Printer.protos",
-    "src/Matching.protos",
-    "src/Errors.protos",
-    "src/Inline.protos",
-    "src/Variables.protos",
-    "src/Maps.protos",
-    "src/Modules.protos",
-    "src/Calls.protos",
-    "src/Objects.protos",
-    "src/Canonicalizer.protos",
-    "src/Compiler.protos",
-    "src/Standard.protos"
+    "src/closures/Printer.protos",
+    "src/closures/Matching.protos",
+    "src/closures/Errors.protos",
+    "src/closures/Inline.protos",
+    "src/frontend/Variables.protos",
+    "src/closures/Maps.protos",
+    "src/closures/Modules.protos",
+    "src/closures/Calls.protos",
+    "src/closures/Objects.protos",
+    "src/frontend/Canonicalizer.protos",
+    "src/closures/Compiler.protos",
+    "src/closures/Standard.protos"
 ]
 rounds: 1
 if(process.args().size() > 1) {

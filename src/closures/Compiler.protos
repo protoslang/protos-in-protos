@@ -19,7 +19,7 @@
 
 Arrays: import("std:collections/array")
 Parser: import("std:source/parser")
-Canonicalizer: import("./Canonicalizer.protos")
+Canonicalizer: import("../frontend/Canonicalizer.protos")
 Objects: import("./Objects.protos")
 Calls: import("./Calls.protos")
 Inline: import("./Inline.protos")
@@ -27,11 +27,11 @@ Standard: import("./Standard.protos")
 Errors: import("./Errors.protos")
 Maps: import("./Maps.protos")
 Modules: import("./Modules.protos")
-Graphs: import("./Graphs.protos")
-Remotes: import("./Remotes.protos")
+Graphs: import("./concurrency/Graphs.protos")
+Remotes: import("./concurrency/Remotes.protos")
 Resources: import("./Resources.protos")
 Printer: import("./Printer.protos")
-Variables: import("./Variables.protos")
+Variables: import("../frontend/Variables.protos")
 
 /// Compiles and runs the program `source`. Answers the value of its last
 /// expression, a value of `Objects.protos`. The program finds `print` only when
