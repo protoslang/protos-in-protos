@@ -1,0 +1,146 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// The messages that inspect and change the slots of objects. `make test-native` compares what
+// this prints directly in Protos and as an executable.
+
+o: { b: 1; a: 2; c: () => this.a }
+print(o.createSlot("na" + "me", 5))
+print(o.name)
+names: (x) => x.slotNames().each((n) => print(n))
+names(o)
+print(o.removeSlot("a"))
+print(o.hasSlot("a"))
+print(o.b)
+print(o.name)
+kid: o {}
+print(kid.b)
+o.removeSlot("b")
+print(Error.handle(() => kid.b, (e) => "gone"))
+v: o.alias("name", "other")
+names(v)
+names(v.without("name"))
+print(v.other)
+o.close()
+print(Error.handle(() => o.createSlot("q", 1), (e) => "closed"))
+print(Error.handle(() => { o.q: 1 }, (e) => "closed"))
+print(Error.handle(() => o.removeSlot("name"), (e) => "closed"))
+print(o.updateSlot("name", 6))
+o.name = 7
+print(o.name)
+o.freeze()
+print(Error.handle(() => o.updateSlot("name", 1), (e) => "frozen"))
+m: %{ "a": 1 }
+m.close()
+m["a"] = 2
+print(Error.handle(() => { m["b"] = 1 }, (e) => "closed"))
+for(k in ["zz", "é", "a", "", "🙂"]) { v.createSlot(k + "k", k) }
+names(v)
+print(v.slotValue("ék"))
+r: { x: 1; this.removeSlot("x"); y: Error.handle(() => x, (e) => "none") }
+print(r.y)
+
+// ---- Failures ------------------------------------------------------------------
+
+function: () => 1
+fixed: { a: 1 }
+fixed.freeze()
+shut: { a: 1 }
+shut.close()
+for(wrong in [
+    () => o.createSlot(1, 1), () => o.createSlot("t"), () => o.createSlot("t", 1, 2), () => shut.createSlot("a", 1),
+    () => fixed.createSlot("t", 1), () => 5.createSlot("t", 1), () => null.createSlot("t", 1), () => "a".createSlot("t", 1),
+    () => shut.updateSlot("t", 1), () => (shut {}).updateSlot("a", 1), () => fixed.updateSlot("a", 1), () => 5.updateSlot("a", 1),
+    () => shut.removeSlot("a"), () => (shut {}).removeSlot("a"), () => ({ a: 1 }).removeSlot(null), () => 5.removeSlot("a"),
+    () => 5.close(), () => "a".close(), () => true.close(), () => null.close(), () => shut.close(1),
+    () => shut.without("t"), () => (shut {}).without("a"), () => shut.without(1), () => shut.without(),
+    () => shut.alias("a", "a"), () => shut.alias("t", "u"), () => shut.alias("a", 1), () => shut.alias("a"),
+    () => Object.createSlot("t", 1), () => Object.removeSlot("init"), () => shut.slotNames(1)
+]) { print(Error.handle(wrong, (error) => "an Error")) }
+
+// ---- States ---------------------------------------------------------------------
+
+print(shut.close() === shut)
+print(fixed.close() === fixed)
+print(Error.handle(() => { fixed.a = 2 }, (error) => "still frozen"))
+shut.a = 3
+print(shut.a)
+print(Error.handle(() => { shut.freeze(); shut.a = 4 }, (error) => "frozen after closed"))
+print(({ ...shut; b: 1 }).createSlot("d", 5))
+list: [1, 2]
+list.close()
+list[0] = 3
+print(list[0])
+octets: Encoding.UTF8.encode("ab")
+octets.close()
+octets[0] = 99
+print(octets[0])
+print(Error.handle(() => octets.add(1), (error) => "closed"))
+print(Error.handle(() => octets.addRange(octets, 0, 1), (error) => "closed"))
+print(Error.handle(() => m.remove("a"), (error) => "closed"))
+
+// ---- Slots that come and go ----------------------------------------------------------
+
+function.createSlot("note", "a slot of a Closure")
+print(function.note)
+print(function.removeSlot("note"))
+print(function())
+base: { value: 1; get: () => this.value }
+middle: base { value: 2 }
+last: middle {}
+read: () => last.get()
+for(i, 0, 6) {
+    if(i % 2 == 1) { middle.removeSlot("value") } else { if(!middle.hasSlot("value")) { middle.createSlot("value", i * 10) } }
+    print(read())
+}
+many: {}
+for(i, 0, 30) { many.createSlot("k" + ["a", "b", "c", "d", "e"][i % 5] + ["0", "1", "2", "3", "4", "5"][i.div(5)], i) }
+for(i, 0, 30) { if(i % 3 != 0) { many.removeSlot("k" + ["a", "b", "c", "d", "e"][i % 5] + ["0", "1", "2", "3", "4", "5"][i.div(5)]) } }
+for(name in many.slotNames()) { print(name); print(many.slotValue(name)) }
+twin: { p: 1; q: 2; r: 3 }
+twin.removeSlot("q")
+print(twin.p * 10 + twin.r)
+twin.q: 4
+print(twin.q)
+print(twin.createSlot(value: 6, name: "s"))
+print(twin.updateSlot(...["s", null]))
+print(twin.s)
+print(twin.updateSlot("s", value: 7))
+for(wrong in [
+    () => twin.createSlot(value: 1), () => twin.createSlot(name: "t"), () => twin.createSlot("t", name: "u"),
+    () => twin.createSlot("t", 1, extra: 2), () => twin.updateSlot(other: 1),
+    () => twin.hasSlot(name: "s"), () => twin.removeSlot(name: "s")
+]) { print(Error.handle(wrong, (error) => "an Error")) }
+view: base.alias("get", "obtain")
+print(view.obtain())
+print(view.parent() === Object)
+print(base.without("get").hasSlot("get"))
+print(base.slotNames() === base.slotNames())
+print({}.slotNames().size())
+
+// ---- Objects that delegate to an Integer ----------------------------------------------
+
+number: 5
+delegated: number {}
+inNumber: (f) => print(Error.handle(f, (e) => "Error"))
+inNumber(() => delegated())
+inNumber(() => delegated.freeze() === delegated)
+inNumber(() => (number {}).createSlot("q", 3))
+inNumber(() => delegated.recognizes(1))
+inNumber(() => delegated.hasSlot("x"))
+inNumber(() => delegated.ifTrue(1))
+made: number { construct: (x) => x }
+inNumber(() => made(4))
+inNumber(() => (number { init: () => { this.y: 2 } })())

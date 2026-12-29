@@ -88,6 +88,11 @@ entry: null
 slots: null
 added: null
 
+// Whether the program can remove a slot of an object, and create one with a name that is not
+// written in it.
+removesSlots: false
+computesNames: false
+
 // The names of the slots of the standard objects of the prelude.
 provided: null
 
@@ -152,6 +157,8 @@ compile: (path, read) => {
     entry = null
     slots = %{}
     added = %{}
+    removesSlots = false
+    computesNames = false
     provided = %{}
     module = addModule("prelude", "", Prelude.text)
     survey(module.body)
@@ -313,16 +320,34 @@ childrenOf: (node) => {
 // The names that `body` creates where it runs, with their positions.
 namesIn: (body) => Variables.of(Canonicalizer.closure([], body)).names
 
+// The messages that create a slot with the name in one of their arguments, and its position.
+namings: %{ "createSlot": 0; "alias": 1 }
+
+// The String that is written in an argument, or null.
+literalIn: (node, position) => {
+    if((position >= node.arguments.size()) || (node.arguments[position].kind != "Literal")) { return null }
+    value: node.arguments[position].value
+    if(String.recognizes(value)) { value } else { null }
+}
+
+addSlotName: (name) => {
+    slots[name] = true
+    added[name] = true
+}
+
 // Finds the slots and the modules of the program, and rejects the nodes without support.
 survey: (node) => {
     specifier: specifierOf(node)
     if(specifier !== null) { importedAs(specifier) }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node === module.body) && (module.owner == "std")) { findMissing(node) }
-    if((node.kind == "Create") && (node.receiver !== null)) {
-        slots[node.name] = true
-        added[node.name] = true
+    if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
+    if((node.kind == "Send") && namings.containsKey(node.name)) {
+        name: literalIn(node, namings[node.name])
+        if(name === null) { computesNames = true } else { addSlotName(name) }
     }
+    if(((node.kind == "Send") || (node.kind == "Member")) && (node.name == "removeSlot") &&
+        (node.receiver.kind != "Context")) { removesSlots = true }
     for(child in childrenOf(node)) { survey(child) }
     if(node.kind == "Object") {
         namesIn(node.body).each((name, position) => { slots[name] = true })
@@ -351,10 +376,14 @@ isRemoval: (node) => {
         (node.arguments.size() == 1) && (node.arguments[0].kind == "Literal")
 }
 
-// Whether `block`, a Closure inside the message `node`, runs without being created.
-runsInPlace: (node, block) => {
-    (node.kind == "Send") && blocks.containsKey(node.name) &&
-        ((block !== node.receiver) || (node.name == "whileTrue"))
+isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0)
+
+// Whether the blocks of the message `node` run without being created. Any other value can only
+// be the argument of the method of the prelude.
+runsInPlace: (node) => {
+    (node.kind == "Send") && (blocks.atIfAbsent(node.name, () => -1) == node.arguments.size()) &&
+        !Arrays.any(node.arguments, (argument) => !isBlock(argument)) &&
+        ((node.name != "whileTrue") || isBlock(node.receiver))
 }
 
 // Adds to `found` the names that the Closures inside `node` use. `captures` is whether
@@ -364,8 +393,10 @@ findCaptured: (node, captures, found) => {
         found[node.name] = true
     }
     if(captures && (node.kind == "Return")) { found["^"] = true }
+    inPlace: runsInPlace(node)
     for(child in childrenOf(node)) {
-        findCaptured(child, captures || ((child.kind == "Closure") && !runsInPlace(node, child)), found)
+        isRun: inPlace && ((child !== node.receiver) || (node.name == "whileTrue"))
+        findCaptured(child, captures || ((child.kind == "Closure") && !isRun), found)
     }
 }
 
@@ -1012,6 +1043,7 @@ newPlace: (exists, register, cell) => ({
 placeIn: (scope, name) => {
     exists: scope.created.containsKey(name)
     if(scope.object !== null) {
+        if(exists && removesSlots) { return newPlace(false, null, null) }
         if(exists || added.containsKey(name) || (scope.composes && slots.containsKey(name))) { return newPlace(exists, null, null) }
         return null
     }
@@ -1179,6 +1211,21 @@ integerFailures: %{
     "future": "only a Closure can run in a Task"
     "construct": "this value cannot be called"
     "freeze": "this value cannot be frozen"
+    "close": "this value cannot be closed"
+    "createSlot": "this value cannot create a slot"
+    "updateSlot": "this value cannot change a slot"
+    "removeSlot": "this value cannot remove a slot"
+    "alias": "this value has no slot for an alias"
+    "without": "this value has no slot to leave out"
+    "and": "only a Boolean answers and"
+    "or": "only a Boolean answers or"
+    "ifTrue": "only a Boolean answers ifTrue"
+    "ifFalse": "only a Boolean answers ifFalse"
+    "ifTrueIfFalse": "only a Boolean answers ifTrueIfFalse"
+    "whileTrue": "only a Closure answers whileTrue"
+    "whileFalse": "only a Closure answers whileFalse"
+    "untilTrue": "only a Closure answers untilTrue"
+    "untilFalse": "only a Closure answers untilFalse"
 }
 
 // The standard slots of `Object`, and those of the other values that programs can have.
@@ -1277,14 +1324,13 @@ assignSlot: (receiver, name, word) => {
 // runs. If the slot is a standard one, the function that uses it has no support.
 requireSlot: (what, name) => {
     if(slots.containsKey(name) || isVariableOfEntry(name)) { return null }
-    if((module.owner != "std") || (missing(name).category == "0")) { unsupported("the " + what + " " + name) }
+    if(((module.owner != "std") && !computesNames) || (missing(name).category == "0")) { unsupported("the " + what + " " + name) }
 }
 
 // ---- Control -----------------------------------------------------------------
 
 // Runs the block `node` in place. `run` receives its body.
 inBlock: (node, run) => {
-    if((node.kind != "Closure") || (node.parameters.size() > 0)) { unsupported("a block that is not written in place") }
     outer: current.scope
     enterScope(node, false)
     answer: run(node.body)
@@ -1373,7 +1419,7 @@ tests: %{}
 testOf: (node) => {
     if(node.kind == "Test") { return compileTest }
     if(node.kind == "Identical") { return compileIdentical }
-    if((node.kind == "Send") && tests.containsKey(node.name)) { return tests[node.name] }
+    if((node.kind == "Send") && tests.containsKey(node.name) && !needsMethod(node)) { return tests[node.name] }
     null
 }
 
@@ -1582,8 +1628,11 @@ sends["ifTrueIfFalse"] = (node) => {
 
 sends["whileTrue"] = (node) => compileWhile(node.receiver, argumentOf(node))
 
-// The messages whose arguments are blocks that run in place.
-blocks: %{ "and": true; "or": true; "ifTrue": true; "ifFalse": true; "ifTrueIfFalse": true; "whileTrue": true }
+// The messages whose arguments are blocks that can run in place, with how many they are.
+blocks: %{ "and": 1; "or": 1; "ifTrue": 1; "ifFalse": 1; "ifTrueIfFalse": 2; "whileTrue": 1 }
+
+// Whether the message `node` cannot run in place, although others with its name can.
+needsMethod: (node) => blocks.containsKey(node.name) && !runsInPlace(node)
 
 // The word of an Integer of the program that is not negative, 2n+1. The word can need more
 // than 63 bits, so its last digit is written apart.
@@ -1787,6 +1836,10 @@ primitives["count"] = (node) => result("or i64 %count, 1")
 primitives["attempt"] = (node) => {
     runFunction(compileNode(node.arguments[0]), countWord(0, 0), argumentsOf([]))
 }
+// Runs a Closure itself, whatever slots it has.
+primitives["run"] = (node) => {
+    continueWith(runFunction(compileNode(node.arguments[0]), countWord(0, 0), argumentsOf([])))
+}
 primitives["destination"] = (node) => result("load i64, ptr @destination")
 primitives["carried"] = (node) => result("load i64, ptr @carried")
 
@@ -1804,6 +1857,7 @@ question("isPlain", (word) => {
     result("icmp eq ptr " + result("load ptr, ptr " + pointer(word)) + ", @closure_map")
 })
 
+question("isOpen", (word) => result("call i1 @is_open(i64 " + word + ")"))
 question("isFrozen", (word) => result("call i1 @is_frozen(i64 " + word + ")"))
 question("constructs", (word) => result("call i1 @constructs(i64 " + word + ")"))
 
@@ -1817,6 +1871,23 @@ primitives["holds"] = (node) => {
     stored: primitives["stored"]
     booleanOf(result("icmp ne i64 " + stored(node) + ", 0"))
 }
+
+// The number of the name that a String is.
+primitives["newName"] = (node) => result("call i64 @name_number(" + operandsOf(node)[0] + ")")
+primitives["knownNames"] = (node) => result("call i64 @known_names()")
+// An Array with the names of the messages that run without looking for a slot.
+primitives["fixedNames"] = (node) => {
+    array: result("call i64 @new_array(i64 " + Text.decimal(sends.size() + tests.size()) + ")")
+    addName: (name, rule) => { emit("call void @append(i64 " + array + ", i64 " + stringWord(name) + ")") }
+    sends.each(addName)
+    tests.each(addName)
+    array
+}
+primitives["slotNames"] = (node) => callRuntime("slot_names", operandsOf(node))
+primitives["close"] = (node) => callRuntime("close_slots", operandsOf(node))
+primitives["addSlot"] = (node) => callRuntime("add_slot", operandsOf(node))
+primitives["changeSlot"] = (node) => callRuntime("change_slot", operandsOf(node))
+primitives["removeSlot"] = (node) => callRuntime("remove_slot", operandsOf(node))
 
 // An Array without elements, with place for some.
 primitives["newArray"] = (node) => {
@@ -1835,6 +1906,11 @@ primitives["arguments"] = (node) => gather("@array_of", 0)
 primitives["named"] = (node) => {
     current.labels = Arrays.map(node.arguments, (name) => name.value)
     gather("@array_of", 0)
+}
+// The same for a method whose parameters receive them.
+primitives["acceptNames"] = (node) => {
+    current.labels = Arrays.map(node.arguments, (name) => name.value)
+    nullWord
 }
 primitives["received"] = (node) => result("call i64 @element(" + Text.join(operandsOf(node), ", ") + ")")
 
@@ -1948,7 +2024,7 @@ rules["Member"] = (node) => {
 
 rules["Create"] = (node) => {
     name: node.name
-    if(sends.containsKey(name) || tests.containsKey(name)) {
+    if(!inPrelude && (sends.containsKey(name) || tests.containsKey(name))) {
         if((node.receiver !== null) || inObject() || inModule()) { unsupported("a slot with the name " + name) }
     }
     isVariable: isOwnSlot(node) && inModule() && module.isPublic && module.names.containsKey(name)
@@ -2085,7 +2161,7 @@ rules["Send"] = (node) => {
     if(inPrelude && (node.receiver.kind == "Lookup") && (node.receiver.name == "Runtime")) {
         return compilePrimitive(node)
     }
-    if(sends.containsKey(name)) {
+    if(sends.containsKey(name) && !needsMethod(node)) {
         send: sends[name]
         return send(node)
     }

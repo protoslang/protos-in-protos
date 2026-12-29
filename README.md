@@ -106,10 +106,15 @@ part of Protos works:
   `at`, `atPut`, `add`, `addRange` and `each`.
 - `freeze` of any object except a module.
 - `Range` and `InvertedRange`, with `each` and `eachStep`.
+- `ifTrue`, `ifFalse`, `ifTrueIfFalse`, `and`, `or`, `whileTrue`, `whileFalse`, `untilTrue` and
+  `untilFalse`, with any value as their block. Those that `if`, `while`, `&&` and `||` write run
+  in place.
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
-- Composition of objects, with `{ ...other }`, and `parent`, `hasSlot` and `slotValue`.
+- Composition of objects, with `{ ...other }`, and `parent`, `hasSlot`, `slotValue`,
+  `slotNames`, `createSlot`, `updateSlot`, `removeSlot`, `alias`, `without` and `close`. The
+  name of a slot can be computed.
 - `recognizes` of `Array`, `Integer` and `String`, and `Integer(...)` of an Integer.
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
@@ -153,9 +158,10 @@ An Error that nothing handles ends the program with a message, after its cleanup
 What is missing also ends the program with a message when it runs, but no handler
 receives it and no cleanup runs: an Integer that does not fit, `print` of an object, a new
 slot of a module created from outside or, inside a block or a function, with
-`this.name: value`, `parent` of a module, `hasSlot` of a standard object for a slot that is
-missing here, a call of an object that delegates to `Array`, `Map`
-or an Integer, and `init` of an Integer. So does a key of a Map
+`this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
+`slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
+missing here, a new slot with a computed name that is that of a message that runs in place, a call
+of an object that delegates to `Array` or `Map`, and `init` of an Integer. So does a key of a Map
 with its own `hash`, a wait for a Task that can never end, `open` of a Path with several
 components, `hostPaths.resolve`, and the other operations of files, such as `entries`,
 `remove`, `replace`, `seek` or `size`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
@@ -197,7 +203,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 653 pass, 784 have no support, 2 give another result, because they need `Vector` and
+Now 824 pass, 613 have no support, 2 give another result, because they need `Vector` and
 `Matrix`, and 6 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in

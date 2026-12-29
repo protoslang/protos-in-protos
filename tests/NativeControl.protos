@@ -369,6 +369,61 @@ Error.handle(() => {
 }, (error) => null)
 print(once.times)
 
+// ---- Blocks that are not written in place ------------------------------------------
+
+unit: () => 1
+yes: () => true
+callable: { call: () => "called" }
+truth: true
+print(true.ifTrue(unit))
+print(false.ifTrue(3))
+print(true.ifFalse(3))
+print(false.ifFalse(callable))
+print(true.ifTrueIfFalse(unit, 3))
+print(false.ifTrueIfFalse(3, () => "written"))
+print(true.and(yes))
+print(false.and(3))
+print(true.or(3))
+print(false.or(yes))
+print(true.ifTrue((x) => x))
+print(true.ifTrue((x: 5) => x))
+leavesChoice: () => { leave: () => { ^"left the choice" }; true.ifTrue(leave); "never" }
+print(leavesChoice())
+extractedChoice: true.ifTrue
+print(extractedChoice(unit))
+for(wrong in [
+    () => true.ifTrue(3), () => 5.ifTrue(unit), () => null.ifFalse(unit), () => (truth {}).ifTrue(unit),
+    () => true.and(unit), () => false.or(unit), () => true.ifTrue(), () => true.ifTrue(unit, unit),
+    () => true.ifTrueIfFalse(unit), () => "a".and(yes)
+]) { print(Error.handle(wrong, (error) => "an Error")) }
+
+// Every loop answers the last value of its body.
+position: 0
+advance: () => { position = position + 1; position * 10 }
+isShort: () => position < 3
+isLong: () => position >= 3
+print(isShort.whileTrue(advance))
+print(isShort.whileTrue(advance))
+position = 0
+print(isLong.whileFalse(advance))
+print(isLong.whileFalse(advance))
+print(advance.untilTrue(isLong))
+position = 0
+print(advance.untilTrue(isLong))
+print(advance.untilFalse(isShort))
+print((() => { position = 0; "once" }).untilFalse(() => false))
+leavesLoop: () => { (() => { ^"left the loop" }).untilTrue(yes); "never" }
+print(leavesLoop())
+// They run the Closures themselves.
+overriding: () => false
+overriding.call: () => true
+print(overriding.whileTrue(unit))
+for(wrong in [
+    () => unit.whileTrue(unit), () => overriding.whileTrue(3), () => 5.whileTrue(unit), () => overriding.whileTrue(),
+    () => unit.whileFalse(unit), () => unit.untilTrue(unit), () => unit.untilFalse(3), () => callable.untilTrue(yes),
+    () => unit.untilTrue(yes, yes)
+]) { print(Error.handle(wrong, (error) => "an Error")) }
+
 // ---- The prototype of each failure --------------------------------------------------
 
 kindOf: (failing) => {

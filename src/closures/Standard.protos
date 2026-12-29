@@ -127,7 +127,7 @@ Objects.createSlot(Objects.root, "call", Objects.forwarding((receiver, packet) =
 }))
 
 newInstance: (receiver, packet) => {
-    Objects.require(Objects.isObject(receiver))
+    Objects.require(Objects.isObject(receiver) && !Objects.isClosure(receiver))
     instance: Objects.create(receiver, null)
     Calls.send(instance, "init", packet)
     instance

@@ -5,7 +5,7 @@ there is no slot b|a: { b: 1 }; f: () => b; f()
 there is no slot late|f: () => late; f(); late: 1
 there is no slot b|a: { c: () => super.b() }; o: { b: 1 }; a.c()
 there is no slot b|a: { b: 1 }; 5.b
-the standard close is not supported yet|a: { close: 1 }; o: {}; o.close()
+the standard match is not supported yet|a: { match: 1 }; o: {}; o.match(1)
 the slot already exists|a: { b: 1 }; a.b: 2
 this value cannot have new slots|a: null; a.b: 1
 this value cannot have new slots|a: 5; a.b: 1
@@ -72,7 +72,7 @@ an Error was expected|a: { signal: Error.signal }; a.signal()
 Integers of more than 63 bits are not supported yet|Error.handle(() => 4611686018427387903 + 1, (e) => 1)
 print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
 print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
-the standard close is not supported yet|a: { close: 1 }; o: {}; Error.handle(() => o.close(), (e) => 1)
+the standard match is not supported yet|a: { match: 1 }; o: {}; Error.handle(() => o.match(1), (e) => 1)
 calling this value is not supported yet|a: Array {}; Error.handle(() => a(), (e) => 1)
 new slots of a module from outside are not supported yet|f: () => this; Error.handle(() => { f().x: 1 }, (e) => 1)
 calling this value is not supported yet|f: () => { (() => { a: Array {}; a() }).ensure(() => { ^1 }) }; f()
@@ -110,9 +110,8 @@ this value cannot be called|null.construct()
 an Array was expected|f: (a) => a; f(..."a")
 there is no slot b|a: { b: 1 }; o: {}; o.b(...[1])
 the standard init is not supported yet|Error.handle(() => 5.init(), (e) => 1)
-calling this value is not supported yet|five: 5; a: five {}; Error.handle(() => a(), (e) => 1)
 a Closure cannot construct|(() => 1).construct()
-this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("close"), (e) => 1)
+this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("match"), (e) => 1)
 the parent of a module is not supported yet|Error.handle(() => this.parent(), (e) => 1)
 only an object with slots can be composed|a: { ...5 }
 the slot already exists|b: { c: 1 }; a: { ...b; ...b }

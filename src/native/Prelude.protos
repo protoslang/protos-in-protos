@@ -25,11 +25,13 @@
 //! `initialize` sends `init` with the same arguments to an object, and answers the object.
 //! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
 //! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
-//! `leave` continues to there. `holds` and `stored` find a slot by a String. `install` gives
+//! `leave` continues to there. `holds` and `stored` find a slot by the number of its name,
+//! which `newName` gives to a String, and `knownNames` answers those of the code. `run` runs a
+//! Closure without looking for its slot `call`. `install` gives
 //! the runtime the functions that it calls. `attach` gives an object a record that no program
 //! can see, which `attached` answers, or null. `named` gives a method more parameters than two,
 //! which a call can name: it answers an Array, where `received` reads each one and `isLeft`
-//! tells the absent ones.
+//! tells the absent ones. `acceptNames` does it for the parameters of the method.
 //!
 //! The variables of this module are not visible in the program. The failures of the
 //! language call `signal`. An operator with a wrong first operand signals
@@ -111,6 +113,61 @@ text: """
         if(Runtime.isLeft(answer)) { Runtime.leave(destination, carried) }
         answer
     }
+    // The messages with all their blocks written in place do not come here. Only the block that
+    // is chosen has to be something that can be called.
+    requireChoice: (receiver, isRight) => {
+        Runtime.require((receiver === true) || (receiver === false), "a Boolean was expected")
+        Runtime.require(isRight, "the number of arguments is wrong")
+    }
+    Object.ifTrue: (block) => {
+        requireChoice(this, Runtime.count() == 1)
+        if(this) { block() }
+    }
+    Object.ifFalse: (block) => {
+        requireChoice(this, Runtime.count() == 1)
+        if(this) { null } else { block() }
+    }
+    Object.ifTrueIfFalse: (trueBlock, falseBlock) => {
+        requireChoice(this, Runtime.count() == 2)
+        if(this) { trueBlock() } else { falseBlock() }
+    }
+    Object.and: (block) => {
+        requireChoice(this, Runtime.count() == 1)
+        this && block()
+    }
+    Object.or: (block) => {
+        requireChoice(this, Runtime.count() == 1)
+        this || block()
+    }
+    // The loops run the Closures themselves, and not their slots `call`.
+    Object.whileTrue: (body) => {
+        Runtime.require(Runtime.isClosure(this), "a Closure was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(body), "a Closure was expected")
+        while(Runtime.run(this)) { Runtime.run(body) }
+    }
+    Object.whileFalse: (body) => {
+        Runtime.require(Runtime.isClosure(this), "a Closure was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(body), "a Closure was expected")
+        while(!Runtime.run(this)) { Runtime.run(body) }
+    }
+    Object.untilTrue: (condition) => {
+        Runtime.require(Runtime.isClosure(this), "a Closure was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(condition), "a Closure was expected")
+        answer: Runtime.run(this)
+        while(!Runtime.run(condition)) { answer = Runtime.run(this) }
+        answer
+    }
+    Object.untilFalse: (condition) => {
+        Runtime.require(Runtime.isClosure(this), "a Closure was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isClosure(condition), "a Closure was expected")
+        answer: Runtime.run(this)
+        while(Runtime.run(condition)) { answer = Runtime.run(this) }
+        answer
+    }
     // The standard `call` sends this to anything that is not a Closure.
     Object.construct: () => {
         Runtime.require(!Runtime.isClosure(this), "a Closure cannot construct")
@@ -141,9 +198,27 @@ text: """
             (object === IdentityMap) || (object === Encoding) || (object === bytes) || (object === Future) ||
             (object === Path) || (object === Process)
     }
+    // The number that identifies each name, by its String, and the String by the number. This
+    // starts with those that the code has.
+    names: null
+    fixedNames: null
+    findName: (name) => {
+        if(names === null) {
+            names = Map()
+            fixedNames = Map()
+            known: Runtime.knownNames()
+            for(index, 0, Runtime.length(known), 2) {
+                names[known[index]] = known[index + 1]
+                names[known[index + 1]] = known[index]
+            }
+            for(fixed in Runtime.fixedNames()) { fixedNames[fixed] = true }
+        }
+        names.atIfAbsent(name, () => null)
+    }
     holds: (object, name) => {
         Runtime.require(Runtime.isString(name), "a String was expected")
-        found: Runtime.holds(object, name)
+        number: findName(name)
+        found: (number !== null) && Runtime.holds(object, number)
         Runtime.support(found || !isStandard(object), "this slot of a standard object is not supported yet")
         found
     }
@@ -154,7 +229,114 @@ text: """
     Object.slotValue: (name) => {
         Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
         Runtime.require(holds(this, name), "the object does not have this slot")
-        Runtime.stored(this, name)
+        Runtime.stored(this, names[name])
+    }
+    isBefore: (first, second) => {
+        size: Runtime.octets(first)
+        position: 0
+        while(position < size) {
+            if(position == Runtime.octets(second)) { ^false }
+            left: Runtime.octet(first, position)
+            right: Runtime.octet(second, position)
+            if(left != right) { ^left < right }
+            position = position + 1
+        }
+        size < Runtime.octets(second)
+    }
+    // The order of the octets of UTF-8 is that of the scalars.
+    sort: (texts) => {
+        for(index, 0, Runtime.length(texts)) {
+            text: texts[index]
+            position: index
+            while((position > 0) && isBefore(text, texts[position - 1])) {
+                texts[position] = texts[position - 1]
+                position = position - 1
+            }
+            texts[position] = text
+        }
+        texts
+    }
+    Object.slotNames: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.support(!isStandard(this), "the slots of a standard object are not supported yet")
+        findName("")
+        found: Runtime.slotNames(this)
+        for(index, 0, Runtime.length(found)) { found[index] = names[found[index]] }
+        sort(found)
+    }
+    requireOrdinary: (object) => {
+        Runtime.require(Runtime.constructs(object), "this value has no slots")
+        Runtime.support(!Runtime.isModule(object), "changing the slots of a module is not supported yet")
+    }
+    Object.close: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        requireOrdinary(this)
+        Runtime.close(this)
+    }
+    // The number of the name of a new slot.
+    newName: (name) => {
+        number: findName(name)
+        Runtime.support(!fixedNames.containsKey(name), "a slot with this name is not supported yet")
+        if(number !== null) { ^number }
+        added: Runtime.newName(name)
+        names[name] = added
+        names[added] = name
+        added
+    }
+    Object.createSlot: (name, value) => {
+        Runtime.acceptNames("name", "value")
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(!Runtime.isLeft(name) && !Runtime.isLeft(value), "an argument is missing")
+        Runtime.require(Runtime.isString(name), "a String was expected")
+        requireOrdinary(this)
+        Runtime.require(Runtime.isOpen(this), "this object cannot have new slots")
+        Runtime.addSlot(this, newName(name), value)
+    }
+    Object.updateSlot: (name, value) => {
+        Runtime.acceptNames("name", "value")
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(!Runtime.isLeft(name) && !Runtime.isLeft(value), "an argument is missing")
+        Runtime.require(Runtime.isString(name), "a String was expected")
+        requireOrdinary(this)
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        Runtime.require(holds(this, name), "the object does not have this slot")
+        Runtime.changeSlot(this, names[name], value)
+    }
+    Object.removeSlot: (name) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isString(name), "a String was expected")
+        requireOrdinary(this)
+        Runtime.require(Runtime.isOpen(this), "this object cannot lose slots")
+        Runtime.require(holds(this, name), "the object does not have this slot")
+        Runtime.removeSlot(this, names[name])
+    }
+    // A new object with the slots of another one, except `left`.
+    copyWithout: (object, left) => {
+        copy: {}
+        found: Runtime.slotNames(object)
+        index: Runtime.length(found)
+        while(index > 0) {
+            index = index - 1
+            number: found[index]
+            if(number != left) { Runtime.addSlot(copy, number, Runtime.stored(object, number)) }
+        }
+        copy
+    }
+    Object.without: (name) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(holds(this, name), "the object does not have this slot")
+        Runtime.support(!isStandard(this), "the slots of a standard object are not supported yet")
+        copyWithout(this, names[name])
+    }
+    Object.alias: (sourceName, aliasName) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(Runtime.isString(aliasName), "a String was expected")
+        Runtime.require(holds(this, sourceName), "the object does not have this slot")
+        Runtime.support(!isStandard(this), "the slots of a standard object are not supported yet")
+        Runtime.require(!holds(this, aliasName), "the slot already exists")
+        copy: copyWithout(this, null)
+        Runtime.addSlot(copy, newName(aliasName), Runtime.stored(this, names[sourceName]))
+        copy
     }
     // Runs the Closure in a new Task.
     Object.future: () => {
@@ -254,11 +436,15 @@ text: """
         prototype.atPut: (key, value) => {
             Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
             Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+            if(!Runtime.isOpen(this)) {
+                Runtime.require(Runtime.search(this, key, kind) >= 0, "a closed Map cannot have new keys")
+            }
             Runtime.put(this, key, value, kind)
         }
         prototype.remove: (key) => {
             Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
             Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+            Runtime.require(Runtime.isOpen(this), "a closed Map cannot lose keys")
             position: Runtime.search(this, key, kind)
             Runtime.require(position >= 0, "the Map does not have this key")
             value: Runtime.element(this, position + 2)
@@ -671,6 +857,7 @@ text: """
         size: Runtime.extent(this)
         Runtime.require(isOctet(value), "an Integer from 0 to 255 was expected")
         Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        Runtime.require(Runtime.isOpen(this), "a closed Bytes cannot grow")
         reserve(this, size + 1)
         buffer: Runtime.buffer(this)
         Runtime.write(buffer, size, value)
@@ -687,6 +874,7 @@ text: """
         limit: Runtime.extent(source)
         Runtime.require((0 <= start) && (start <= end) && (end <= limit), "the range is wrong")
         Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        Runtime.require(Runtime.isOpen(this), "a closed Bytes cannot grow")
         total: size + end - start
         reserve(this, total)
         Runtime.resize(this, Runtime.copy(Runtime.buffer(this), size, Runtime.buffer(source), start, end), total)

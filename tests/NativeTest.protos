@@ -135,7 +135,7 @@ tests: [
         rejects("a: {}; a.x", "the slot x")
         rejects("a: {}; a.x = 1", "the slot x")
         rejects("a: {}; a.x()", "the message x")
-        rejects("a: {}; a.slotNames()", "the message slotNames")
+        rejects("a: {}; a.caseOf()", "the message caseOf")
         rejects("a: { m: () => super.x() }", "the message x")
         rejects("a: { m: () => x }", "the name x")
     }),
@@ -157,7 +157,6 @@ tests: [
         rejects("1.hash()", "the message hash")
         rejects("[1].match(1)", "the message match")
         rejects("Range(0, 3).reverse()", "the message reverse")
-        rejects("b: () => 1; true.ifTrue(b)", "a block that is not written in place")
         rejects("print(1, 2)", "this number of arguments for print")
         rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")
         rejects("f: (a: b, b: 1) => a", "the name b")
