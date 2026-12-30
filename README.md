@@ -92,7 +92,7 @@ needs it.
 `LIBRARY` is only for programs that import the Standard Library.
 
 It needs `opt` and `llc`, of LLVM, `cc`, the Boehm collector, `libgc`, which manages the
-memory of the program, and GMP, `libgmp`, for its large Integers, both with their development
+memory of the program, and GMP, `libgmp`, for its large Integers and its Fractions, both with their development
 files. The programs are for Linux on x86-64. The build keeps the original `.ll` for
 self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM's
 `default<O2>` pipeline before generating the object file. Only a part of Protos works:
@@ -101,8 +101,12 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   `bitOr`, `bitXor`, `bitNot`, `shiftLeft` and `shiftRight`, Booleans and `null`. Those of up to
   63 bits need no memory. Objects can have slots with the names of these messages, except the
   comparisons.
-- `Number`, `Integer`, `SmallInteger` and `BigInteger`, and the messages of objects that a
-  number answers, such as `parent`.
+- Floats, Fractions and Complex numbers, with their literals, `+`, `-`, `*`, `/` and `negated`
+  between numbers of any family, comparisons, `==` and `===`, `Integer(...)`, `Float(...)` and
+  `Complex(...)`, `real`, `imaginary` and `hash`. They are objects, so they are slower than
+  Integers of up to 63 bits. `print` writes them as `numberText` of `std:text` does.
+- `Number`, `Integer`, `SmallInteger`, `BigInteger`, `Fraction`, `Float` and `Complex`, and the
+  messages of objects that a number answers, such as `parent`.
 - Strings, with `+`, `==`, `size`, `at`, `each` and `concat`.
 - Arrays, with `[...]` and `Array(...)`, `size`, `at`, `atPut` and
   `each`, and also `a[i]` and `a[i] = value`.
@@ -132,8 +136,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   the slots of its context. A function or a module that does not use `context` keeps its
   variables at fixed positions.
 - `(a, b): source`, which creates several variables from the first elements of an Array.
-- `recognizes` of `Array`, `Integer`, `SmallInteger`, `BigInteger` and `String`, and
-  `Integer(...)` of an Integer.
+- `recognizes` of `Array`, `String`, `Integer`, `SmallInteger`, `BigInteger`, `Fraction`, `Float`
+  and `Complex`.
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
 - Default values, rest parameters, and spread in any call.
@@ -162,11 +166,10 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. Other encodings, other numbers, their
-conversion to text, `import` of a computed name or of a file that cannot be read,
+the library works only as far as its functions do. Other encodings, `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
-other standard messages, such as `parallel`, `hash` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+other standard messages, such as `parallel`, `hash` of what is not a number or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
 place, such as `not` or `ifTrue`. In a function or a module that uses `context`, a name that the
 program can create in a context while it runs is also found, but one that nothing creates is
@@ -223,8 +226,8 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 880 pass, 565 have no support, 2 give another result, because they need `Vector` and
-`Matrix`, and 5 files do not load. It needs about 500 MB in `target`.
+Now 1121 pass, 340 have no support, 2 give another result, because they need `Vector` and
+`Matrix`, and 4 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

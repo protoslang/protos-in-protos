@@ -37,9 +37,11 @@ tests: [
     Test("compiles a program", () => {
         Assertions.require(String.recognizes(compile(%{ "program.protos": "f: (n) => n + 1; print(f(1))" })))
     }),
-    Test("rejects values that it does not have", () => {
-        rejects("1.5", "a number that is not an Integer")
-        rejects("1e2", "a number that is not an Integer")
+    Test("compiles the literals of numbers", () => {
+        text: compile(%{ "program.protos": "[1, 4611686018427387904, 1.5, 1e2, 1_0.5]" })
+        for(digits in ["4611686018427387904", "1.5", "1e2", "10.5"]) {
+            Assertions.require(Text.indexOf(text, "c\"" + digits + "\\00\"") !== null)
+        }
     }),
     Test("rejects names that the program does not create", () => {
         rejects("missing", "the name missing")
@@ -96,7 +98,7 @@ tests: [
         Assertions.require(String.recognizes(text))
     }),
     Test("compiles a file of the Standard Library with something without support", () => {
-        text: compile(%{ "program.protos": "import(\"std:a\").f()"; "a/module.protos": "this.f: () => 1.5" })
+        text: compile(%{ "program.protos": "import(\"std:a\").f()"; "a/module.protos": "this.f: () => Actor" })
         Assertions.require(String.recognizes(text))
     }),
     Test("rejects imports without support", () => {
@@ -110,7 +112,7 @@ tests: [
         rejects("f: import", "the name import")
     }),
     Test("rejects imported files without support", () => {
-        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "1.5" }, "a number that is not an Integer")
+        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "Actor" }, "the name Actor")
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "print(1)" }, "the name print")
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "import(\"./b.protos\")" }, "import of ./b.protos")
         error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (owner, path) => ""))
@@ -137,7 +139,7 @@ tests: [
         rejects("a: { m: () => x }", "the name x")
     }),
     Test("rejects names that Protos finds before the slots of this", () => {
-        rejects("a: { Float: 1; m: () => Float }", "the name Float")
+        rejects("a: { Actor: 1; m: () => Actor }", "the name Actor")
         rejects("a: { print: 1; m: () => print }", "the name print")
     }),
     Test("rejects slots with the names of messages that run in place", () => {
@@ -151,8 +153,6 @@ tests: [
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
-        rejects("7 / 2", "the message /")
-        rejects("1.hash()", "the message hash")
         rejects("[1].match(1)", "the message match")
         rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("print(1, 2)", "this number of arguments for print")

@@ -18,9 +18,9 @@ print of an object is not supported yet|print({})
 a Boolean was expected|if({}) { 1 }
 there is no slot +|{} + 1
 there is no slot *|{} * 1
-an Integer was expected|1 * {}
+a Number was expected|1 * {}
 there is no slot <|"a" < "b"
-two Integers or two Strings were expected|f: (a, b) => a + b; f("a", 1)
+two Numbers or two Strings were expected|f: (a, b) => a + b; f("a", 1)
 there is no slot +|f: (a, b) => a + b; f(null, "a")
 the index is out of range|print([1][1])
 the index is out of range|print([1][-1])
@@ -69,7 +69,7 @@ the function that this returns from has ended|f: () => { () => { ^1 } }; f()()
 a Closure was expected|5.ensure(() => 1)
 a Closure was expected|Error.handle(() => 1, null)
 an Error was expected|a: { signal: Error.signal }; a.signal()
-an Integer was expected|4611686018427387904 + null
+a Number was expected|4611686018427387904 + null
 print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
 print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
 the standard match is not supported yet|a: { match: 1 }; o: {}; Error.handle(() => o.match(1), (e) => 1)
@@ -175,3 +175,19 @@ a frozen object cannot change|f: () => { x: 1; context.freeze(); x = 2 }; f()
 this value cannot have new slots|Context.x: 1
 the Array has fewer elements than names|(a, b): [1]
 an Array was expected|(a, b): "ab"
+the divisor is zero|1 / 0
+the divisor is zero|Complex(1, 2) / 0
+a Number was expected|1.5 + null
+a Number was expected|1.5 < "2"
+a Number was expected|n: Number {}; m: %{}; m[n] = 1
+a Complex has no order|1 < Complex(1, 2)
+an Integer was expected|3 % 1.5
+there is no slot %|1.5 % 1
+an Integer was expected|[1, 2][1.0]
+an Integer was expected|for(i, 0, 1.5) { i }
+this Number is not an Integer|Integer(1.5)
+this Number is not an Integer|Integer(0.0 / 0.0)
+a real Number was expected|Float(Complex(1, 2))
+a real Number was expected|Complex(Complex(1, 2), 1)
+only the prototype converts numbers|2.5(1)
+this value cannot be frozen|(1 / 2).freeze()

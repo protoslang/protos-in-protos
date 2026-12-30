@@ -529,6 +529,17 @@ textRange("between", 3, (receiver, text, start, end) => Text.slice(text, start, 
 textRange("scalars", 1, (receiver, text) => Objects.newArray(Objects.arrays, Text.scalars(text)))
 textRanges.state = "frozen"
 
+// The text of a Fraction has its parts, and no message answers them.
+(fractionKernel, fractionPart): provide("text/module.protos", "_textFractionKernel")
+fractionPart("numerator", 1, (receiver, value) => Text.integer(Text.split(Text.numberText(value), "/")[0]))
+fractionPart("denominator", 1, (receiver, value) => Text.integer(Text.split(Text.numberText(value), "/")[1]))
+fractionKernel.state = "frozen"
+
+(complexKernel, complexPart): provide("text/module.protos", "_textComplexKernel")
+complexPart("real", 1, (receiver, value) => value.real())
+complexPart("imaginary", 1, (receiver, value) => value.imaginary())
+complexKernel.state = "frozen"
+
 (squareRoots, squareRoot): provide("math/math/module.protos", "_mathSqrtFacility")
 squareRoot("sqrt", 1, (receiver, value) => Math.sqrt(value))
 squareRoots.state = "frozen"

@@ -22,7 +22,7 @@
 //! with one more slot are a list: `extended` is the first one, and `sibling` the next.
 //! In the map of the children of an object, `sibling` is that of the Maps it constructs.
 //! The `kind` of a map is 1 in Closures, 2 in IdentityMaps, 4 in Maps of the program, 6 in
-//! Arrays, 8 in Bytes, 10 in modules, 14 in Integers, and 0 in the others, plus 16 when the
+//! Arrays, 8 in Bytes, 10 in modules, 14 in numbers, and 0 in the others, plus 16 when the
 //! object is frozen, so only that of Closures is odd. Freezing an object adds to its map a slot that has no place, so objects with
 //! the same slots still share the map.
 //!
@@ -36,7 +36,10 @@
 //! two kinds of Integer never have the same number: `@integer_word` answers the word of each
 //! result. An Integer in a word has the map `@small_integer_map`, which is also that of the
 //! objects up to 64 bits. A function that needs a number from a word uses `@number_of`, which
-//! rejects the objects. The Integers of the program that are objects are created at the start.
+//! rejects the objects. A Float has its 64 bits, in a `%Float`. A Fraction and a Complex are a `%Pair`:
+//! the numerator and the denominator, two Integers without a common divisor, or the real and
+//! the imaginary part. The map of a number says its family. The numbers that the program writes
+//! and are objects are created at the start.
 //!
 //! `children` is the map of the objects without slots whose parent is the object, or
 //! null. When an object that has it gains a slot, `@epoch` changes, and the sites that
@@ -99,8 +102,12 @@ text: """
     ; map, octets, scalars
     %Integer = type { ptr, i32, i32, ptr }
     ; map, and the number of GMP: how many digits fit, how many it has with its sign, digits
+    %Float = type { ptr, double }
+    ; map, number
+    %Pair = type { ptr, i64, i64 }
+    ; map, and the two parts of a Fraction or a Complex
     %Literal = type { ptr, i32 }
-    ; digits, radix
+    ; digits, radix (0 for a Float)
     %Map = type { i64, i64, ptr, ptr, i64, ptr, ptr }
     ; parent, kind, previous, name, count, sibling, extended
     %Site = type { ptr, i64, i64, i64 }
@@ -136,6 +143,9 @@ text: """
     @integer_map = internal global %Map { i64 ptrtoint (ptr @integer to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
     @small_integer_map = internal constant %Map { i64 ptrtoint (ptr @small_integer to i64), i64 30, ptr null, ptr null, i64 0, ptr null, ptr null }
     @big_integer_map = internal constant %Map { i64 ptrtoint (ptr @big_integer to i64), i64 30, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @float_map = internal constant %Map { i64 ptrtoint (ptr @float to i64), i64 30, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @fraction_map = internal constant %Map { i64 ptrtoint (ptr @fraction to i64), i64 30, ptr null, ptr null, i64 0, ptr null, ptr null }
+    @complex_map = internal constant %Map { i64 ptrtoint (ptr @complex to i64), i64 30, ptr null, ptr null, i64 0, ptr null, ptr null }
     @object = internal global %Object { ptr @object_map, ptr null, i64 0, ptr @empty_map }
     @null = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
     @true = internal global %Object { ptr @value_map, ptr null, i64 0, ptr null }
@@ -151,6 +161,9 @@ text: """
     @integer = internal global %Object { ptr @number_map, ptr null, i64 0, ptr @integer_map }
     @small_integer = internal global %Object { ptr @integer_map, ptr null, i64 0, ptr null }
     @big_integer = internal global %Object { ptr @integer_map, ptr null, i64 0, ptr null }
+    @float = internal global %Object { ptr @number_map, ptr null, i64 0, ptr null }
+    @fraction = internal global %Object { ptr @number_map, ptr null, i64 0, ptr null }
+    @complex = internal global %Object { ptr @number_map, ptr null, i64 0, ptr null }
     @range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @inverted_range = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
     @error = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr @error_map }
@@ -177,6 +190,7 @@ text: """
     @failer = internal global i64 0
     @worker = internal global i64 0
     @finisher = internal global i64 0
+    @speller = internal global i64 0
     @fibers = internal global ptr null
     @active = internal global ptr null
     @other_roots = internal global ptr null
@@ -200,7 +214,7 @@ text: """
     @hash_message = private constant { %Failure, [45 x i8] } { %Failure { i64 0 }, [45 x i8] c"a key with its own hash is not supported yet\\00" }
     @number_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a Number was expected\\00" }
     @string_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a String was expected\\00" }
-    @join_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"two Integers or two Strings were expected\\00" }
+    @join_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"two Numbers or two Strings were expected\\00" }
     @exists_message = private constant { %Failure, [24 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [24 x i8] c"the slot already exists\\00" }
     @module_message = private constant { %Failure, [57 x i8] } { %Failure { i64 0 }, [57 x i8] c"new slots of a module from outside are not supported yet\\00" }
     @compose_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"only an object with slots can be composed\\00" }
@@ -273,6 +287,14 @@ text: """
     declare void @__gmpz_and(ptr, ptr, ptr)
     declare void @__gmpz_ior(ptr, ptr, ptr)
     declare void @__gmpz_xor(ptr, ptr, ptr)
+    declare void @__gmpz_gcd(ptr, ptr, ptr)
+    declare void @__gmpz_set(ptr, ptr)
+    declare i64 @__gmpz_sizeinbase(ptr, i32)
+    declare void @__gmpq_init(ptr)
+    declare void @__gmpq_set_d(ptr, double)
+    declare double @strtod(ptr, ptr)
+    declare double @ldexp(double, i32)
+    declare double @llvm.fabs.f64(double)
     declare void @__gmpz_mul_2exp(ptr, ptr, i64)
     declare void @__gmpz_fdiv_q_2exp(ptr, ptr, i64)
 
@@ -336,7 +358,7 @@ text: """
       %new = call i64 @new_object(i64 %prototype, i64 1)
       %word = ptrtoint ptr %failure to i64
       call i1 @create(ptr @failure_step, i64 %new, ptr @failure_step, i64 %word)
-      call void @signal(i64 %new)
+      call i64 @signal(i64 %new)
       ret void
     }
 
@@ -424,6 +446,19 @@ text: """
       %small_map = icmp eq ptr %map, @small_integer_map
       %big_map = icmp eq ptr %map, @big_integer_map
       %answer = or i1 %small_map, %big_map
+      ret i1 %answer
+    }
+
+    define internal i1 @is_number(i64 %word) {
+      %kind = call i64 @kind_of(i64 %word)
+      %answer = icmp eq i64 %kind, 14
+      ret i1 %answer
+    }
+
+    ; Whether a value has this map, which says the family of a number.
+    define internal i1 @has_map(i64 %word, ptr %wanted) {
+      %map = call ptr @map_of(i64 %word)
+      %answer = icmp eq ptr %map, %wanted
       ret i1 %answer
     }
 
@@ -637,7 +672,7 @@ text: """
       ret ptr %new
     }
 
-    ; The map of the objects without slots and with this parent. An Integer or a String
+    ; The map of the objects without slots and with this parent. A number or a String
     ; does not remember it.
     define internal ptr @child_map(i64 %parent) {
       %bit = and i64 %parent, 1
@@ -649,9 +684,9 @@ text: """
       %kind_place = getelementptr %Map, ptr %map, i32 0, i32 1
       %marks = load i64, ptr %kind_place
       %kind = and i64 %marks, 15
-      %integer = icmp eq i64 %kind, 14
+      %number = icmp eq i64 %kind, 14
       %text = icmp eq ptr %map, @string_map
-      %forgets = or i1 %integer, %text
+      %forgets = or i1 %number, %text
       br i1 %forgets, label %value, label %object
     value:
       %other = call ptr @new_map(i64 %parent, i64 0, ptr null, ptr null, i64 0, ptr null)
@@ -1167,9 +1202,9 @@ text: """
       %map = call ptr @map_of(i64 %word)
       %simple = icmp eq ptr %map, @value_map
       %text = icmp eq ptr %map, @string_map
-      %integer = call i1 @is_integer(i64 %word)
+      %number = call i1 @is_number(i64 %word)
       %no_slots = or i1 %simple, %text
-      %fixed = or i1 %no_slots, %integer
+      %fixed = or i1 %no_slots, %number
       %constructs = xor i1 %fixed, true
       ret i1 %constructs
     }
@@ -1473,8 +1508,8 @@ text: """
       ret i64 %hash
     }
 
-    ; The hash of a key: of its octets in a String, of its digits in an Integer that is an
-    ; object, and of its word in any other value.
+    ; The hash of a key: of its octets in a String, of its number in a number, and of its word in
+    ; any other value.
     ; `name` is that of the slot `hash`, which no key can have. Answers 0 when it fails.
     define internal i64 @hash_of(i64 %word, ptr %name) {
       %bit = and i64 %word, 1
@@ -1485,7 +1520,13 @@ text: """
       br i1 %is_text, label %text, label %not_text
     not_text:
       %is_large = call i1 @is_integer(i64 %word)
-      br i1 %is_large, label %number, label %other
+      br i1 %is_large, label %number, label %not_integer
+    not_integer:
+      %is_number = call i1 @is_number(i64 %word)
+      br i1 %is_number, label %numeric, label %other
+    numeric:
+      %of_numeric = call i64 @hash_of_number(i64 %word)
+      ret i64 %of_numeric
     other:
       %identical = icmp eq ptr %name, null
       br i1 %identical, label %identity, label %path
@@ -1505,7 +1546,14 @@ text: """
       %found = call {i64, i64} @lookup(i64 %word, ptr %name)
       %owner = extractvalue {i64, i64} %found, 0
       %absent = icmp eq i64 %owner, 0
-      br i1 %absent, label %identity, label %limit
+      br i1 %absent, label %identity, label %present
+    present:
+      ; What delegates to `Number` without being a number has no hash.
+      %numeric_owner = icmp eq i64 %owner, ptrtoint (ptr @number to i64)
+      br i1 %numeric_owner, label %reject, label %limit
+    reject:
+      call void @fail(ptr @number_message)
+      ret i64 0
     limit:
       call void @stop(ptr @hash_message)
       unreachable
@@ -1532,6 +1580,45 @@ text: """
       %digit_octets = shl i64 %wide_size, 3
       %of_number = call i64 @hash_octets(ptr %digits, i64 %digit_octets)
       ret i64 %of_number
+    }
+
+    ; The hash of a number that is not an Integer. Equal numbers have the same one: a Float has
+    ; that of its exact number, and a Complex without imaginary part, that of its real part.
+    define internal i64 @hash_of_number(i64 %word) {
+      %is_float = call i1 @has_map(i64 %word, ptr @float_map)
+      br i1 %is_float, label %float, label %pair
+    float:
+      %exact = call i64 @exact(i64 %word)
+      %special = icmp eq i64 %exact, 0
+      br i1 %special, label %bits, label %finite
+    finite:
+      %of_exact = call i64 @hash_of(i64 %exact, ptr null)
+      ret i64 %of_exact
+    bits:
+      ; Every NaN is the same number.
+      %number = call double @float_in(i64 %word)
+      %is_nan = fcmp uno double %number, %number
+      %all = bitcast double %number to i64
+      %chosen = select i1 %is_nan, i64 1, i64 %all
+      %of_bits = call i64 @mix(i64 %chosen)
+      ret i64 %of_bits
+    pair:
+      %object = inttoptr i64 %word to ptr
+      %first_place = getelementptr %Pair, ptr %object, i32 0, i32 1
+      %second_place = getelementptr %Pair, ptr %object, i32 0, i32 2
+      %first = load i64, ptr %first_place
+      %second = load i64, ptr %second_place
+      %of_first = call i64 @hash_of(i64 %first, ptr null)
+      %is_real = call i1 @equal_numbers(i64 %second, i64 1)
+      br i1 %is_real, label %real, label %both
+    real:
+      ret i64 %of_first
+    both:
+      %of_second = call i64 @hash_of(i64 %second, ptr null)
+      %product = mul i64 %of_first, 31
+      %joined = add i64 %product, %of_second
+      %of_both = call i64 @mix(i64 %joined)
+      ret i64 %of_both
     }
 
     ; A Map or an IdentityMap, as `map` says.
@@ -1588,16 +1675,39 @@ text: """
       ret i1 false
     }
 
-    ; Whether `key` is the one of an entry, which is 0 when the entry was removed.
-    define internal i1 @same_key(i64 %key, i64 %stored) {
+    ; Whether `key` is the one of an entry, which is 0 when the entry was removed. An IdentityMap
+    ; compares them as `===`, and a Map as `==`, as the map of the table says. Only NaN, and a
+    ; Complex that has it, are not equal to themselves.
+    define internal i1 @same_key(i64 %key, i64 %stored, ptr %table_map) {
       %same = icmp eq i64 %key, %stored
-      br i1 %same, label %equal, label %other
+      br i1 %same, label %itself, label %other
+    itself:
+      %map = call ptr @map_of(i64 %key)
+      %is_float = icmp eq ptr %map, @float_map
+      %is_complex = icmp eq ptr %map, @complex_map
+      %can_differ = or i1 %is_float, %is_complex
+      br i1 %can_differ, label %compare, label %equal
     other:
       %removed = icmp eq i64 %stored, 0
-      br i1 %removed, label %different, label %compare
-    compare:
-      %same_text = call i1 @same_value(i64 %key, i64 %stored)
+      br i1 %removed, label %different, label %present
+    present:
+      %text = call i1 @is_string(i64 %key)
+      br i1 %text, label %texts, label %compare
+    texts:
+      %same_text = call i1 @same_string(i64 %key, i64 %stored)
       ret i1 %same_text
+    compare:
+      %kind_place = getelementptr %Map, ptr %table_map, i32 0, i32 1
+      %all = load i64, ptr %kind_place
+      %kind = and i64 %all, 15
+      %by_identity = icmp eq i64 %kind, 2
+      br i1 %by_identity, label %identity, label %value
+    identity:
+      %identical = call i1 @identical(i64 %key, i64 %stored)
+      ret i1 %identical
+    value:
+      %answer = call i1 @same_value(i64 %key, i64 %stored)
+      ret i1 %answer
     equal:
       ret i1 true
     different:
@@ -1619,6 +1729,7 @@ text: """
       %count = shl i64 %capacity, 1
       %mask = sub i64 %count, 1
       %first = lshr i64 %hash, 1
+      %table_map = load ptr, ptr %table
       br label %loop
     loop:
       %attempt = phi i64 [ %first, %search ], [ %next, %other ]
@@ -1636,7 +1747,7 @@ text: """
       br i1 %same_hash, label %candidate, label %other
     candidate:
       %stored = load i64, ptr %entry
-      %same = call i1 @same_key(i64 %key, i64 %stored)
+      %same = call i1 @same_key(i64 %key, i64 %stored, ptr %table_map)
       br i1 %same, label %found, label %other
     other:
       %next = add i64 %attempt, 1
@@ -2259,16 +2370,105 @@ text: """
       ret i1 false
     }
 
-    ; Whether `===` is true for two objects that are not the same one: Strings, or Integers.
+    ; Whether `===` is true for two values: the same one, equal Strings, or numbers of the same
+    ; family with the same parts. A Float is identical to one with its bits, and NaN to NaN.
     define internal i1 @identical(i64 %left, i64 %right) {
+      %same = icmp eq i64 %left, %right
+      br i1 %same, label %yes, label %distinct
+    distinct:
       %text = call i1 @is_string(i64 %left)
-      br i1 %text, label %texts, label %other
+      br i1 %text, label %texts, label %not_text
     texts:
       %same_text = call i1 @same_string(i64 %left, i64 %right)
       ret i1 %same_text
+    not_text:
+      %number = call i1 @is_number(i64 %left)
+      br i1 %number, label %numbers, label %no
+    numbers:
+      %left_map = call ptr @map_of(i64 %left)
+      %right_map = call ptr @map_of(i64 %right)
+      %same_map = icmp eq ptr %left_map, %right_map
+      br i1 %same_map, label %family, label %no
+    family:
+      %is_float = icmp eq ptr %left_map, @float_map
+      br i1 %is_float, label %floats, label %not_float
+    floats:
+      %left_float = call double @float_in(i64 %left)
+      %right_float = call double @float_in(i64 %right)
+      %left_bits = bitcast double %left_float to i64
+      %right_bits = bitcast double %right_float to i64
+      %same_bits = icmp eq i64 %left_bits, %right_bits
+      %left_is_nan = fcmp uno double %left_float, %left_float
+      %right_is_nan = fcmp uno double %right_float, %right_float
+      %both_nan = and i1 %left_is_nan, %right_is_nan
+      %same_float = or i1 %same_bits, %both_nan
+      ret i1 %same_float
+    not_float:
+      %is_fraction = icmp eq ptr %left_map, @fraction_map
+      %is_complex = icmp eq ptr %left_map, @complex_map
+      %is_pair = or i1 %is_fraction, %is_complex
+      br i1 %is_pair, label %pairs, label %other
+    pairs:
+      %left_first = call i64 @first_part(i64 %left)
+      %right_first = call i64 @first_part(i64 %right)
+      %same_first = call i1 @identical(i64 %left_first, i64 %right_first)
+      br i1 %same_first, label %seconds, label %no
+    seconds:
+      %left_second = call i64 @second_part(i64 %left)
+      %right_second = call i64 @second_part(i64 %right)
+      %same_second = call i1 @identical(i64 %left_second, i64 %right_second)
+      ret i1 %same_second
     other:
       %same_number = call i1 @same_integer(i64 %left, i64 %right)
       ret i1 %same_number
+    yes:
+      ret i1 true
+    no:
+      ret i1 false
+    }
+
+    ; Whether a number is equal to another value: their exact numbers are the same, whatever
+    ; their families are.
+    define internal i1 @equal_numbers(i64 %left, i64 %right) {
+      %numeric = call i1 @is_number(i64 %right)
+      br i1 %numeric, label %numbers, label %different
+    numbers:
+      %left_is_complex = call i1 @has_map(i64 %left, ptr @complex_map)
+      %right_is_complex = call i1 @has_map(i64 %right, ptr @complex_map)
+      %some_complex = or i1 %left_is_complex, %right_is_complex
+      br i1 %some_complex, label %complex, label %real
+    complex:
+      %left_real = call i64 @real_part(i64 %left)
+      %right_real = call i64 @real_part(i64 %right)
+      %same_real = call i1 @equal_numbers(i64 %left_real, i64 %right_real)
+      br i1 %same_real, label %imaginary, label %different
+    imaginary:
+      %left_imaginary = call i64 @imaginary_part(i64 %left)
+      %right_imaginary = call i64 @imaginary_part(i64 %right)
+      %same_imaginary = call i1 @equal_numbers(i64 %left_imaginary, i64 %right_imaginary)
+      ret i1 %same_imaginary
+    real:
+      %left_is_float = call i1 @has_map(i64 %left, ptr @float_map)
+      %right_is_float = call i1 @has_map(i64 %right, ptr @float_map)
+      %floats = and i1 %left_is_float, %right_is_float
+      br i1 %floats, label %float, label %mixed
+    float:
+      %left_float = call double @float_in(i64 %left)
+      %right_float = call double @float_in(i64 %right)
+      %same_float = fcmp oeq double %left_float, %right_float
+      ret i1 %same_float
+    mixed:
+      %left_exact = call i64 @exact(i64 %left)
+      %right_exact = call i64 @exact(i64 %right)
+      %left_special = icmp eq i64 %left_exact, 0
+      %right_special = icmp eq i64 %right_exact, 0
+      %special = or i1 %left_special, %right_special
+      br i1 %special, label %different, label %compare
+    compare:
+      %same = call i1 @identical(i64 %left_exact, i64 %right_exact)
+      ret i1 %same
+    different:
+      ret i1 false
     }
 
     ; The String that says which Paths are equal to an object, or `null` when it does not
@@ -2293,13 +2493,13 @@ text: """
       ret i64 0
     }
 
-    ; The answer of `==` for a receiver that is an object, or 0 when it fails.
+    ; The answer of `==`, or 0 when it fails.
     define internal i64 @equal(i64 %left, i64 %right) {
       %text = call i1 @is_string(i64 %left)
       br i1 %text, label %compare, label %other
     other:
-      %integer = call i1 @is_integer(i64 %left)
-      br i1 %integer, label %compare, label %chain
+      %number = call i1 @is_number(i64 %left)
+      br i1 %number, label %compare, label %chain
     chain:
       ; What delegates to `Number` without being a number has no `==`.
       %word = phi i64 [ %left, %other ], [ %parent, %up ]
@@ -2320,12 +2520,12 @@ text: """
     leave:
       ret i64 0
     compare:
-      %same = call i1 @same_key(i64 %left, i64 %right)
+      %same = call i1 @same_key(i64 %left, i64 %right, ptr @table_map)
       %answer = select i1 %same, i64 ptrtoint (ptr @true to i64), i64 ptrtoint (ptr @false to i64)
       ret i64 %answer
     }
 
-    ; Whether two values that are not the same one are equal: Strings, Integers, or Paths.
+    ; Whether two Strings, numbers or different Paths are equal. Any other values are different.
     define internal i1 @same_value(i64 %left, i64 %right) {
       %text = call i1 @is_string(i64 %left)
       br i1 %text, label %texts, label %other
@@ -2333,10 +2533,10 @@ text: """
       %same_text = call i1 @same_string(i64 %left, i64 %right)
       ret i1 %same_text
     other:
-      %integer = call i1 @is_integer(i64 %left)
-      br i1 %integer, label %numbers, label %objects
+      %number = call i1 @is_number(i64 %left)
+      br i1 %number, label %numbers, label %objects
     numbers:
-      %same_number = call i1 @same_integer(i64 %left, i64 %right)
+      %same_number = call i1 @equal_numbers(i64 %left, i64 %right)
       ret i1 %same_number
     objects:
       %left_key = call i64 @own(i64 %left, ptr @key_name)
@@ -2444,13 +2644,159 @@ text: """
       ret i64 %integer
     }
 
-    ; Creates the Integers that the program writes and need an object.
+    ; How many bits an Integer that is not 0 has, without its sign.
+    define internal i64 @bit_count(i64 %word) {
+      %place = alloca %Integer
+      %number = call ptr @operand(i64 %word, ptr %place)
+      %count = call i64 @__gmpz_sizeinbase(ptr %number, i32 2)
+      %integer = call i64 @integer_of(i64 %count)
+      ret i64 %integer
+    }
+
+    ; A String with the decimal digits of an Integer.
+    define internal i64 @integer_text(i64 %word) {
+      %place = alloca %Integer
+      %number = call ptr @operand(i64 %word, ptr %place)
+      %digits = call ptr @__gmpz_get_str(ptr null, i32 10, ptr %number)
+      %size = call i64 @strlen(ptr %digits)
+      %new = call ptr @new_string(i64 %size, i64 %size)
+      %text = getelementptr %String, ptr %new, i32 1
+      call void @llvm.memcpy.p0.p0.i64(ptr %text, ptr %digits, i64 %size, i1 false)
+      %answer = ptrtoint ptr %new to i64
+      ret i64 %answer
+    }
+
+    ; The collector does not read a Float, because its map is a global.
+    define internal i64 @new_float(double %number) {
+      %memory = call ptr @GC_malloc_atomic(i64 16)
+      %float = call ptr @require_memory(ptr %memory)
+      %place = getelementptr %Float, ptr %float, i32 0, i32 1
+      store ptr @float_map, ptr %float
+      store double %number, ptr %place
+      %word = ptrtoint ptr %float to i64
+      ret i64 %word
+    }
+
+    define internal double @float_in(i64 %word) {
+      %float = inttoptr i64 %word to ptr
+      %place = getelementptr %Float, ptr %float, i32 0, i32 1
+      %number = load double, ptr %place
+      ret double %number
+    }
+
+    ; Whether a Float is neither an infinity nor NaN.
+    define internal i1 @is_finite(i64 %word) {
+      %number = call double @float_in(i64 %word)
+      %magnitude = call double @llvm.fabs.f64(double %number)
+      %answer = fcmp olt double %magnitude, 0x7FF0000000000000
+      ret i1 %answer
+    }
+
+    ; The Float of an Integer in a word, rounded, by a power of 2.
+    define internal i64 @scale(i64 %word, i64 %exponent) {
+      %integer = call i64 @number_of(i64 %word)
+      %power = call i64 @number_of(i64 %exponent)
+      %count = trunc i64 %power to i32
+      %number = sitofp i64 %integer to double
+      %scaled = call double @ldexp(double %number, i32 %count)
+      %float = call i64 @new_float(double %scaled)
+      ret i64 %float
+    }
+
+    ; A Fraction or a Complex, as `map` says. Its parts are in the only form that they can have.
+    define internal i64 @new_pair(ptr %map, i64 %first, i64 %second) {
+      %pair = call ptr @allocate(i64 24)
+      %first_place = getelementptr %Pair, ptr %pair, i32 0, i32 1
+      %second_place = getelementptr %Pair, ptr %pair, i32 0, i32 2
+      store ptr %map, ptr %pair
+      store i64 %first, ptr %first_place
+      store i64 %second, ptr %second_place
+      %word = ptrtoint ptr %pair to i64
+      ret i64 %word
+    }
+
+    define internal i64 @first_part(i64 %word) {
+      %pair = inttoptr i64 %word to ptr
+      %place = getelementptr %Pair, ptr %pair, i32 0, i32 1
+      %part = load i64, ptr %place
+      ret i64 %part
+    }
+
+    define internal i64 @second_part(i64 %word) {
+      %pair = inttoptr i64 %word to ptr
+      %place = getelementptr %Pair, ptr %pair, i32 0, i32 2
+      %part = load i64, ptr %place
+      ret i64 %part
+    }
+
+    ; The parts of any number. The imaginary one of a real number is the Integer 0.
+    define internal i64 @real_part(i64 %word) {
+      %is_complex = call i1 @has_map(i64 %word, ptr @complex_map)
+      br i1 %is_complex, label %complex, label %real
+    complex:
+      %part = call i64 @first_part(i64 %word)
+      ret i64 %part
+    real:
+      ret i64 %word
+    }
+
+    define internal i64 @imaginary_part(i64 %word) {
+      %is_complex = call i1 @has_map(i64 %word, ptr @complex_map)
+      br i1 %is_complex, label %complex, label %real
+    complex:
+      %part = call i64 @second_part(i64 %word)
+      ret i64 %part
+    real:
+      ret i64 1
+    }
+
+    ; The Integer with a number of GMP.
+    define internal i64 @integer_from(ptr %source) {
+      %new = call i64 @new_integer()
+      %number = call ptr @large_of(i64 %new)
+      call void @__gmpz_set(ptr %number, ptr %source)
+      %word = call i64 @integer_word(i64 %new)
+      ret i64 %word
+    }
+
+    ; The Integer or the Fraction with the number of a Float, or 0 for an infinity and NaN. Any
+    ; other real number is the answer itself.
+    define internal i64 @exact(i64 %word) {
+      ; Two numbers of GMP: the numerator and the denominator.
+      %rational = alloca [4 x i64]
+      %is_float = call i1 @has_map(i64 %word, ptr @float_map)
+      br i1 %is_float, label %float, label %itself
+    itself:
+      ret i64 %word
+    float:
+      %finite = call i1 @is_finite(i64 %word)
+      br i1 %finite, label %convert, label %none
+    none:
+      ret i64 0
+    convert:
+      %number = call double @float_in(i64 %word)
+      call void @__gmpq_init(ptr %rational)
+      call void @__gmpq_set_d(ptr %rational, double %number)
+      %numerator = call i64 @integer_from(ptr %rational)
+      %place = getelementptr i64, ptr %rational, i64 2
+      %denominator = call i64 @integer_from(ptr %place)
+      ; The word of 1.
+      %whole = icmp eq i64 %denominator, 3
+      br i1 %whole, label %integer, label %fraction
+    integer:
+      ret i64 %numerator
+    fraction:
+      %answer = call i64 @new_pair(ptr @fraction_map, i64 %numerator, i64 %denominator)
+      ret i64 %answer
+    }
+
+    ; Creates the numbers that the program writes and need an object.
     define internal void @create_numbers() {
     start:
       %count = load i64, ptr @literal_count
       br label %loop
     loop:
-      %index = phi i64 [ 0, %start ], [ %next, %create ]
+      %index = phi i64 [ 0, %start ], [ %next, %store ]
       %ended = icmp eq i64 %index, %count
       br i1 %ended, label %done, label %create
     create:
@@ -2458,10 +2804,20 @@ text: """
       %digits = load ptr, ptr %literal
       %radix_place = getelementptr %Literal, ptr %literal, i32 0, i32 1
       %radix = load i32, ptr %radix_place
+      %is_float = icmp eq i32 %radix, 0
+      br i1 %is_float, label %float, label %integer
+    float:
+      %decimal = call double @strtod(ptr %digits, ptr null)
+      %float_word = call i64 @new_float(double %decimal)
+      br label %store
+    integer:
       %new = call i64 @new_integer()
       %number = call ptr @large_of(i64 %new)
       call i32 @__gmpz_set_str(ptr %number, ptr %digits, i32 %radix)
-      %word = call i64 @integer_word(i64 %new)
+      %integer_word = call i64 @integer_word(i64 %new)
+      br label %store
+    store:
+      %word = phi i64 [ %float_word, %float ], [ %integer_word, %integer ]
       %place = getelementptr i64, ptr @numbers, i64 %index
       store i64 %word, ptr %place
       %next = add i64 %index, 1
@@ -2789,6 +3145,13 @@ text: """
       call i32 @puts(ptr %digits)
       br label %done
     not_large:
+      %is_number = call i1 @is_number(i64 %value)
+      br i1 %is_number, label %other_number, label %not_number
+    other_number:
+      %number_text = call i64 @spell(i64 %value)
+      call void @print_string(i64 %number_text)
+      br label %done
+    not_number:
       %is_null = icmp eq i64 %value, ptrtoint (ptr @null to i64)
       br i1 %is_null, label %null, label %not_null
     not_null:
@@ -2828,12 +3191,12 @@ text: """
       %finished = icmp ne i64 %answer, 0
       br i1 %finished, label %success, label %error
     success:
-      call void @finish(i64 ptrtoint (ptr @null to i64))
+      call i64 @finish(i64 ptrtoint (ptr @null to i64))
       %status = load i32, ptr @exit_status
       ret i32 %status
     error:
       %carried = load i64, ptr @carried
-      call void @finish(i64 %carried)
+      call i64 @finish(i64 %carried)
       %known = call i64 @own(i64 %carried, ptr @failure_step)
       %unknown = icmp eq i64 %known, 0
       %found = inttoptr i64 %known to ptr

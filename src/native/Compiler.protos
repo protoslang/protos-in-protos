@@ -18,7 +18,7 @@
 //! A value is a 64-bit word. The Integer n is 2n+1, when it fits, and any other value
 //! is the address of its object, which is even. The operations of Integers run in place when
 //! their operands and their result fit. Otherwise, the first operand receives an ordinary
-//! message, and the methods of the prelude work with any Integer. The word 0 is never a value: a function
+//! message, and the methods of the prelude work with any number. The word 0 is never a value: a function
 //! answers it when `^` or an Error leaves it, after storing where that goes, and its
 //! caller does the same. `Runtime.protos` describes that and the objects.
 //!
@@ -132,8 +132,8 @@ messages: null
 // The String literals, with their positions.
 strings: null
 
-// The literals of Integers that do not fit in a word, by their radix and digits. Each one has
-// its position and its node.
+// The literals of Floats, and of Integers that do not fit in a word, by their radix and digits.
+// Each one has its position, its digits and its radix, which is 0 for a Float.
 numbers: null
 
 // How many arguments every function takes, after the number of those that it receives:
@@ -180,6 +180,8 @@ compile: (path, read) => {
     module = addModule("prelude", "", Prelude.text)
     survey(module.body)
     operations.each((name, count) => { slots[name] = true })
+    // The prelude creates it with `define`, as those of the operations.
+    slots["/"] = true
     slots.each((name, known) => { provided[name] = known })
     inPrelude = true
     compileModule(module)
@@ -206,7 +208,11 @@ treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source).root)
 // The variables that some modules of the Standard Library find, and remove, with those of the
 // prelude that have their values.
 facilities: %{
-    "text/module.protos": %{ "_textRangeFacility": "textRanges" }
+    "text/module.protos": %{
+        "_textRangeFacility": "textRanges"
+        "_textFractionKernel": "fractionKernel"
+        "_textComplexKernel": "complexKernel"
+    }
     "io/paths/module.protos": %{ "_pathKernel": "pathKernel" }
     "io/files/module.protos": %{ "_filesystemLibraryBridge": "filesystemBridge" }
 }
@@ -564,9 +570,9 @@ moduleText: () => {
     literals: []
     numbers.each((key, number) => {
         digits: numbered("@d", number.position)
-        type: "[" + Text.decimal(number.literal.text.size() + 1) + " x i8]"
-        texts.add(digits + " = private constant " + type + " c\"" + number.literal.text + "\\00\"")
-        literals = [...literals, "%Literal { ptr " + digits + ", i32 " + Text.decimal(number.literal.radix) + " }"]
+        type: "[" + Text.decimal(number.text.size() + 1) + " x i8]"
+        texts.add(digits + " = private constant " + type + " c\"" + number.text + "\\00\"")
+        literals = [...literals, "%Literal { ptr " + digits + ", i32 " + Text.decimal(number.radix) + " }"]
     })
     count = Text.decimal(literals.size())
     texts.add("@numbers = internal global [" + count + " x i64] zeroinitializer")
@@ -579,6 +585,7 @@ moduleText: () => {
         installedText("@signal", "@signaler", ["%error"]),
         installedText("@work", "@worker", []),
         installedText("@finish", "@finisher", ["%error"]),
+        installedText("@spell", "@speller", ["%number"]),
         applyText(),
         calling,
         operateText(),
@@ -597,13 +604,13 @@ installedText: (name, place, names) => {
     accepted: Text.join(Arrays.map(names, (name) => "i64 " + name), ", ")
     given: ["%word", nullWord, "0", countWord(names.size(), 0), ...names]
     Text.join([
-        "define internal void " + name + "(" + accepted + ") {",
+        "define internal i64 " + name + "(" + accepted + ") {",
         "  %word = load i64, ptr " + place,
         "  %closure = inttoptr i64 %word to ptr",
         "  %place = getelementptr %Closure, ptr %closure, i32 0, i32 1",
         "  %code = load ptr, ptr %place",
-        callText("  call i64 %code", given, absentWord),
-        "  ret void",
+        callText("  %answer = call i64 %code", given, absentWord),
+        "  ret i64 %answer",
         "}"
     ], "\n")
 }
@@ -1192,6 +1199,9 @@ standardWords: %{
     "Integer": wordOf("@integer")
     "SmallInteger": wordOf("@small_integer")
     "BigInteger": wordOf("@big_integer")
+    "Fraction": wordOf("@fraction")
+    "Float": wordOf("@float")
+    "Complex": wordOf("@complex")
     "Map": wordOf("@table")
     "IdentityMap": wordOf("@identity_table")
     "Encoding": wordOf("@encoding")
@@ -1566,15 +1576,15 @@ compileTest: (node) => {
     if(node.expected) { condition } else { negate(condition) }
 }
 
-// Whether a value can be equal to another object, as a String or a large Integer. A literal of
-// any other kind is equal only to itself.
-canBeEqual: (node) => (node.kind != "Literal") || String.recognizes(node.value)
+// Whether a value can be identical to another object, as a String or a Float. A literal of any
+// other kind is identical only to itself.
+canBeIdentical: (node) => (node.kind != "Literal") || String.recognizes(node.value)
 
 compileIdentical: (node) => {
     first: compileNode(node.left)
     second: compileNode(node.right)
     same: result("icmp eq i64 " + first + ", " + second)
-    if(!canBeEqual(node.left) || !canBeEqual(node.right)) { return same }
+    if(!canBeIdentical(node.left) || !canBeIdentical(node.right)) { return same }
     bit: result("and i64 " + result("or i64 " + first + ", " + second) + ", 1")
     objects: result("icmp eq i64 " + bit + ", 0")
     choose(
@@ -1634,16 +1644,18 @@ inPlace: (node, type, operate, convert) => {
     result(phi(type, first, firstEnd, second, secondEnd))
 }
 
-// The receiver can fail, also when both are the same object. An Integer in a word is equal only
-// to itself.
+// The receiver can fail, also when both are the same object. Two Integers in words are equal only
+// when they are the same, but one of them can be equal to a Float. `null` and the Booleans are
+// equal only to themselves.
 tests["=="] = (node) => {
     other: argumentOf(node)
     left: compileNode(node.receiver)
     right: compileNode(other)
-    if(!canBeEqual(node.receiver)) { return result("icmp eq i64 " + left + ", " + right) }
-    bit: result("and i64 " + left + ", 1")
+    if((node.receiver.kind == "Literal") && isOnlyItself(node.receiver.value)) {
+        return result("icmp eq i64 " + left + ", " + right)
+    }
     choose(
-        result("icmp ne i64 " + bit + ", 0"),
+        areSmall(left, right),
         "i1",
         () => result("icmp eq i64 " + left + ", " + right),
         () => {
@@ -1652,6 +1664,8 @@ tests["=="] = (node) => {
         }
     )
 }
+
+isOnlyItself: (value) => (value === null) || (value === true) || (value === false)
 
 // The words of two Integers have the order of the Integers.
 predicates: %{ "<": "slt"; "<=": "sle"; ">": "sgt"; ">=": "sge" }
@@ -2002,6 +2016,7 @@ primitives["install"] = (node) => {
     emit("store i64 " + given[1] + ", ptr @failer")
     emit("store i64 " + given[2] + ", ptr @worker")
     emit("store i64 " + given[3] + ", ptr @finisher")
+    emit("store i64 " + given[4] + ", ptr @speller")
     nullWord
 }
 
@@ -2028,6 +2043,12 @@ isOfKind: (word, kind) => result("icmp eq i64 " + result("call i64 @kind_of(i64 
 question("isLeft", (word) => result("icmp eq i64 " + word + ", 0"))
 question("isSmall", (word) => areSmall(word, word))
 question("isInteger", (word) => result("call i1 @is_integer(i64 " + word + ")"))
+question("isNumber", (word) => result("call i1 @is_number(i64 " + word + ")"))
+question("isFraction", (word) => result("call i1 @has_map(i64 " + word + ", ptr @fraction_map)"))
+question("isFloat", (word) => result("call i1 @has_map(i64 " + word + ", ptr @float_map)"))
+question("isComplex", (word) => result("call i1 @has_map(i64 " + word + ", ptr @complex_map)"))
+// Whether a Float is neither an infinity nor NaN.
+question("isFinite", (word) => result("call i1 @is_finite(i64 " + word + ")"))
 question("isClosure", (word) => isOfKind(word, "1"))
 question("isPlain", (word) => {
     result("icmp eq ptr " + result("load ptr, ptr " + pointer(word)) + ", @closure_map")
@@ -2133,13 +2154,37 @@ primitives["define"] = (node) => {
 // The operations of any two Integers, with functions of GMP.
 calculations: %{
     "add": "add"; "subtract": "sub"; "multiply": "mul"; "divide": "tdiv_q"; "remainder": "tdiv_r"
-    "bitAnd": "and"; "bitOr": "ior"; "bitXor": "xor"
+    "bitAnd": "and"; "bitOr": "ior"; "bitXor": "xor"; "greatestDivisor": "gcd"
 }
 calculations.each((name, function) => {
     primitives[name] = (node) => callRuntime("calculate", ["ptr @__gmpz_" + function, ...operandsOf(node)])
 })
 primitives["shiftLeft"] = (node) => callRuntime("shift", ["ptr @__gmpz_mul_2exp", ...operandsOf(node)])
 primitives["shiftRight"] = (node) => callRuntime("shift", ["ptr @__gmpz_fdiv_q_2exp", ...operandsOf(node)])
+
+// The operations of two Floats.
+floatIn: (word) => result("call double @float_in(i64 " + word + ")")
+newFloat: (number) => result("call i64 @new_float(double " + number + ")")
+floatCalculations: %{
+    "addFloats": "fadd"; "subtractFloats": "fsub"; "multiplyFloats": "fmul"; "divideFloats": "fdiv"
+}
+floatCalculations.each((name, instruction) => {
+    primitives[name] = (node) => {
+        given: compileAll(node.arguments)
+        left: floatIn(given[0])
+        newFloat(result(instruction + " double " + left + ", " + floatIn(given[1])))
+    }
+})
+primitives["negateFloat"] = (node) => newFloat(result("fneg double " + floatIn(compileNode(node.arguments[0]))))
+primitives["isLess"] = (node) => {
+    given: compileAll(node.arguments)
+    left: floatIn(given[0])
+    booleanOf(result("fcmp olt double " + left + ", " + floatIn(given[1])))
+}
+
+primitives["newFraction"] = (node) => callRuntime("new_pair", ["ptr @fraction_map", ...operandsOf(node)])
+primitives["newComplex"] = (node) => callRuntime("new_pair", ["ptr @complex_map", ...operandsOf(node)])
+primitives["hash"] = (node) => callRuntime("hash_of", [...operandsOf(node), "ptr null"])
 
 operandsOf: (node) => Arrays.map(compileAll(node.arguments), (word) => "i64 " + word)
 
@@ -2179,13 +2224,14 @@ rules["Literal"] = (node) => {
     integerWord(value)
 }
 
-// The runtime creates it before the program starts.
-rules["LargeInteger"] = (node) => {
-    key: Text.decimal(node.radix) + ":" + node.text
-    if(!numbers.containsKey(key)) { numbers[key] = { position: numbers.size(); literal: node } }
+// The word of a number that the runtime creates before the program starts.
+numberWord: (text, radix) => {
+    key: Text.decimal(radix) + ":" + text
+    if(!numbers.containsKey(key)) { numbers[key] = { position: numbers.size(); text: text; radix: radix } }
     result("load i64, ptr getelementptr (i64, ptr @numbers, i64 " + Text.decimal(numbers[key].position) + ")")
 }
-rules["Decimal"] = (node) => unsupported("a number that is not an Integer")
+rules["LargeInteger"] = (node) => numberWord(node.text, node.radix)
+rules["Decimal"] = (node) => numberWord(node.text, 0)
 
 stringWord: (text) => {
     if(!strings.containsKey(text)) { strings[text] = strings.size() }
