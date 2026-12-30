@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-native-rejected test-native-same test-native-errors test-native-limits test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native test test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -49,14 +49,14 @@ test:
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
 # Each test prints a line when it passes, and the last line says that all of them did.
-test-native: test-native-rejected test-native-same test-native-errors test-native-limits
+test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Maps Matching Equality Keys Construction Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Contexts)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Maps Matching Equality Keys Construction Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Contexts)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -64,6 +64,20 @@ test-native-same-%:
 	@target/native/$* > target/native/$*.compiled
 	@cmp target/native/$*.direct target/native/$*.compiled
 	@echo "passed: tests/native/$*.protos"
+
+# The same private module runs in the reference interpreter and as native code.
+test-native-private-names: $(addprefix test-native-private-name-,Literal Computed Reassigned Default Escaped Context)
+
+test-native-private-name-%:
+	@mkdir -p target/native
+	@$(PROTOS) src/NativeMain.protos src/native tests/native/PrivateNames.protos target/native/private-$*.ll tests/native/names/$*
+	@opt -S -passes='default<O2>' target/native/private-$*.ll -o target/native/private-$*.opt.ll
+	@llc -O2 -relocation-model=pic -filetype=obj target/native/private-$*.opt.ll -o target/native/private-$*.o
+	@cc target/native/private-$*.o -lgc -lgmp -o target/native/private-$*
+	@$(PROTOS) src/Main.protos tests/native/PrivateNames.protos tests/native/names/$* > target/native/private-$*.direct
+	@target/native/private-$* > target/native/private-$*.compiled
+	@cmp target/native/private-$*.direct target/native/private-$*.compiled
+	@echo "passed: private names $*"
 
 # Each line of the file has the message of an Error and the program that it must end.
 ERRORS = tests/native/Errors.txt

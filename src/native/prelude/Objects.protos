@@ -15,11 +15,15 @@
 // the specific language governing rights and limitations under the License.
 //! The messages of any object. This is a part of the prelude, which `Errors.protos` describes.
 
-// The messages with all their blocks written in place do not come here. Only the block that
+// The messages whose written blocks run in place do not come here. Only the block that
 // is chosen has to be something that can be called.
 requireChoice: (receiver, isRight) => {
     Runtime.require((receiver === true) || (receiver === false), "a Boolean was expected")
     Runtime.require(isRight, "the number of arguments is wrong")
+}
+Object.not: () => {
+    requireChoice(this, Runtime.count() == 0)
+    if(this) { false } else { true }
 }
 Object.ifTrue: (block) => {
     requireChoice(this, Runtime.count() == 1)
@@ -103,17 +107,14 @@ isStandard: (object) => {
 // The number that identifies each name, by its String, and the String by the number. This
 // starts with those that the code has.
 names: null
-fixedNames: null
 findName: (name) => {
     if(names === null) {
         names = Map()
-        fixedNames = Map()
         known: Runtime.knownNames()
         for(index, 0, Runtime.length(known), 2) {
             names[known[index]] = known[index + 1]
             names[known[index + 1]] = known[index]
         }
-        for(fixed in Runtime.fixedNames()) { fixedNames[fixed] = true }
     }
     names.atIfAbsent(name, () => null)
 }
@@ -178,7 +179,6 @@ Object.close: () => {
 // The number of the name of a new slot.
 newName: (name) => {
     number: findName(name)
-    Runtime.support(!fixedNames.containsKey(name), "a slot with this name is not supported yet")
     if(number !== null) { ^number }
     added: Runtime.newName(name)
     names[name] = added

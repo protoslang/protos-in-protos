@@ -43,7 +43,7 @@
 //! A program creates slots only with names that are written in it, so any other name
 //! is of something standard. Those that `operations` has run in place for Integers in words,
 //! and objects can have slots with them. The others that `tests` and `blocks` have are for
-//! Booleans and Closures written in place, and no object can have a slot with that name. The
+//! Booleans and Closures written in place when the program cannot give them another method. The
 //! other standard messages are methods of the prelude, which is compiled with every program.
 //!
 //! What has no rule here signals `Unsupported`.
@@ -100,6 +100,10 @@ added: null
 removesSlots: false
 computesNames: false
 
+// Whether a naming method can escape the survey through extraction or reflection. This
+// prevents control specialization without changing which lexical names are looked up.
+escapesNaming: false
+
 // The names of the slots of the standard objects of the prelude.
 provided: null
 
@@ -108,6 +112,7 @@ inPrelude: false
 
 // Whether each Closure uses its context, by the Closure itself.
 contextUses: null
+literalReflections: null
 
 // The code of the prelude, of the program and of each Closure.
 functions: null
@@ -159,6 +164,7 @@ compile: (path, read) => {
     // An unsupported program can have left its function here.
     current = null
     contextUses = IdentityMap()
+    literalReflections = IdentityMap()
     functions = newCollector()
     sites = newCollector()
     messages = %{}
@@ -176,6 +182,7 @@ compile: (path, read) => {
     added = %{}
     removesSlots = false
     computesNames = false
+    escapesNaming = false
     provided = %{}
     module = addModule("prelude", "", joined("prelude/", preludeFiles))
     survey(module.body)
@@ -194,6 +201,7 @@ compile: (path, read) => {
     index: first
     while(index < modules.size()) {
         module = modules[index]
+        findLiteralReflections(module)
         survey(module.body)
         index = index + 1
     }
@@ -370,6 +378,64 @@ literalIn: (node, position) => {
     if(String.recognizes(value)) { value } else { null }
 }
 
+visiting: (node, visit) => {
+    visit(node)
+    for(child in childrenOf(node)) { visiting(child, visit) }
+}
+
+// A private, unexposed helper whose function value never escapes has only the calls
+// written in its module. Their literal arguments can prove that a reflected name is
+// never a naming method. Reassigned parameters and exposed contexts invalidate that proof.
+findLiteralReflections: (chosen) => {
+    if(chosen.isPublic || chosen.isExposed) { return null }
+    for(binding in chosen.body.expressions) {
+        if((binding.kind == "Create") && (binding.receiver === null) && (binding.value.kind == "Closure")) {
+            closure: binding.value
+            queries: []
+            find: null
+            find = (node) => {
+                if((node.kind != "Closure") && (node.kind != "Object")) {
+                    if((node.kind == "Send") && (node.name == "slotValue") && (node.arguments.size() == 1) &&
+                        (node.arguments[0].kind == "Lookup")) {
+                        for(index, 0, closure.parameters.size()) {
+                            if(!closure.parameters[index].rest && (node.arguments[0].name == closure.parameters[index].name)) {
+                                queries = [...queries, { node: node; index: index; safe: true }]
+                            }
+                        }
+                    }
+                    for(child in childrenOf(node)) { find(child) }
+                }
+            }
+            find(closure.body)
+            if(queries.size() > 0) {
+                targets: IdentityMap()
+                safe: true
+                visiting(chosen.body, (node) => {
+                    if((node.kind == "Call") && (node.target.kind == "Lookup") && (node.target.name == binding.name)) {
+                        targets[node.target] = true
+                        arranged: Arrays.any(node.arguments, (argument) => isSpread(argument) || isNamed(argument))
+                        for(query in queries) {
+                            name: literalIn(node, query.index)
+                            if(arranged || (name === null) || namings.containsKey(name) || (name == "slotValue")) { query.safe = false }
+                        }
+                    }
+                    if((node.kind == "Assign") && (node.receiver === null) && (node.name == binding.name)) { safe = false }
+                })
+                visiting(chosen.body, (node) => {
+                    if((node.kind == "Lookup") && (node.name == binding.name) && !targets.containsKey(node)) { safe = false }
+                })
+                visiting(closure, (node) => {
+                    for(query in queries) {
+                        if((node.kind == "Context") || ((node.kind == "Assign") && (node.receiver === null) &&
+                            (node.name == closure.parameters[query.index].name))) { query.safe = false }
+                    }
+                })
+                for(query in queries) { if(safe && query.safe) { literalReflections[query.node] = true } }
+            }
+        }
+    }
+}
+
 addSlotName: (name) => {
     slots[name] = true
     added[name] = true
@@ -381,15 +447,36 @@ survey: (node) => {
     if(specifier !== null) { importedAs(specifier) }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
-    if((node.kind == "Send") && namings.containsKey(node.name)) {
+    if((node.kind == "Create") && isControl(node.name)) { addSlotName(node.name) }
+    if(node.kind == "CreateAll") {
+        for(name in node.names) { if(isControl(name)) { addSlotName(name) } }
+    }
+    if(((node.kind == "Send") || (node.kind == "SuperSend")) && namings.containsKey(node.name)) {
         name: literalIn(node, namings[node.name])
         if(name === null) { computesNames = true } else { addSlotName(name) }
+        if(node.name == "alias") {
+            source: literalIn(node, 0)
+            if((source === null) || namings.containsKey(source) || (source == "slotValue")) { escapesNaming = true }
+        }
     }
+    // An extracted or reflected naming method can later receive any name.
+    if(((node.kind == "Member") || (node.kind == "Lookup")) && namings.containsKey(node.name)) {
+        escapesNaming = true
+    }
+    if(((node.kind == "Send") || (node.kind == "SuperSend")) && (node.name == "slotValue")) {
+        source: literalIn(node, 0)
+        if(!literalReflections.containsKey(node) &&
+            ((source === null) || namings.containsKey(source) || (source == "slotValue"))) { escapesNaming = true }
+    }
+    if(((node.kind == "Member") || (node.kind == "Lookup")) && (node.name == "slotValue")) { escapesNaming = true }
     if(((node.kind == "Send") || (node.kind == "Member")) && (node.name == "removeSlot") &&
         (node.receiver.kind != "Context")) { removesSlots = true }
     for(child in childrenOf(node)) { survey(child) }
     if(node.kind == "Object") {
-        namesIn(node.body).each((name, position) => { slots[name] = true })
+        namesIn(node.body).each((name, position) => {
+            slots[name] = true
+            if(isControl(name)) { added[name] = true }
+        })
         // There, `context` is the object.
         if(usesContext(Canonicalizer.closure([], node.body))) { removesSlots = true }
     }
@@ -421,7 +508,11 @@ isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0) && 
 // Whether the blocks of the message `node` run without being created. Any other value can only
 // be the argument of the method of the prelude.
 runsInPlace: (node) => {
-    (node.kind == "Send") && (blocks.atIfAbsent(node.name, () => -1) == node.arguments.size()) &&
+    (node.kind == "Send") && (!needsDispatch(node.name) || hasStandardControl(node)) && hasWrittenBlocks(node)
+}
+
+hasWrittenBlocks: (node) => {
+    (blocks.atIfAbsent(node.name, () => -1) == node.arguments.size()) &&
         !Arrays.any(node.arguments, (argument) => !isBlock(argument)) &&
         ((node.name != "whileTrue") || isBlock(node.receiver))
 }
@@ -1803,6 +1894,8 @@ blocks: %{ "and": 1; "or": 1; "ifTrue": 1; "ifFalse": 1; "ifTrueIfFalse": 2; "wh
 
 // Whether the message `node` cannot run in place, although others with its name can.
 needsMethod: (node) => {
+    if(needsDispatch(node.name) && !hasStandardControl(node)) { return true }
+    if(node.name == "not") { return node.arguments.size() != 0 }
     if(operations.containsKey(node.name)) {
         return (node.arguments.size() != operations[node.name]) ||
             Arrays.any(node.arguments, (argument) => isSpread(argument) || isNamed(argument))
@@ -1810,8 +1903,27 @@ needsMethod: (node) => {
     blocks.containsKey(node.name) && !runsInPlace(node)
 }
 
-// Whether a message never looks for a slot, so no object can have one with its name.
-isFixed: (name) => !operations.containsKey(name) && (tests.containsKey(name) || blocks.containsKey(name))
+// The messages specialized for Booleans and Closure bodies rather than Integer operands.
+isControl: (name) => !operations.containsKey(name) && (tests.containsKey(name) || blocks.containsKey(name))
+
+// The existing name survey determines whether the ordinary method must be found. The
+// prelude's own control expressions use canonical Booleans and its written Closure bodies.
+needsDispatch: (name) => {
+    !inPrelude && isControl(name) && (computesNames || escapesNaming || added.containsKey(name))
+}
+
+// A freshly written predicate Closure has no own methods. Canonical Booleans cannot
+// change their methods either. Comparisons and identity tests always answer a Boolean.
+hasStandardControl: (node) => {
+    receiver: node.receiver
+    if(node.name == "whileTrue") { return isBlock(receiver) }
+    if(receiver.kind == "Literal") { return (receiver.value === true) || (receiver.value === false) }
+    if((receiver.kind == "Identical") || (receiver.kind == "Test")) { return true }
+    if((receiver.kind == "Send") && ((receiver.name == "not") || (receiver.name == "and") ||
+        (receiver.name == "or"))) { return hasStandardControl(receiver) }
+    (receiver.kind == "Send") && tests.containsKey(receiver.name) &&
+        operations.containsKey(receiver.name) && !needsMethod(receiver)
+}
 
 // The word of an Integer of the program that is not negative, 2n+1. The word can need more
 // than 63 bits, so its last digit is written apart.
@@ -2087,16 +2199,6 @@ primitives["holds"] = (node) => {
 // The number of the name that a String is.
 primitives["newName"] = (node) => result("call i64 @name_number(" + operandsOf(node)[0] + ")")
 primitives["knownNames"] = (node) => result("call i64 @known_names()")
-// An Array with the names of the messages that run without looking for a slot.
-primitives["fixedNames"] = (node) => {
-    array: result("call i64 @new_array(i64 " + Text.decimal(tests.size() + blocks.size()) + ")")
-    addName: (name, rule) => {
-        if(isFixed(name)) { emit("call void @append(i64 " + array + ", i64 " + stringWord(name) + ")") }
-    }
-    tests.each(addName)
-    blocks.each(addName)
-    array
-}
 primitives["slotNames"] = (node) => callRuntime("slot_names", operandsOf(node))
 primitives["close"] = (node) => callRuntime("close_slots", operandsOf(node))
 primitives["addSlot"] = (node) => callRuntime("add_slot", operandsOf(node))
@@ -2290,18 +2392,12 @@ rules["Lookup"] = (node) => readPlaces(readablePlaces(node.name), node.name)
 
 rules["This"] = (node) => current.receiver
 
+// An already evaluated receiver shared by the specialized and ordinary send paths.
+rules["Word"] = (node) => node.word
+
 rules["Member"] = (node) => {
     requireSlot("slot", node.name)
     readSlot(compileNode(node.receiver), node.name)
-}
-
-// Rejects a new slot whose name is that of a message that runs without looking for it.
-requireNewName: (name, isSlot) => {
-    if(!inPrelude && isFixed(name)) {
-        if(isSlot || inObject() || inModule() || (current.scope.holder !== null)) {
-            unsupported("a slot with the name " + name)
-        }
-    }
 }
 
 // Creates a slot of the object whose body is this code, or a variable.
@@ -2316,7 +2412,6 @@ createHere: (name, word) => {
 
 rules["Create"] = (node) => {
     name: node.name
-    requireNewName(name, node.receiver !== null)
     isVariable: isOwnSlot(node) && inModule() && module.isPublic && !module.isExposed &&
         module.names.containsKey(name)
     if((node.receiver !== null) && !isVariable) {
@@ -2332,7 +2427,6 @@ rules["Create"] = (node) => {
 
 // Each element is read before creating anything.
 rules["CreateAll"] = (node) => {
-    for(name in node.names) { requireNewName(name, false) }
     array: compileNode(node.value)
     size: continueWith(result("call i64 @length(i64 " + array + ")"))
     check(
@@ -2496,6 +2590,10 @@ rules["Send"] = (node) => {
     if(inPrelude && (node.receiver.kind == "Lookup") && (node.receiver.name == "Runtime")) {
         return compilePrimitive(node)
     }
+    if(needsDispatch(name) && !hasStandardControl(node) &&
+        (((name == "not") && (node.arguments.size() == 0)) || hasWrittenBlocks(node))) {
+        return guardedControl(node)
+    }
     if(sends.containsKey(name) && !needsMethod(node)) {
         send: sends[name]
         return send(node)
@@ -2505,6 +2603,24 @@ rules["Send"] = (node) => {
     requireSlot("message", name)
     receiver: compileNode(node.receiver)
     compileSend(receiver, name, compileArguments(node.arguments))
+}
+
+// Canonical Booleans are frozen. Only their branch can omit the written Closure objects;
+// another receiver receives ordinary Closures through the existing method call path.
+guardedControl: (node) => {
+    receiver: compileNode(node.receiver)
+    canonical: result("or i1 " + result("icmp eq i64 " + receiver + ", " + trueWord) + ", " +
+        result("icmp eq i64 " + receiver + ", " + falseWord))
+    prepared: Canonicalizer.send({ kind: "Word"; word: receiver }, node.name, node.arguments)
+    chooseUsually(canonical, "i64", () => {
+        if(tests.containsKey(node.name)) {
+            test: tests[node.name]
+            booleanOf(test(prepared))
+        } else {
+            send: sends[node.name]
+            send(prepared)
+        }
+    }, () => compileSend(receiver, node.name, compileArguments(node.arguments)))
 }
 
 compileSend: (receiver, name, given) => {

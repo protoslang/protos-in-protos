@@ -114,6 +114,15 @@ tests: [
         text: compile(%{ "program.protos": "a: import(\"./b/a.protos\"); a.c"; "b/a.protos": "c: 1" })
         Assertions.require(String.recognizes(text))
     }),
+    Test("keeps static imports when naming methods escape", () => {
+        for(source in [
+            "here: context; a: import(\"./a.protos\"); read: (object) => object.slotValue(\"x\")",
+            "here: context; a: import(\"./a.protos\"); make: ({}).createSlot"
+        ]) {
+            text: compile(%{ "program.protos": source; "a.protos": "x: 1" })
+            Assertions.require(String.recognizes(text))
+        }
+    }),
     Test("compiles a file of the Standard Library with something without support", () => {
         text: compile(%{ "program.protos": "import(\"std:a\").f()"; "a/module.protos": "this.f: () => Actor" })
         Assertions.require(String.recognizes(text))
@@ -159,12 +168,11 @@ tests: [
         rejects("a: { Actor: 1; m: () => Actor }", "the name Actor")
         rejects("a: { print: 1; m: () => print }", "the name print")
     }),
-    Test("rejects slots with the names of messages that run in place", () => {
-        rejects("a: { not: () => 1 }", "a slot with the name not")
-        rejects("a: {}; a.ifTrue: 1", "a slot with the name ifTrue")
-        rejects("not: 1", "a slot with the name not")
-        rejects("f: () => { context; not: 1 }", "a slot with the name not")
-        rejects("a: { (b, not): [1, 2] }", "a slot with the name not")
+    Test("accepts slots with the names of control messages", () => {
+        for(source in [
+            "a: { not: () => 1 }", "a: {}; a.ifTrue: 1", "not: 1",
+            "f: () => { context; not: 1 }", "a: { (b, not): [1, 2] }"
+        ]) { Assertions.require(String.recognizes(compile(%{ "program.protos": source }))) }
     }),
     Test("accepts slots with the names of comparisons", () => {
         source: "a: {}; a.createSlot(\"==\", (b) => true); a.createSlot(\"<\", (b) => true)"

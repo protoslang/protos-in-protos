@@ -1,0 +1,133 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// Control selectors defined by the program. It must print the same directly in Protos
+// and compiled to an executable.
+
+fails: (block) => print(Error.handle(() => { block(); "finished" }, (error) => "failed"))
+
+custom: {
+    value: 7
+    not: () => this.value
+    ifTrue: (block) => block() + this.value
+    ifFalse: (block) => block() * this.value
+    ifTrueIfFalse: (first, second) => second() + first()
+    and: (block) => block()
+    or: (block) => { block(); this.value }
+    whileTrue: (block) => block() + block()
+}
+print(!custom)
+print(custom.not())
+print(if(custom) { 3 })
+print(custom.ifFalse(() => 3))
+print(if(custom) { "first" } else { "second" })
+print(custom && "and")
+print(custom || "or")
+print(custom.whileTrue(() => 3))
+
+// Receiver and arguments are evaluated once, in source order. The methods can choose
+// either callback and keep a callback for another invocation.
+log: ""
+receiver: () => { log = log + "r"; custom }
+argument: (text) => { log = log + text; () => text }
+print(receiver().ifTrueIfFalse(argument("a"), argument("b")))
+print(log)
+log = ""
+print(if(receiver()) { log = log + "a"; "a" } else { log = log + "b"; "b" })
+print(log)
+
+saved: null
+keeper: { ifTrue: (block) => { saved = block; "saved" } }
+number: 1
+print(if(keeper) { number = number + 1; number })
+print(number)
+print(saved())
+print(saved())
+print(number)
+
+// Capture analysis must treat dispatched blocks as real Closures, including mutation
+// and non-local return from their enclosing function.
+capture: () => {
+    count: 0
+    twice: { ifTrue: (block) => { block(); block() } }
+    result: if(twice) { count = count + 1; count }
+    print(result)
+    count
+}
+print(capture())
+leave: () => {
+    if(custom) { ^"left" }
+    "stayed"
+}
+print(leave())
+fails(() => if(custom) { Error().signal() })
+
+// Ordinary lookup, extraction, composition and super preserve receiver and home.
+child: custom { value: 11 }
+print(!child)
+method: child.not
+print(method())
+print(({ ...custom }).not())
+overriding: custom { not: () => super.not() + 1 }
+print(!overriding)
+copied: custom.alias("not", "other")
+print(copied.other())
+print(custom.without("not").hasSlot("not"))
+fails(() => !custom.without("not"))
+custom.not = () => 9
+print(!custom)
+
+// A custom selector keeps its own arity and argument rules.
+different: { not: (value) => value; ifTrue: (first, second) => first + second }
+print(different.not(4))
+print(different.ifTrue(2, 3))
+fails(() => different.not())
+fails(() => different.ifTrue(() => 1))
+wrong: { not: 1; ifTrue: 2; and: 3 }
+fails(() => !wrong)
+fails(() => if(wrong) { 1 })
+fails(() => wrong && 1)
+
+// Standard behavior remains available in a program that overrides every specialized name.
+print(!true)
+print(!false)
+negation: true.not
+print(negation())
+print(false.ifTrue(3))
+print(true.ifFalse(3))
+print(true.ifTrueIfFalse(() => "true", 3))
+print(false.ifTrueIfFalse(3, () => "false"))
+print(true && true)
+print(false && Error().signal())
+print(true || Error().signal())
+print(false || true)
+fails(() => true && 3)
+fails(() => false || null)
+fails(() => true.not(1))
+fails(() => !({}))
+count: 0
+print(while(count < 3) { count = count + 1; count })
+print(count)
+
+// A Closure's own loop selector wins over its standard behavior.
+predicate: () => false
+predicate.whileTrue: (block) => block()
+print(predicate.whileTrue(() => "custom loop"))
+
+// Module variables and destructured slots may also use these names.
+not: 12
+print(not)
+holder: { (value, not): [1, 13] }
+print(holder.not)

@@ -123,9 +123,10 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   and Maps as matchers.
 - `freeze` of any object except a module.
 - `Range` and `InvertedRange`, with `each` and `eachStep`.
-- `ifTrue`, `ifFalse`, `ifTrueIfFalse`, `and`, `or`, `whileTrue`, `whileFalse`, `untilTrue` and
-  `untilFalse`, with any value as their block. Those that `if`, `while`, `&&` and `||` write run
-  in place.
+- `not`, `ifTrue`, `ifFalse`, `ifTrueIfFalse`, `and`, `or`, `whileTrue`, `whileFalse`, `untilTrue` and
+  `untilFalse`. An object can define its own methods with these names, also by a computed
+  name. The compiler can run written blocks in place for canonical Booleans and fresh
+  predicate Closures; other receivers use ordinary dispatch when the selector can change.
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
@@ -177,8 +178,7 @@ the library works only as far as its functions do. Other encodings, `sqrt` of `s
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
 other standard messages, such as `parallel` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
-it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
-place for Booleans and Closures, such as `not` or `ifTrue`. In a function or a module that uses `context`, a name that the
+it reads or sends. In a function or a module that uses `context`, a name that the
 program can create in a context while it runs is also found, but one that nothing creates is
 still rejected.
 
@@ -190,8 +190,7 @@ receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `prin
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 `slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
-missing here, a new slot with a computed name that is that of a message that runs in place for
-Booleans and Closures, and a call of an object that delegates to `Array`. So does a wait for a
+missing here, and a call of an object that delegates to `Array`. So does a wait for a
 Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
 other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB.
@@ -232,7 +231,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1200 pass, 263 have no support, 2 give another result, because they need `Vector` and
+Now 1208 pass, 255 have no support, 2 give another result, because they need `Vector` and
 `Matrix`, and 4 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in

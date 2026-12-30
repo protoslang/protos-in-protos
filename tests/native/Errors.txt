@@ -199,3 +199,6 @@ a Map was expected|1.caseOf([])
 a Boolean was expected|a: { equals: (other) => 7 }.alias("equals", "=="); print(a == 1)
 a Boolean was expected|a: { equals: (other) => 7 }.alias("equals", "=="); print(a.match(1))
 a Map cannot change while it compares a key|m: %{}; k: { hash: () => 1; equals: (other) => { m[2] = 3; true } }.alias("equals", "=="); m[k] = 1; m[k] = 2
+only a slot with a Closure can answer a message|a: { not: 1 }; !a
+only a slot with a Closure can answer a message|a: { ifTrue: 1 }; if(a) { 2 }
+the number of arguments is wrong|true.not(1)

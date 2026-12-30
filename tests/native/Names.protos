@@ -1,0 +1,64 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// Computed control-selector names. It must print the same directly in Protos and
+// compiled to an executable.
+
+fails: (block) => print(Error.handle(() => { block(); "finished" }, (error) => "failed"))
+prefix: "if"
+selector: prefix + "True"
+target: { value: 4 }
+target.createSlot(selector, (block) => this.value + block())
+print(if(target) { 3 })
+target.updateSlot(selector, (block) => block() * this.value)
+print(if(target) { 3 })
+target.removeSlot(selector)
+fails(() => if(target) { 3 })
+
+word: "no"
+make: target.createSlot
+make(word + "t", () => this.value)
+print(!target)
+target.value = 6
+print(!target)
+negation: target.not
+print(negation())
+
+// An alias and reflected slot access can expose a naming method too.
+aliased: ({ createSlot: Object.slotValue("createSlot") }).alias("createSlot", "make")
+aliased.make(word + "t", () => 8)
+print(!aliased)
+reflected: { make: Object.slotValue("createSlot") }
+reflected.make(prefix + "True", (block) => block() + 1)
+print(if(reflected) { 5 })
+
+source: { answer: (block) => block() + 10 }
+named: source.alias("answer", selector)
+print(if(named) { 2 })
+copy: named.without(selector)
+fails(() => if(copy) { 2 })
+
+// Captured context slots can have these names without changing unrelated receivers.
+contextual: () => {
+    context.createSlot(word + "t", 17)
+    not
+}
+print(contextual())
+print(!true)
+print(if(false) { Error().signal() } else { "standard" })
+print(true && true)
+print(false || true)
+index: 0
+print(while(index < 2) { index = index + 1; index })
