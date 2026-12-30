@@ -6,6 +6,8 @@ there is no slot late|f: () => late; f(); late: 1
 there is no slot b|a: { c: () => super.b() }; o: { b: 1 }; a.c()
 there is no slot b|a: { b: 1 }; 5.b
 the standard parallel is not supported yet|a: { parallel: 1 }; o: {}; o.parallel()
+there is no slot missing|missing
+there is no slot missing|missing = 1
 the slot already exists|a: { b: 1 }; a.b: 2
 this value cannot have new slots|a: null; a.b: 1
 this value cannot have new slots|a: 5; a.b: 1

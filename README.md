@@ -181,9 +181,10 @@ the library works only as far as its functions do. `sqrt` of `std:math/math`, `i
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
 other standard messages, such as `parallel` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
-it reads or sends. In a function or a module that uses `context`, a name that the
-program can create in a context while it runs is also found, but one that nothing creates is
-still rejected.
+it reads with a point or sends. A variable that nothing creates fails with `SlotNotFound` when
+it is read or assigned, unless it is a standard name without support, such as `Actor`, which
+the compiler rejects. In a function or a module that uses `context`, a name that the program
+can create in a context while it runs is also found.
 
 The program can handle the failures of the language, such as a slot that does not exist.
 An Error that nothing handles ends the program with a message, after its cleanups.

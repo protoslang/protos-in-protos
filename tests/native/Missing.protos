@@ -1,0 +1,68 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+// Names that nothing creates. It must print the same directly in Protos and compiled to
+// an executable.
+
+fails: (block) => print(Error.handle(
+    () => { block(); "finished" },
+    (error) => if(error.parent() === SlotNotFound) { "missing" } else { "another" }
+))
+
+fails(() => missing)
+fails(() => missing())
+fails(() => Bytes())
+fails(() => Runtime)
+fails(() => "x".concat(Bytes()))
+fails(() => { (() => () => missing)()() })
+
+// The failure is before the arguments and the value.
+fails(() => missing(print("argument")))
+fails(() => { missing = print("value") })
+
+// Variables of other blocks and functions, and those that do not exist yet.
+if(true) { inner: 1 }
+fails(() => inner)
+identity: (parameter) => parameter
+fails(() => parameter)
+fails(() => { early; early: 1 })
+fails(() => { early = 2; early: 1 })
+fails(() => { context; missing })
+fails(() => { context; missing = 1 })
+withDefault: (a: b, b: 1) => a
+fails(() => withDefault())
+print(withDefault(3))
+
+// `this` does not have the name either.
+object: {
+    own: 1
+    read: () => absent
+    write: () => { absent = 1 }
+    call: () => absent()
+    nested: () => (() => absent)()
+}
+fails(() => object.read())
+fails(() => object.write())
+fails(() => object.call())
+fails(() => object.nested())
+fails(() => { { value: absent } })
+fails(() => match(1) { absent: 2 })
+
+// What does not run does not fail.
+print(if(false) { missing } else { "skipped" })
+print(true || missing)
+unused: () => missing
+print("end")

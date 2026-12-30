@@ -60,17 +60,10 @@ tests: [
             Assertions.require(Text.indexOf(text, "c\"" + digits + "\\00\"") !== null)
         }
     }),
-    Test("rejects names that the program does not create", () => {
-        rejects("missing", "the name missing")
-        rejects("missing = 1", "the name missing")
-        rejects("Bytes()", "the name Bytes")
-        rejects("Runtime", "the name Runtime")
-        rejects("ready", "the name ready")
+    Test("rejects the standard names without support", () => {
         rejects("Actor", "the name Actor")
         rejects("f: print", "the name print")
-        rejects("if(true) { x: 1 }; x", "the name x")
-        rejects("f: (n) => n; n", "the name n")
-        rejects("f: () => { context; x }", "the name x")
+        rejects("a: { m: () => parallel }", "the name parallel")
         rejects("Context = 1", "the name Context")
     }),
     Test("knows the names of the prelude", () => {
@@ -127,6 +120,13 @@ tests: [
         text: compile(%{ "program.protos": "import(\"std:a\").f()"; "a/module.protos": "this.f: () => Actor" })
         Assertions.require(String.recognizes(text))
     }),
+    Test("compiles a module of the Standard Library that receives something without support", () => {
+        text: compile(%{
+            "program.protos": "import(\"std:a\")"
+            "a/module.protos": "this.f: ((facility) => facility)(_facility); context.removeSlot(\"_facility\")"
+        })
+        Assertions.require(Text.indexOf(text, "the name _facility is not supported yet") !== null)
+    }),
     Test("rejects imports without support", () => {
         rejects("import(\"std:text\")", "import of std:text")
         rejects("import(\"./a.protos\")", "import of ./a.protos")
@@ -162,7 +162,6 @@ tests: [
         rejects("a: {}; a.x()", "the message x")
         rejects("a: {}; a.parallel()", "the message parallel")
         rejects("a: { m: () => super.x() }", "the message x")
-        rejects("a: { m: () => x }", "the name x")
     }),
     Test("rejects names that Protos finds before the slots of this", () => {
         rejects("a: { Actor: 1; m: () => Actor }", "the name Actor")
@@ -186,7 +185,6 @@ tests: [
         rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("print(1, 2)", "this number of arguments for print")
         rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")
-        rejects("f: (a: b, b: 1) => a", "the name b")
         rejects("print(...[1])", "Spread")
         rejects("print(value: 1)", "Named")
         rejects("Encoding.UTF16", "the slot UTF16")

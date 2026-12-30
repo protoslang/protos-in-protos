@@ -1354,11 +1354,18 @@ isStandardName: (node, name) => {
     (node.kind == "Lookup") && (node.name == name) && (placesOf(name).size() == 0)
 }
 
-// The places of `name`, which can also be a slot of `this` when none is certain.
+// Whether `name`, which nothing here creates, exists in Protos but has no support: a standard
+// slot of `this`, or a variable that a module of the Standard Library receives and removes.
+lacksSupport: (name) => {
+    (missing(name).category == "0") || ((module.owner == "std") && module.removed.containsKey(name))
+}
+
+// The places of `name`, which can also be a slot of `this` when none is certain. Reading a
+// name that does not exist fails when it runs.
 requirePlaces: (name) => {
     places: placesOf(name)
     if(isCertain(places)) { return places }
-    if(standardNames.containsKey(name) || ((places.size() == 0) && !isOther(name))) {
+    if(standardNames.containsKey(name) || ((places.size() == 0) && !isOther(name) && lacksSupport(name))) {
         unsupported("the name " + name)
     }
     places
