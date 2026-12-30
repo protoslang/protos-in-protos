@@ -182,6 +182,8 @@
 @future = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @path = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @process = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@any = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@capture = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @epoch = internal global i64 1
 @destination = internal global i64 0
 @carried = internal global i64 0

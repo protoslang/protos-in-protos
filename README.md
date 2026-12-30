@@ -118,6 +118,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   standard behavior; `Map()` and a factory derived from `Map` construct with their own parent.
 - `Encoding.UTF8` and `Encoding.Latin1`, with `encode` and `decode`, and Bytes, with `size`,
   `at`, `atPut`, `add`, `addRange` and `each`.
+- `match(value) { ... }`, `caseOf`, and `match` of any value, with `Any`, `Capture`, and Arrays
+  and Maps as matchers.
 - `freeze` of any object except a module.
 - `Range` and `InvertedRange`, with `each` and `eachStep`.
 - `ifTrue`, `ifFalse`, `ifTrueIfFalse`, `and`, `or`, `whileTrue`, `whileFalse`, `untilTrue` and
@@ -206,7 +208,7 @@ Standard Library, and with a program that uses files. `make test-native-self LIB
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
 and does the same with a small program. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
-`Strings.protos`, `Arrays.protos`, `Maps.protos`, `Ranges.protos`, `Returns.protos`,
+`Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos` and `Futures.protos` measure what
 their names say, and so do `Library.protos`, `Parser.protos` and `Files.protos`, which need `LIBRARY`.
 `make benchmark` measures the programs of

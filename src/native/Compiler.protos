@@ -206,8 +206,8 @@ runtimeFiles: [
     "Numbers.ll", "System.ll"
 ]
 preludeFiles: [
-    "Errors.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos", "Collections.protos",
-    "Futures.protos", "Strings.protos", "Ranges.protos", "Files.protos"
+    "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
+    "Collections.protos", "Futures.protos", "Strings.protos", "Ranges.protos", "Files.protos"
 ]
 
 joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
@@ -1230,6 +1230,8 @@ standardWords: %{
     "Future": wordOf("@future")
     "Path": wordOf("@path")
     "Process": wordOf("@process")
+    "Any": wordOf("@any")
+    "Capture": wordOf("@capture")
     "InvalidReturn": wordOf("@invalid_return")
     "InvalidSuper": wordOf("@invalid_super")
     "InvalidPredicateResult": wordOf("@invalid_predicate_result")
@@ -2071,6 +2073,7 @@ question("constructs", (word) => result("call i1 @constructs(i64 " + word + ")")
 
 question("isString", (word) => result("call i1 @is_string(i64 " + word + ")"))
 question("isArray", (word) => isOfKind(word, "6"))
+question("isMap", (word) => isOfKind(word, "4"))
 question("isBytes", (word) => isOfKind(word, "8"))
 question("isModule", (word) => isOfKind(word, "10"))
 

@@ -151,7 +151,7 @@ tests: [
         rejects("a: {}; a.x", "the slot x")
         rejects("a: {}; a.x = 1", "the slot x")
         rejects("a: {}; a.x()", "the message x")
-        rejects("a: {}; a.caseOf()", "the message caseOf")
+        rejects("a: {}; a.parallel()", "the message parallel")
         rejects("a: { m: () => super.x() }", "the message x")
         rejects("a: { m: () => x }", "the name x")
     }),
@@ -170,7 +170,7 @@ tests: [
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
-        rejects("[1].match(1)", "the message match")
+        rejects("[1].parallel()", "the message parallel")
         rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("print(1, 2)", "this number of arguments for print")
         rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")

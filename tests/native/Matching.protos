@@ -1,0 +1,173 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// `match`, `caseOf`, `Any` and `Capture`. It must print the same directly in Protos and
+// compiled to an executable.
+
+fails: (block) => { print(Error.handle(() => { block(); "finished" }, (error) => "failed")) }
+
+// ---- Selection -----------------------------------------------------------------
+
+name: (value) => {
+    match(value) {
+        0: "zero"
+        "one": "a String"
+        null: "null"
+        true: "true"
+        [1, Capture]: (x) => x
+        [Capture, Capture]: (x, y) => x + y
+        [Capture, [Capture, 3], Capture]: (x, y, z) => x * 100 + y * 10 + z
+        %{ "k": Capture; "n": 1 }: (mapped) => mapped
+        Any: "other"
+    }
+}
+for(value in [
+    0, 0.0, 1, "one", "two", null, true, false, [1, 7], [3, 4], [5, 6, 7], [5, [6, 3], 7], [5, [6, 4], 7], [],
+    %{ "k": 4; "n": 1; "x": 0 }, %{ "k": 4; "n": 2 }, %{ "k": 4 }, %{}, IdentityMap(), {}
+]) { print(name(value)) }
+fails(() => match(1) { 2: 3 })
+fails(() => match(1) {})
+fails(() => 1.caseOf([]))
+fails(() => 1.caseOf(IdentityMap()))
+fails(() => 1.caseOf({}))
+fails(() => 1.caseOf(Map {}))
+fails(() => 1.caseOf())
+fails(() => 1.caseOf(%{ 1: () => 2 }, 3))
+// What is not reached does not have to be a matcher or an action.
+print(1.caseOf(%{ 2: null; 1: () => "reached"; 3: 4 }))
+fails(() => 1.caseOf(%{ 1: 2 }))
+fails(() => 1.caseOf(%{ 1: (x) => x }))
+fails(() => [1].caseOf(%{ [Capture]: (x, y) => y }))
+print([5].caseOf(%{ [Capture]: (x, y: 10, ...rest) => x + y + rest.size() }))
+print([1, 2, 3, 4, 5].caseOf(%{ [Capture, Capture, Capture, Capture, Capture]: (a, b, c, d, e) => a * b + c * d + e }))
+print([1, 2, 3].caseOf(%{ [Capture, Capture, Capture]: (...all) => all.size() }))
+print(match(1) { 1: null } === null)
+early: (value) => {
+    match(value) { 1: ^"early"; Any: 0 }
+    "late"
+}
+print(early(1))
+print(early(2))
+print(match(1) { 1: (() => 42).future().value() })
+
+// ---- Results of matchers ---------------------------------------------------------
+
+print(Any.match(1))
+print(Any.match(null))
+print(Capture.match(3)[0])
+print(Capture.match([1, 2])[0][1])
+print(1.match(1))
+print(1.match(1.0))
+print(1.match("1"))
+print("a".match("a"))
+print(null.match(null))
+print(null.match(false))
+print((0.0 / 0.0).match(0.0 / 0.0))
+object: {}
+print(object.match(object))
+print(object.match({}))
+print([].match([]))
+print([1, Any].match([1, 2]))
+print([1].match([1, 2]))
+print([1].match("1"))
+print([1].match(%{ 0: 1 }))
+print([Capture, Capture].match([[1, 2], 3]).size())
+print(%{}.match(%{ 1: 2 }))
+print(%{ 1: 2 }.match(%{ 1.0: 2 }))
+print(%{ 1: Capture; 2: Capture }.match(%{ 2: "b"; 1: "a" })[0])
+print(%{ 1: null }.match(%{}))
+print(%{ 1: 2 }.match(IdentityMap()))
+print(%{ 1: 2 }.match([1]))
+print(IdentityMap().match(IdentityMap()))
+fails(() => 1.match())
+fails(() => 1.match(1, 2))
+fails(() => [1].match())
+fails(() => %{}.match())
+fails(() => Any.match())
+fails(() => Capture.match(1, 2))
+print(null.match())
+print(1.match(1, 2))
+print(Any.match())
+print(Capture.match()[0] === null)
+print(Capture.match(1, 2).size())
+print(1.match(subject: 1))
+print(Any.match(subject: 1))
+print(Capture.match(subject: 3)[0])
+fails(() => 1.match(other: 1))
+fails(() => Any.match(other: 1))
+fails(() => (Array {}).match([]))
+fails(() => (Map {}).match(%{}))
+fails(() => { Any.x: 1 })
+fails(() => { Capture.match = 1 })
+print(Any.hasSlot("match"))
+print(Capture.hasSlot("other"))
+print(Object.hasSlot("caseOf"))
+answering: (answer) => ({ match: (subject) => answer })
+for(answer in [[], null, 1, "a", {}, %{}]) {
+    fails(() => match(1) { answering(answer): 2 })
+    fails(() => [answering(answer)].match([1]))
+}
+print(match(1) { answering([[7, 8]]): (pair) => pair[1] })
+
+// ---- Order and changes while matching ----------------------------------------------
+
+// Writes `text`, runs `change` and answers `answer`.
+log: ""
+probe: (text, answer, change) => ({
+    match: (subject) => {
+        log = log + text
+        if(subject === 1) { log = log + "!" }
+        change()
+        answer
+    }
+})
+nothing: () => null
+match([1, 2]) {
+    [probe("a", true, nothing), probe("b", false, nothing), probe("c", true, nothing)]: 0
+    [probe("d", false, nothing), probe("e", true, nothing)]: 0
+    [probe("f", true, nothing), probe("g", true, nothing)]: 0
+    probe("h", true, nothing): 0
+}
+print(log)
+
+elements: [1, 2]
+print([probe("", true, () => { elements[1] = 9 }), Capture].match(elements)[0])
+print(elements[1])
+matchers: [null, Capture]
+matchers[0] = probe("", true, () => { matchers[1] = false })
+print(matchers.match([1, 2])[0])
+subject: %{ 1: 1; 2: 2 }
+print(%{ 1: probe("", true, () => { subject.remove(2) }); 2: Capture }.match(subject)[0])
+print(subject.size())
+cases: %{}
+cases[probe("", false, () => { cases[1] = () => "changed" })] = nothing
+cases[1] = () => "first"
+print(1.caseOf(cases))
+print(1.caseOf(cases))
+carrier: [5]
+print([answering(carrier), probe("", true, () => { carrier[0] = 6 })].match([1, 2])[0])
+fails(() => match(1) { probe("", true, () => Error().signal()): 0; Any: 1 })
+
+// ---- Other objects -----------------------------------------------------------------
+
+print({ caseOf: (cases) => cases.size() }.caseOf(%{ 1: 2; 3: 4 }))
+hidden: () => {
+    Any: { match: (subject) => [subject + 1] }
+    match(9) { 1: 11; Any: (value) => value * 2 }
+}
+print(hidden())
+Even: { match: (subject) => subject % 2 == 0 }
+print(match(4) { Even: "even"; Any: "odd" })
+print(match(5) { (Even {}): "even"; Any: "odd" })

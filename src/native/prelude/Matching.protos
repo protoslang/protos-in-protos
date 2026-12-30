@@ -1,0 +1,100 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Matching: `match`, `caseOf`, `Any` and `Capture`. This is a part of the prelude, which
+//! `Errors.protos` describes. It comes before the parts that freeze `Object`, `Array` and `Map`.
+
+noCaptures: []
+// The captures of a value in an Array, or null when the matcher does not accept it.
+capturesOf: (matcher, value) => {
+    outcome: matcher.match(value)
+    if(outcome === false) { return null }
+    if(outcome === true) { return noCaptures }
+    Runtime.require(Runtime.isArray(outcome), "a matcher has to answer a Boolean or its captures")
+    Runtime.require(Runtime.length(outcome) > 0, "a matcher has to answer a Boolean or its captures")
+    outcome
+}
+// Matches each value with the matcher in its position. No program can change these Arrays.
+matchAll: (matchers, values) => {
+    captures: noCaptures
+    size: Runtime.length(matchers)
+    index: 0
+    while(index < size) {
+        found: capturesOf(Runtime.element(matchers, index), Runtime.element(values, index))
+        if(found === null) { ^false }
+        captures = [...captures, ...found]
+        index = index + 1
+    }
+    if(Runtime.length(captures) == 0) { true } else { captures }
+}
+// This, `Any` and `Capture` are ordinary Closures, which accept any number of arguments.
+Object.match: (subject) => {
+    Runtime.acceptNames("subject")
+    this == subject
+}
+Array.match: (subject) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    size: Runtime.length(this)
+    if(!Runtime.isArray(subject)) { return false }
+    if(size != Runtime.length(subject)) { return false }
+    matchAll([...this], [...subject])
+}
+// Every value is found before the first one is matched. No code of the program runs meanwhile.
+Map.match: (subject) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    matchers: Runtime.newArray(Runtime.associations(this, 4))
+    if(!Runtime.isMap(subject)) { return false }
+    values: Runtime.newArray(Runtime.associations(this, 4))
+    pairs: Runtime.pairs(this)
+    size: Runtime.length(pairs)
+    index: 0
+    while(index < size) {
+        position: Runtime.search(subject, Runtime.element(pairs, index), 4)
+        if(position < 0) { ^false }
+        Runtime.append(matchers, Runtime.element(pairs, index + 1))
+        // The value of an entry is two words after its key.
+        Runtime.append(values, Runtime.element(subject, position + 2))
+        index = index + 2
+    }
+    matchAll(matchers, values)
+}
+// Runs the action of the first case whose matcher accepts this value. The matchers can change
+// the Map, so this visits a copy.
+Object.caseOf: (cases) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.associations(cases, 4)
+    pairs: Runtime.pairs(cases)
+    size: Runtime.length(pairs)
+    index: 0
+    while(index < size) {
+        captures: capturesOf(Runtime.element(pairs, index), this)
+        if(captures !== null) {
+            action: Runtime.element(pairs, index + 1)
+            ^action(...captures)
+        }
+        index = index + 2
+    }
+    Runtime.require(false, "no case matches the value")
+}
+Any.match: (subject) => {
+    Runtime.acceptNames("subject")
+    true
+}
+Capture.match: (subject) => {
+    Runtime.acceptNames("subject")
+    [subject]
+}
+Runtime.freeze(Any)
+Runtime.freeze(Capture)

@@ -5,7 +5,7 @@ there is no slot b|a: { b: 1 }; f: () => b; f()
 there is no slot late|f: () => late; f(); late: 1
 there is no slot b|a: { c: () => super.b() }; o: { b: 1 }; a.c()
 there is no slot b|a: { b: 1 }; 5.b
-the standard match is not supported yet|a: { match: 1 }; o: {}; o.match(1)
+the standard parallel is not supported yet|a: { parallel: 1 }; o: {}; o.parallel()
 the slot already exists|a: { b: 1 }; a.b: 2
 this value cannot have new slots|a: null; a.b: 1
 this value cannot have new slots|a: 5; a.b: 1
@@ -72,7 +72,7 @@ an Error was expected|a: { signal: Error.signal }; a.signal()
 a Number was expected|4611686018427387904 + null
 print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
 print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
-the standard match is not supported yet|a: { match: 1 }; o: {}; Error.handle(() => o.match(1), (e) => 1)
+the standard parallel is not supported yet|a: { parallel: 1 }; o: {}; Error.handle(() => o.parallel(), (e) => 1)
 calling this value is not supported yet|a: Array {}; Error.handle(() => a(), (e) => 1)
 new slots of a module from outside are not supported yet|f: () => this; Error.handle(() => { f().x: 1 }, (e) => 1)
 calling this value is not supported yet|f: () => { (() => { a: Array {}; a() }).ensure(() => { ^1 }) }; f()
@@ -115,7 +115,7 @@ this value cannot be called|null.construct()
 an Array was expected|f: (a) => a; f(..."a")
 there is no slot b|a: { b: 1 }; o: {}; o.b(...[1])
 a Closure cannot construct|(() => 1).construct()
-this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("match"), (e) => 1)
+this slot of a standard object is not supported yet|Error.handle(() => Object.hasSlot("parallel"), (e) => 1)
 the parent of a module is not supported yet|Error.handle(() => this.parent(), (e) => 1)
 only an object with slots can be composed|a: { ...5 }
 the slot already exists|b: { c: 1 }; a: { ...b; ...b }
@@ -191,3 +191,7 @@ a real Number was expected|Float(Complex(1, 2))
 a real Number was expected|Complex(Complex(1, 2), 1)
 only the prototype converts numbers|2.5(1)
 this value cannot be frozen|(1 / 2).freeze()
+no case matches the value|match(1) { 2: 3 }
+a matcher has to answer a Boolean or its captures|a: { match: (subject) => [] }; match(1) { a: 2 }
+an Array was expected|(Array {}).match([])
+a Map was expected|1.caseOf([])

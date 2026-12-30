@@ -21,7 +21,7 @@
 //!
 //! `Object`, `Context`, `Number`, `Integer`, `SmallInteger`, `BigInteger`, `Fraction`, `Float`,
 //! `Complex`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
-//! `Future`, `Path`, `Process`, the prototype of Bytes and those of Errors exist already,
+//! `Future`, `Path`, `Process`, `Any`, `Capture`, the prototype of Bytes and those of Errors exist already,
 //! without slots. Here, `Runtime` is not an object: each of its messages is a function of
 //! the runtime, or a rule of `Compiler.protos`. `require` signals an Error unless its
 //! condition is true, and `support` ends the program. `count` is the number of arguments that
