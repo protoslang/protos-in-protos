@@ -31,6 +31,11 @@ String.recognizes: (value) => {
     Runtime.isString(value)
 }
 String.concat: (...parts) => Runtime.concat([this, ...parts])
+// An ordinary `+` of two Strings does not send it.
+Runtime.define(String, "+", (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.concat([this, other])
+})
 String.size: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
     Runtime.scalars(this)
@@ -76,9 +81,9 @@ reserve: (target, wanted) => {
     }
 }
 bytes.construct: () => {
-    Runtime.support(this === bytes, "calling this value is not supported yet")
+    Runtime.require(delegates(this, bytes), "this value cannot construct a Bytes")
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-    Runtime.wrap(Runtime.blank(0), 0)
+    Runtime.adopt(Runtime.wrap(Runtime.blank(0), 0), this)
 }
 bytes.size: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
@@ -127,6 +132,18 @@ bytes.addRange: (...given) => {
     total: size + end - start
     reserve(this, total)
     Runtime.resize(this, Runtime.copy(Runtime.buffer(this), size, Runtime.buffer(source), start, end), total)
+}
+bytes.removeAt: (index) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    size: Runtime.extent(this)
+    Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+    Runtime.require(Runtime.isOpen(this), "a closed Bytes cannot shrink")
+    Runtime.require(Runtime.isInteger(index), "an Integer was expected")
+    Runtime.require((0 <= index) && (index < size), "the index is out of range")
+    buffer: Runtime.buffer(this)
+    removed: Runtime.octet(buffer, index)
+    Runtime.resize(this, Runtime.copy(buffer, index, buffer, index + 1, size), size - 1)
+    removed
 }
 // The block can change the Bytes, so this visits a copy.
 bytes.each: (block) => {
@@ -226,20 +243,29 @@ decodeLatin1: (source) => {
 }
 Encoding.UTF8: Encoding {}
 Encoding.Latin1: Encoding {}
+Encoding.UTF16LE: Encoding {}
+Encoding.UTF16BE: Encoding {}
 utf8: Encoding.UTF8
 latin1: Encoding.Latin1
+utf16Little: Encoding.UTF16LE
+utf16Big: Encoding.UTF16BE
+isEncoding: (value) => {
+    (value === utf8) || (value === latin1) || (value === utf16Little) || (value === utf16Big)
+}
 Encoding.encode: (text) => {
-    Runtime.require((this === utf8) || (this === latin1), "an encoding was expected")
+    Runtime.require(isEncoding(this), "an encoding was expected")
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     if(this === latin1) { return encodeLatin1(text) }
+    if(this !== utf8) { return encodeUTF16(text, this === utf16Little) }
     size: Runtime.octets(text)
     Runtime.wrap(Runtime.part(text, 0, size, 0), size)
 }
 // A mark of the order of octets at the start is not part of the text.
 Encoding.decode: (source) => {
-    Runtime.require((this === utf8) || (this === latin1), "an encoding was expected")
+    Runtime.require(isEncoding(this), "an encoding was expected")
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     if(this === latin1) { return decodeLatin1(source) }
+    if(this !== utf8) { return decodeUTF16(source, this === utf16Little) }
     size: Runtime.extent(source)
     buffer: Runtime.buffer(source)
     scalars: scalarsIn(buffer, size)
@@ -252,6 +278,8 @@ Encoding.decode: (source) => {
 }
 Runtime.freeze(utf8)
 Runtime.freeze(latin1)
+Runtime.freeze(utf16Little)
+Runtime.freeze(utf16Big)
 Runtime.freeze(Encoding)
 
 // What `std:text` receives.
@@ -273,19 +301,8 @@ textRanges: {
         found: Runtime.newArray(Runtime.scalars(text))
         position: 0
         while(position < Runtime.octets(text)) {
-            span: Runtime.span(text, position)
-            scalar: Runtime.octet(text, position)
-            // The first octet of a longer scalar also says how many it has.
-            if(span == 2) { scalar = scalar - 192 }
-            if(span == 3) { scalar = scalar - 224 }
-            if(span == 4) { scalar = scalar - 240 }
-            next: position + 1
-            position = position + span
-            while(next < position) {
-                scalar = scalar * 64 + Runtime.octet(text, next) - 128
-                next = next + 1
-            }
-            Runtime.append(found, scalar)
+            Runtime.append(found, scalarValue(text, position))
+            position = position + Runtime.span(text, position)
         }
         found
     }

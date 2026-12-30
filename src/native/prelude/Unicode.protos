@@ -1,0 +1,108 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! UTF-16 conversion. This is a part of the prelude, which `Errors.protos` describes.
+
+// The numeric value of the valid UTF-8 scalar beginning at an octet of a String.
+scalarValue: (text, position) => {
+    width: Runtime.span(text, position)
+    point: Runtime.octet(text, position)
+    if(width > 1) {
+        mask: if(width == 2) { 32 } else { if(width == 3) { 16 } else { 8 } }
+        point = point % mask
+        index: 1
+        while(index < width) {
+            point = point * 64 + Runtime.octet(text, position + index) % 64
+            index = index + 1
+        }
+    }
+    point
+}
+
+encodeUTF16: (text, little) => {
+    size: Runtime.octets(text)
+    output: Runtime.blank(size * 2)
+    position: 0
+    put: (unit) => {
+        first: unit % 256
+        second: unit.div(256)
+        if(!little) { first = unit.div(256); second = unit % 256 }
+        Runtime.write(output, position, first)
+        Runtime.write(output, position + 1, second)
+        position = position + 2
+    }
+    index: 0
+    while(index < size) {
+        point: scalarValue(text, index)
+        index = index + Runtime.span(text, index)
+        if(point < 65536) {
+            put(point)
+        } else {
+            point = point - 65536
+            put(55296 + point.div(1024))
+            put(56320 + point % 1024)
+        }
+    }
+    Runtime.wrap(output, position)
+}
+
+decodeUTF16: (source, little) => {
+    size: Runtime.extent(source)
+    if(size % 2 != 0) { signal(EncodingError {}) }
+    input: Runtime.buffer(source)
+    unitAt: (index) => {
+        first: Runtime.octet(input, index)
+        second: Runtime.octet(input, index + 1)
+        if(little) { first + second * 256 } else { first * 256 + second }
+    }
+    output: Runtime.blank(size * 2)
+    position: 0
+    index: 0
+    count: 0
+    while(index < size) {
+        point: unitAt(index)
+        index = index + 2
+        // Consume one matching initial mark, and leave all other marks as text.
+        if((index != 2) || (point != 65279)) {
+            if((point >= 55296) && (point < 56320)) {
+                if(index == size) { signal(EncodingError {}) }
+                trailing: unitAt(index)
+                if((trailing < 56320) || (trailing >= 57344)) { signal(EncodingError {}) }
+                point = 65536 + (point - 55296) * 1024 + trailing - 56320
+                index = index + 2
+            } else {
+                if((point >= 56320) && (point < 57344)) { signal(EncodingError {}) }
+            }
+            if(point < 128) {
+                Runtime.write(output, position, point)
+                position = position + 1
+            } else {
+                divisor: 64
+                prefix: 192
+                if(point >= 2048) { divisor = 4096; prefix = 224 }
+                if(point >= 65536) { divisor = 262144; prefix = 240 }
+                Runtime.write(output, position, prefix + point.div(divisor))
+                position = position + 1
+                while(divisor > 1) {
+                    divisor = divisor.div(64)
+                    Runtime.write(output, position, 128 + point.div(divisor) % 64)
+                    position = position + 1
+                }
+            }
+            count = count + 1
+        }
+    }
+    Runtime.part(output, 0, position, count)
+}

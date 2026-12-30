@@ -16,8 +16,8 @@
 //! Arrays and Maps. This is a part of the prelude, which `Errors.protos` describes.
 
 Array.construct: () => {
-    Runtime.support(this === Array, "calling this value is not supported yet")
-    Runtime.arguments()
+    Runtime.require(delegates(this, Array), "this value cannot construct an Array")
+    Runtime.adopt(Runtime.arguments(), this)
 }
 Array.recognizes: (value) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")

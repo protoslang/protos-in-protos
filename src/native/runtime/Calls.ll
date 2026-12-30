@@ -105,7 +105,8 @@ done:
 
 ; The Closure that a call of `target` runs, or 0, and the object where it was found as a
 ; method, which is 0 when `target` runs itself. The names are those of the slots `call`
-; and `construct`. The site remembers the slot for objects with the same map.
+; and `construct`. What the standard `call` does is here, without running it. The site
+; remembers the slot for objects with the same map.
 define internal {i64, i64} @callable(ptr %site, i64 %target, ptr %call, ptr %construct) {
   %map = call ptr @map_of(i64 %target)
   %known_map = load ptr, ptr %site
@@ -119,8 +120,8 @@ define internal {i64, i64} @callable(ptr %site, i64 %target, ptr %call, ptr %con
 search:
   %place = call {i64, i64} @lookup(i64 %target, ptr %call)
   %caller = extractvalue {i64, i64} %place, 0
-  %absent = icmp eq i64 %caller, 0
-  br i1 %absent, label %standard, label %found
+  %inherited = icmp eq i64 %caller, ptrtoint (ptr @object to i64)
+  br i1 %inherited, label %standard, label %found
 standard:
   %kind = call i64 @kind_of(i64 %target)
   %is_closure = icmp eq i64 %kind, 1
@@ -358,6 +359,8 @@ padded:
 
 ; An Array with the arguments of a call in the order of the parameters of `code`. The last
 ; ones of `given` have the names in `labels`. Names are the same String when they are equal.
+; Code that forwards its arguments receives them as they are, and takes the names from
+; `@labels` before anything else.
 define internal i64 @arrange(ptr %code, i64 %given, ptr %labels) {
   %before = getelementptr i64, ptr %code, i64 -1
   %distance = load i64, ptr %before
@@ -369,10 +372,10 @@ reject:
   ret i64 0
 known:
   %forwards = icmp eq ptr %parameters, @forwarding
-  br i1 %forwards, label %limit, label %measure
-limit:
-  call void @stop(ptr @forward_message)
-  unreachable
+  br i1 %forwards, label %keep, label %measure
+keep:
+  store ptr %labels, ptr @labels
+  ret i64 %given
 measure:
   %count = load i64, ptr %parameters
   %first = getelementptr i64, ptr %parameters, i64 1

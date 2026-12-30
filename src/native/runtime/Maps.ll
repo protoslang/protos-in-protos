@@ -139,25 +139,33 @@ define internal i64 @new_table(ptr %map) {
   ret i64 %word
 }
 
-; A Map or an IdentityMap whose parent is `factory`, which is the standard object that
-; `standard` has as parent, or delegates to it.
+; A Map or an IdentityMap whose parent is `factory`.
 define internal i64 @child_table(i64 %factory, ptr %standard) {
-  %maker = load i64, ptr %standard
-  %fixed = icmp eq i64 %factory, %maker
-  br i1 %fixed, label %known, label %derived
-known:
-  %table = call i64 @new_table(ptr %standard)
+  %map = call ptr @collection_map(i64 %factory, ptr %standard)
+  %table = call i64 @new_table(ptr %map)
   ret i64 %table
-derived:
-  %map = call ptr @table_map_of(i64 %factory, ptr %standard)
-  %other = call i64 @new_table(ptr %map)
-  ret i64 %other
 }
 
-; The map of the tables without slots and with this parent. It is the sibling of the map
-; of its other children: no object delegates to both `Map` and `IdentityMap`, so there is
-; only one.
-define internal ptr @table_map_of(i64 %factory, ptr %standard) {
+; Changes the parent of a new Array or Bytes, which has no slots, to `factory`.
+define internal i64 @adopt(i64 %word, i64 %factory) {
+  %object = inttoptr i64 %word to ptr
+  %standard = load ptr, ptr %object
+  %map = call ptr @collection_map(i64 %factory, ptr %standard)
+  store ptr %map, ptr %object
+  ret i64 %word
+}
+
+; The map of the collections without slots and with the parent `factory`, which is the
+; standard object that `standard` has as parent, or delegates to it. Another map is the
+; sibling of that of the other children of `factory`: no object delegates to two of those
+; standard objects, so there is only one.
+define internal ptr @collection_map(i64 %factory, ptr %standard) {
+  %maker = load i64, ptr %standard
+  %fixed = icmp eq i64 %factory, %maker
+  br i1 %fixed, label %same, label %derived
+same:
+  ret ptr %standard
+derived:
   %children = call ptr @child_map(i64 %factory)
   %place = getelementptr %Map, ptr %children, i32 0, i32 5
   %known = load ptr, ptr %place

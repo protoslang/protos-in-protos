@@ -154,7 +154,8 @@ define internal i64 @blank(i64 %capacity) {
   ret i64 %word
 }
 
-; Copies the octets of `source` from `first` to `last` to the octet `position` of a buffer.
+; Copies the octets of `source` from `first` to `last` to the octet `position` of a buffer,
+; which can be `source`.
 define internal i64 @copy(i64 %buffer, i64 %position, i64 %source, i64 %first, i64 %last) {
   %target = inttoptr i64 %buffer to ptr
   %target_text = getelementptr %String, ptr %target, i32 1
@@ -166,7 +167,7 @@ define internal i64 @copy(i64 %buffer, i64 %position, i64 %source, i64 %first, i
   %end = call i64 @number_of(i64 %last)
   %from = getelementptr i8, ptr %text, i64 %start
   %count = sub i64 %end, %start
-  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %from, i64 %count, i1 false)
+  call void @llvm.memmove.p0.p0.i64(ptr %to, ptr %from, i64 %count, i1 false)
   ret i64 %buffer
 }
 

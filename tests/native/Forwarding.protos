@@ -1,0 +1,162 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// The standard `call` and `construct`, which give their arguments to what they run, with
+// their names. It must print the same directly in Protos and compiled to an executable.
+
+fails: (block) => print(Error.handle(() => { block(); "finished" }, (error) => "failed"))
+
+Point: { init: (x: 1, y: 2, z: x + y) => {
+    this.x: x
+    this.y: y
+    this.z: z
+} }
+show: (point) => {
+    print(point.parent() === Point)
+    print(point.x)
+    print(point.y)
+    print(point.z)
+}
+
+// ---- Names -------------------------------------------------------------------------
+
+show(Point())
+show(Point(5))
+show(Point(y: 7))
+show(Point(y: 7, x: 3))
+show(Point(4, z: 0))
+show(Point(...[8, 9], z: 1))
+show(Point.construct(z: 6))
+show(Point.call(z: 5, y: 4))
+fails(() => Point(w: 1))
+fails(() => Point(1, x: 2))
+fails(() => Object(value: 1))
+fails(() => 1(value: 1))
+fails(() => Array(value: 1))
+fails(() => Map(value: 1))
+
+// A failure does not leave its names to the next call.
+show(Point(6))
+
+many: { init: (a, b, c, d, e, f: 6, g: 7) => {
+    this.total: (((a * 10 + b) * 10 + c) * 10 + d) * 1000 + e * 100 + f * 10 + g
+} }
+print(many(1, 2, 3, 4, 5).total)
+print(many(1, 2, 3, 4, 5, g: 8).total)
+print(many(g: 1, f: 2, e: 3, d: 4, c: 5, b: 6, a: 7).total)
+print(many(1, 2, 3, 4, 5, 9, 9, 9).total)
+
+// The arguments run once and in order, and the defaults after them.
+log: ""
+note: (text, value) => { log = log + text; value }
+Noted: { init: (a: note("a", 1), b: note("b", 2), c: note("c", a + b)) => { this.sum: a + b + c } }
+print(Noted(c: note("3", 30), a: note("1", 10)).sum)
+print(log)
+
+// A rest parameter has no name in a call.
+Rest: { init: (first, ...others) => { this.first: first; this.count: others.size() } }
+print(Rest(1, 2, 3).count)
+print(Rest(first: 4).first)
+print(Rest(first: 4).count)
+fails(() => Rest(others: 1))
+
+// Another construction with names runs inside `init` and inside a default.
+Outer: { init: (inner: Point(y: 3), value) => {
+    this.sum: inner.z + Point(x: value).z
+} }
+print(Outer(value: 5).sum)
+Child: Point { init: (w: 9) => { super.init(z: w) } }
+print(Child(w: 8).z)
+print(Child().x)
+
+// ---- Copies of the standard methods -----------------------------------------------------
+
+Thing: { init: (value: 0) => { this.value: value } }
+Thing.make: Object.call
+Thing.build: Object.construct
+print(Thing.make(value: 4).value)
+print(Thing.make(5).value)
+print(Thing.build(value: 6).value)
+print(Thing.build().value)
+print(Thing.make(value: 4).parent() === Thing)
+print(Thing.alias("build", "produce").produce(value: 7).value)
+making: Thing.call
+print(making(value: 8).value)
+constructing: Thing.construct
+print(constructing(value: 9).value)
+copied: { call: Object.slotValue("call"); init: (value) => { this.value: value } }
+print(copied(value: 3).value)
+print(copied(2).value)
+composed: { ...Thing }
+print(composed.make(value: 1).value)
+
+// The standard `call` of a Closure runs it, also when it has another `call`.
+double: (number, times: 2) => number * times
+double.run: Object.call
+print(double.run(4))
+print(double.run(4, times: 3))
+print(double.run(times: 5, number: 4))
+running: double.call
+print(running(6))
+print(running(times: 1, number: 6))
+fails(() => double.run(other: 1))
+double.call: (number) => "mine"
+print(double(4))
+print(double.run(4))
+leaving: () => {
+    leave: (value) => { ^value }
+    leave.run: Object.call
+    leave.run(value: "left")
+    "stayed"
+}
+print(leaving())
+fails(() => 1.call())
+fails(() => "text".call())
+fails(() => null.call())
+print(Object.call().parent() === Object)
+
+// `construct` rejects a Closure before `init`.
+closed: () => 1
+closed.init: (value: 0) => { print("never") }
+fails(() => closed.construct())
+fails(() => closed.construct(value: 1))
+closed.construct: (value: 0) => { super.construct(value: value) }
+fails(() => closed.construct(value: 1))
+print(closed())
+
+// ---- Own methods -----------------------------------------------------------------------
+
+Factory: { construct: (a, b: 20) => a * 100 + b }
+print(Factory(b: 1, a: 2))
+print(Factory(3))
+fails(() => Factory(c: 1))
+Factory.call: (value) => value
+print(Factory(value: 5))
+Factory.call = 7
+fails(() => Factory(value: 5))
+Factory.removeSlot("call")
+print(Factory(4))
+Extended: Thing { construct: (first, second) => {
+    made: super.construct(value: first)
+    made.other: second
+    made
+} }
+extended: Extended(second: 2, first: 1)
+print(extended.value)
+print(extended.other)
+
+// `init` waits for a Future, while another Task constructs with names.
+Waiting: { init: (first, second) => { this.sum: first.value() + second } }
+print(Waiting(second: 1, first: (() => Point(z: 41).z).future()).sum)

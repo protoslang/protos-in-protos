@@ -45,6 +45,15 @@ Object.or: (block) => {
     requireChoice(this, Runtime.count() == 1)
     this || block()
 }
+// Only the block that runs has to be something that can be called.
+Object.ifNull: (block) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    if(this === null) { block() } else { this }
+}
+Object.ifNotNull: (block) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    if(this === null) { null } else { block(this) }
+}
 // The loops run the Closures themselves, and not their slots `call`.
 Object.whileTrue: (body) => {
     Runtime.require(Runtime.isClosure(this), "a Closure was expected")
@@ -74,11 +83,20 @@ Object.untilFalse: (condition) => {
     while(Runtime.run(condition)) { answer = Runtime.run(this) }
     answer
 }
-// The standard `call` sends this to anything that is not a Closure.
+// An ordinary call does this without sending `call`.
+Object.call: () => {
+    Runtime.forward()
+    if(Runtime.isClosure(this)) { return Runtime.execute(this) }
+    Runtime.require(Runtime.constructs(this), "this value cannot be called")
+    Runtime.pass(this, "construct")
+}
 Object.construct: () => {
+    Runtime.forward()
     Runtime.require(!Runtime.isClosure(this), "a Closure cannot construct")
     Runtime.require(Runtime.constructs(this), "this value cannot be called")
-    Runtime.initialize(this {})
+    made: this {}
+    Runtime.pass(made, "init")
+    made
 }
 Object.init: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
@@ -97,12 +115,17 @@ Object.freeze: () => {
     Runtime.freeze(this)
 }
 bytes: Runtime.bytes()
-// The standard objects do not have all their slots here.
-isStandard: (object) => {
-    (object === Object) || (object === Array) || (object === Map) || (object === String) ||
-        (object === Number) || (object === Range) || (object === InvertedRange) || (object === Error) ||
-        (object === IdentityMap) || (object === Encoding) || (object === bytes) || (object === Future) ||
-        (object === Path) || (object === Process)
+// The names of the slots of a standard object that it does not have here.
+lacking: (object) => {
+    if(object === Object) { return ["parallel"] }
+    if((object === Range) || (object === InvertedRange)) { return ["invert", "reverse"] }
+    if(object === Process) {
+        return ["environment", "stderr", "stderrEncoding", "stdin", "stdinEncoding", "stdout", "stdoutEncoding"]
+    }
+    []
+}
+requireComplete: (object) => {
+    Runtime.support(Runtime.length(lacking(object)) == 0, "the slots of a standard object are not supported yet")
 }
 // The number that identifies each name, by its String, and the String by the number. This
 // starts with those that the code has.
@@ -122,7 +145,11 @@ holds: (object, name) => {
     Runtime.require(Runtime.isString(name), "a String was expected")
     number: findName(name)
     found: (number !== null) && Runtime.holds(object, number)
-    Runtime.support(found || !isStandard(object), "this slot of a standard object is not supported yet")
+    if(!found) {
+        for(absent in lacking(object)) {
+            Runtime.support(name != absent, "this slot of a standard object is not supported yet")
+        }
+    }
     found
 }
 Object.hasSlot: (name) => {
@@ -161,7 +188,7 @@ sort: (texts) => {
 }
 Object.slotNames: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-    Runtime.support(!isStandard(this), "the slots of a standard object are not supported yet")
+    requireComplete(this)
     findName("")
     found: Runtime.slotNames(this)
     for(index, 0, Runtime.length(found)) { found[index] = names[found[index]] }
@@ -227,14 +254,14 @@ copyWithout: (object, left) => {
 Object.without: (name) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     Runtime.require(holds(this, name), "the object does not have this slot")
-    Runtime.support(!isStandard(this), "the slots of a standard object are not supported yet")
+    requireComplete(this)
     copyWithout(this, names[name])
 }
 Object.alias: (sourceName, aliasName) => {
     Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
     Runtime.require(Runtime.isString(aliasName), "a String was expected")
     Runtime.require(holds(this, sourceName), "the object does not have this slot")
-    Runtime.support(!isStandard(this), "the slots of a standard object are not supported yet")
+    requireComplete(this)
     Runtime.require(!holds(this, aliasName), "the slot already exists")
     copy: copyWithout(this, null)
     Runtime.addSlot(copy, newName(aliasName), Runtime.stored(this, names[sourceName]))

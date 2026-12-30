@@ -187,6 +187,7 @@
 @destination = internal global i64 0
 @carried = internal global i64 0
 @given = internal global ptr null
+@labels = internal global ptr null
 @signaler = internal global i64 0
 @failer = internal global i64 0
 @worker = internal global i64 0
@@ -230,7 +231,6 @@
 @bytes_message = private constant { %Failure, [21 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [21 x i8] c"a Bytes was expected\00" }
 @names_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [46 x i8] c"this function does not accept named arguments\00" }
 @label_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"a named argument has no parameter for it\00" }
-@forward_message = private constant { %Failure, [55 x i8] } { %Failure { i64 0 }, [55 x i8] c"constructing with named arguments is not supported yet\00" }
 @forwarding = private constant i64 0
 @failure_format = private constant [11 x i8] c"Error: %s\0A\00"
 !0 = !{!"branch_weights", i32 100000, i32 1}

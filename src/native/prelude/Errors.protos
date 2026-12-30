@@ -26,7 +26,8 @@
 //! the runtime, or a rule of `Compiler.protos`. `require` signals an Error unless its
 //! condition is true, and `support` ends the program. `count` is the number of arguments that
 //! the method received, and `arguments` is an Array with them.
-//! `initialize` sends `init` with the same arguments to an object, and answers the object.
+//! `forward` keeps the arguments of a method, with their names. Then `pass` sends a message to
+//! an object with them, and `execute` runs a Closure.
 //! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
 //! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
 //! `leave` continues to there. `holds` and `stored` find a slot by the number of its name,

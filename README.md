@@ -110,15 +110,16 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   messages of objects that a number answers, such as `parent`.
 - Strings, with `+`, `==`, `size`, `at`, `each` and `concat`.
 - Arrays, with `[...]` and `Array(...)`, `size`, `at`, `atPut` and
-  `each`, and also `a[i]` and `a[i] = value`.
+  `each`, and also `a[i]` and `a[i] = value`. An object that delegates to `Array`, or to the
+  prototype of Bytes, constructs with its own parent.
 - Maps, with `%{...}` and `Map()`, `size`, `at`, `atPut`, `containsKey`, `atIfAbsent`,
   `remove` and `each`, and also `m[k]` and `m[k] = value`. `IdentityMap()` has the same ones.
   The factory of `%{...}` is the one that the name `Map` finds when the program runs, also one
   hidden by a variable, a slot or a context, as long as its `call` and `construct` keep the
   standard behavior; `Map()` and a factory derived from `Map` construct with their own parent.
   The keys of a Map can have their own `hash` or `==`.
-- `Encoding.UTF8` and `Encoding.Latin1`, with `encode` and `decode`, and Bytes, with `size`,
-  `at`, `atPut`, `add`, `addRange` and `each`.
+- `Encoding.UTF8`, `Encoding.UTF16LE`, `Encoding.UTF16BE` and `Encoding.Latin1`, with `encode`
+  and `decode`, and Bytes, with `size`, `at`, `atPut`, `add`, `addRange`, `removeAt` and `each`.
 - `match(value) { ... }`, `caseOf`, and `match` of any value, with `Any`, `Capture`, and Arrays
   and Maps as matchers.
 - `freeze` of any object except a module.
@@ -127,6 +128,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   `untilFalse`. An object can define its own methods with these names, also by a computed
   name. The compiler can run written blocks in place for canonical Booleans and fresh
   predicate Closures; other receivers use ordinary dispatch when the selector can change.
+- `ifNull` and `ifNotNull` of any value.
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
@@ -148,7 +150,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
 - Default values, rest parameters, and spread in any call.
-- Named arguments, except to construct an object with the standard `construct`.
+- Named arguments, also to construct an object: the standard `call` and `construct` give them
+  to `init`, and keep doing it when they are copied to another object.
 - Closures anywhere, with the variables that they capture and slots of their own.
 - `^` and `return` in any function, also from the Closures inside it.
 - `import("./file.protos")` of the program's own files, also with cycles. All of them are in
@@ -174,7 +177,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. Other encodings, `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
+the library works only as far as its functions do. `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
 other standard messages, such as `parallel` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
@@ -189,9 +192,9 @@ What is missing also ends the program with a message when it runs, but no handle
 receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `print` of an object, a new
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
-`slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
-missing here, and a call of an object that delegates to `Array`. So does a wait for a
-Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
+`slotNames`, `alias` and `without` of `Object`, `Range`, `InvertedRange` and `Process`, which do
+not have all their slots here, and `hasSlot` of one of them for a missing slot. So does a wait
+for a Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
 other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB.
 
@@ -231,7 +234,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1208 pass, 255 have no support, 2 give another result, because they need `Vector` and
+Now 1263 pass, 200 have no support, 2 give another result, because they need `Vector` and
 `Matrix`, and 4 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in

@@ -216,7 +216,7 @@ runtimeFiles: [
 ]
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
-    "Collections.protos", "Futures.protos", "Strings.protos", "Ranges.protos", "Files.protos"
+    "Collections.protos", "Futures.protos", "Unicode.protos", "Strings.protos", "Ranges.protos", "Files.protos"
 ]
 
 joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
@@ -834,7 +834,7 @@ prefixOf: (function) => {
         }))
         return prefixWith(function, parameters)
     }
-    if(!function.acceptsNames && !function.forwards) { return " prefix i64 0" }
+    if(!function.acceptsNames && (function.forwarded === null)) { return " prefix i64 0" }
     if(function.acceptsNames) {
         named: Arrays.filter(function.parameters, (formal) => !formal.rest)
         parameters = newList("%Parameter", Arrays.map(named, (formal) => {
@@ -864,7 +864,8 @@ functionText: (function) => {
         for(index, 0, width) { accepted = [...accepted, numbered("i64 %a", index)] }
     }
     if(function.gathered !== null) {
-        stored: [numbered("  %arguments = alloca i64, i64 ", width)]
+        function.lines.replace(0, numbered("start:\n  %arguments = alloca i64, i64 ", width))
+        stored: []
         for(index, 0, width) {
             place: numbered("%place", index)
             stored = [
@@ -927,7 +928,7 @@ compileFunction: (global, closure, body) => {
         identity: null
         ending: null
         acceptsNames: !inPrelude
-        forwards: false
+        forwarded: null
         labels: null
     }
     functions.add(function)
@@ -1944,12 +1945,14 @@ countWord: (count, role) => Text.decimal(count * 2 + role)
 //     count  word with their number, for a function
 //     other  answers the word of the argument in a position after `words`
 //     labels global with the names of the last ones in `array`, or null
+//     forwarded what `forward` left when they are those of the current function, or null
 newArguments: (given, elements, number, following) => ({
     words: given
     array: elements
     count: number
     other: following
     labels: null
+    forwarded: null
 })
 
 absentWord: (index) => nullWord
@@ -1979,6 +1982,19 @@ codeOf: (closure) => result("load ptr, ptr " + field("%Closure", pointer(closure
 // Runs `code`, that of `closure`, with `this` and the home. `count` is the word with the
 // number of arguments and whether it is a method. Answers 0 when the Closure is left.
 run: (code, closure, receiver, home, count, given) => {
+    if(given.forwarded !== null) {
+        kept: given.forwarded
+        return choose(
+            kept.areNamed,
+            "i64",
+            () => {
+                named: inArray(kept.array)
+                named.labels = kept.labels
+                run(code, closure, receiver, home, count, named)
+            },
+            () => run(code, closure, receiver, home, count, newArguments([], null, given.count, given.other))
+        )
+    }
     if(given.labels !== null) {
         operands: "ptr " + code + ", i64 " + given.array + ", ptr " + given.labels
         arranged: inArray(continueWith(result("call i64 @arrange(" + operands + ")")))
@@ -2231,13 +2247,33 @@ primitives["acceptNames"] = (node) => {
 }
 primitives["received"] = (node) => result("call i64 @element(" + Text.join(operandsOf(node), ", ") + ")")
 
-// Sends `init` to a new object with all the arguments that this method received.
-primitives["initialize"] = (node) => {
-    current.forwards = true
+// This method gives the arguments that it receives to another one, with their names. This has
+// to run before anything else, because any other call with names changes `@labels`.
+primitives["forward"] = (node) => {
+    names: result("load ptr, ptr @labels")
+    emit("store ptr null, ptr @labels")
+    named: result("icmp ne ptr " + names + ", null")
     current.acceptsNames = false
-    object: compileNode(node.arguments[0])
-    compileSend(object, "init", newArguments([], null, "%count", receivedWord))
-    object
+    current.forwarded = {
+        labels: names
+        areNamed: named
+        array: choose(named, "i64", () => gather("@array_of", 0), () => nullWord)
+    }
+    nullWord
+}
+
+// The arguments that `forward` kept, for a method or for a function.
+forwarded: (count) => {
+    given: newArguments([], null, count, receivedWord)
+    given.forwarded = current.forwarded
+    given
+}
+primitives["pass"] = (node) => {
+    compileSend(compileNode(node.arguments[0]), node.arguments[1].value, forwarded("%count"))
+}
+primitives["execute"] = (node) => {
+    count: result("and i64 %count, -2")
+    continueWith(runFunction(compileNode(node.arguments[0]), count, forwarded(count)))
 }
 
 primitives["invokable"] = (node) => {
