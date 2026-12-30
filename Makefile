@@ -39,13 +39,13 @@ EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
 
 native:
 	mkdir -p target/native
-	$(PROTOS) src/NativeMain.protos $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
+	$(PROTOS) src/NativeMain.protos src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
 	opt -S -passes='default<O2>' $(EXECUTABLE).ll -o $(EXECUTABLE).opt.ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
 	cc $(EXECUTABLE).o -lgc -lgmp -o $(EXECUTABLE)
 
 test:
-	$(PROTOS) test --project .
+	$(PROTOS) test --project . --fixtures src/native
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
 # Each test prints a line when it passes, and the last line says that all of them did.
@@ -53,7 +53,7 @@ test-native: test-native-rejected test-native-same test-native-errors test-nativ
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
-	@$(PROTOS) test --project . --file tests/NativeTest.protos
+	@$(PROTOS) test --project . --fixtures src/native --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
 test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeStructure NativeValues NativeIntegers NativeFloats NativeFractions NativeComplexes NativeFutures NativeContexts)
@@ -129,11 +129,11 @@ test-native-library:
 # the compiler itself and for a program that does not import the Standard Library.
 test-native-self:
 	@$(MAKE) -s native PROGRAM=src/NativeMain.protos
-	@target/native/NativeMain src/NativeMain.protos target/native/NativeMain.self.ll $(LIBRARY)
+	@target/native/NativeMain src/native src/NativeMain.protos target/native/NativeMain.self.ll $(LIBRARY)
 	@cmp target/native/NativeMain.ll target/native/NativeMain.self.ll
 	@echo "passed: src/NativeMain.protos"
 	@$(MAKE) -s native PROGRAM=benchmarks/native/Fibonacci.protos LIBRARY=
-	@target/native/NativeMain benchmarks/native/Fibonacci.protos target/native/Fibonacci.self.ll
+	@target/native/NativeMain src/native benchmarks/native/Fibonacci.protos target/native/Fibonacci.self.ll
 	@cmp target/native/Fibonacci.ll target/native/Fibonacci.self.ll
 	@echo "passed: benchmarks/native/Fibonacci.protos"
 
@@ -199,7 +199,7 @@ test-conformance-native-file-%:
 	@mkdir -p $(SUITES)/$* $(SUITES)/library/suites/$*
 	@echo 'this.tests: import("../../conformance/$(subst +,/,$*).protos").tests' > $(SUITES)/library/suites/$*/module.protos
 	@sed 's|suites/SUITE|suites/$*|' tests/conformance/Native.protos > $(SUITES)/$*/Main.protos
-	@cd $(SUITES)/$* && if { ../../NativeMain Main.protos Main.ll ../library && \
+	@cd $(SUITES)/$* && if { ../../NativeMain "$(abspath src/native)" Main.protos Main.ll ../library && \
 		opt -S -passes='default<O2>' Main.ll -o Main.opt.ll && \
 		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && cc Main.o -lgc -lgmp -o Main && \
 		timeout 10 ./Main > names; } > log 2>&1; then \

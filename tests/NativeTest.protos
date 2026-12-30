@@ -16,15 +16,30 @@
 
 // What native code rejects. `make test-native` runs what it supports.
 
-Test: import("std:test/test")
+StandardTest: import("std:test/test")
 Assertions: import("std:test/assertions")
+Files: import("std:io/files")
 Text: import("std:text")
 Native: import("../src/native/Compiler.protos")
 Specifiers: import("../src/frontend/Specifiers.protos")
 Closures: import("../src/closures/Compiler.protos")
 
+// The directory `src/native`, which `--fixtures` gives to each test.
+filesystem: null
+
+Test: (name, body) => StandardTest(name, (environment) => {
+    filesystem = environment.filesystem
+    body()
+})
+
 // Compiles a program whose files are those of a Map.
-compile: (files) => Native.compile("program.protos", (owner, path) => files.atIfAbsent(path, () => null))
+compile: (files) => Native.compile("program.protos", (owner, path) => {
+    if(owner == "native") {
+        Files.readAllText(filesystem, Path.relative().child(path), Encoding.UTF8).value()
+    } else {
+        files.atIfAbsent(path, () => null)
+    }
+})
 
 rejectsFiles: (files, reason) => {
     error: Assertions.signals(Native.Unsupported, () => compile(files))
