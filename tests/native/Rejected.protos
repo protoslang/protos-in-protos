@@ -20,9 +20,9 @@ StandardTest: import("std:test/test")
 Assertions: import("std:test/assertions")
 Files: import("std:io/files")
 Text: import("std:text")
-Native: import("../src/native/Compiler.protos")
-Specifiers: import("../src/frontend/Specifiers.protos")
-Closures: import("../src/closures/Compiler.protos")
+Native: import("../../src/native/Compiler.protos")
+Specifiers: import("../../src/frontend/Specifiers.protos")
+Closures: import("../../src/closures/Compiler.protos")
 
 // The directory `src/native`, which `--fixtures` gives to each test.
 filesystem: null

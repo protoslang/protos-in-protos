@@ -53,20 +53,20 @@ test-native: test-native-rejected test-native-same test-native-errors test-nativ
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
-	@$(PROTOS) test --project . --fixtures src/native --file tests/NativeTest.protos
+	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeStructure NativeValues NativeIntegers NativeFloats NativeFractions NativeComplexes NativeFutures NativeContexts)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Maps Construction Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Contexts)
 
 test-native-same-%:
-	@$(MAKE) -s native PROGRAM=tests/$*.protos
-	@$(PROTOS) tests/$*.protos > target/native/$*.direct
+	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
+	@$(PROTOS) tests/native/$*.protos > target/native/$*.direct
 	@target/native/$* > target/native/$*.compiled
 	@cmp target/native/$*.direct target/native/$*.compiled
-	@echo "passed: tests/$*.protos"
+	@echo "passed: tests/native/$*.protos"
 
 # Each line of the file has the message of an Error and the program that it must end.
-ERRORS = tests/NativeErrors.txt
+ERRORS = tests/native/Errors.txt
 
 test-native-errors: $(addprefix test-native-error-,$(shell seq $$(wc -l < $(ERRORS))))
 
@@ -82,48 +82,48 @@ test-native-error-%:
 # create many objects, Strings and Arrays must finish with 16 MB for them. Every function
 # takes as many arguments as the longest call, so the prelude must not have one with three.
 test-native-limits:
-	@$(MAKE) -s native PROGRAM=tests/NativeOverflow.protos
-	@grep -q '^@width = internal constant i64 2$$' target/native/NativeOverflow.ll
-	@! target/native/NativeOverflow > target/native/overflow 2> target/native/overflow.message
-	@echo 4611686018427387904 | cmp - target/native/overflow
-	@echo "Error: an Integer of more than 2147483647 bits is not supported yet" | cmp - target/native/overflow.message
-	@echo "passed: tests/NativeOverflow.protos"
-	@$(MAKE) -s native PROGRAM=tests/NativeMemory.protos
-	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
-	@printf '1000\n999\n1000000\n' | cmp - target/native/memory
-	@echo "passed: tests/NativeMemory.protos"
-	@$(MAKE) -s native PROGRAM=tests/NativeTexts.protos
-	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTexts > target/native/texts
-	@printf '1000\n999\nétext\n' | cmp - target/native/texts
-	@echo "passed: tests/NativeTexts.protos"
-	@$(MAKE) -s native PROGRAM=tests/NativeTasks.protos
-	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeTasks > target/native/tasks
-	@printf '500\n100000\n' | cmp - target/native/tasks
-	@echo "passed: tests/NativeTasks.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/Overflow.protos
+	@grep -q '^@width = internal constant i64 2$$' target/native/Overflow.ll
+	@! target/native/Overflow > target/native/Overflow.printed 2> target/native/Overflow.message
+	@echo 4611686018427387904 | cmp - target/native/Overflow.printed
+	@echo "Error: an Integer of more than 2147483647 bits is not supported yet" | cmp - target/native/Overflow.message
+	@echo "passed: tests/native/Overflow.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/Memory.protos
+	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/Memory > target/native/Memory.printed
+	@printf '1000\n999\n1000000\n' | cmp - target/native/Memory.printed
+	@echo "passed: tests/native/Memory.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/Texts.protos
+	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/Texts > target/native/Texts.printed
+	@printf '1000\n999\nétext\n' | cmp - target/native/Texts.printed
+	@echo "passed: tests/native/Texts.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/Tasks.protos
+	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/Tasks > target/native/Tasks.printed
+	@printf '500\n100000\n' | cmp - target/native/Tasks.printed
+	@echo "passed: tests/native/Tasks.protos"
 
 # The same for programs that import the Standard Library, and what it has without support
 # must end the program with a message, only when it runs.
 test-native-library:
-	@$(MAKE) -s test-native-same-NativeLibrary
-	@$(MAKE) -s test-native-same-NativeParser
+	@$(MAKE) -s test-native-same-Library
+	@$(MAKE) -s test-native-same-Parser
 	@mkdir -p target/native/literals
-	@cp tests/NativeLiterals.protos src/frontend/Canonicalizer.protos target/native/literals
-	@$(MAKE) -s native PROGRAM=target/native/literals/NativeLiterals.protos
-	@$(PROTOS) target/native/literals/NativeLiterals.protos > target/native/NativeLiterals.direct
-	@target/native/NativeLiterals > target/native/NativeLiterals.compiled
-	@cmp target/native/NativeLiterals.direct target/native/NativeLiterals.compiled
-	@echo "passed: tests/NativeLiterals.protos"
-	@$(MAKE) -s native PROGRAM=tests/NativeParallel.protos
-	@! target/native/NativeParallel > target/native/parallel 2> target/native/parallel.message
-	@echo before | cmp - target/native/parallel
-	@echo "Error: the message parallel is not supported yet" | cmp - target/native/parallel.message
-	@echo "passed: tests/NativeParallel.protos"
-	@$(MAKE) -s native PROGRAM=tests/NativeFiles.protos
-	@$(MAKE) -s test-native-files-direct RUN_NATIVE_FILES="$(PROTOS) tests/NativeFiles.protos"
-	@$(MAKE) -s test-native-files-compiled RUN_NATIVE_FILES=target/native/NativeFiles
+	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
+	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos
+	@$(PROTOS) target/native/literals/Literals.protos > target/native/Literals.direct
+	@target/native/Literals > target/native/Literals.compiled
+	@cmp target/native/Literals.direct target/native/Literals.compiled
+	@echo "passed: tests/native/Literals.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/Parallel.protos
+	@! target/native/Parallel > target/native/Parallel.printed 2> target/native/Parallel.message
+	@echo before | cmp - target/native/Parallel.printed
+	@echo "Error: the message parallel is not supported yet" | cmp - target/native/Parallel.message
+	@echo "passed: tests/native/Parallel.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/Files.protos
+	@$(MAKE) -s test-native-files-direct RUN_NATIVE_FILES="$(PROTOS) tests/native/Files.protos"
+	@$(MAKE) -s test-native-files-compiled RUN_NATIVE_FILES=target/native/Files
 	@diff -r --no-dereference target/native/files-direct target/native/files-compiled
 	@cmp target/native/files-direct.output target/native/files-compiled.output
-	@echo "passed: tests/NativeFiles.protos"
+	@echo "passed: tests/native/Files.protos"
 
 # The executable of the compiler must give the same LLVM IR as the compiler on Protos, for
 # the compiler itself and for a program that does not import the Standard Library.

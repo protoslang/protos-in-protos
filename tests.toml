@@ -1,4 +1,4 @@
 test-manifest-version = 1
 
 [groups]
-default = ["tests/ProgramTest.protos", "tests/NativeTest.protos"]
+default = ["tests/ProgramTest.protos", "tests/native/Rejected.protos"]

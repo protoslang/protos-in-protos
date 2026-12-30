@@ -13,14 +13,14 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! A module with state, for `NativeModules.protos`.
+//! Fails the first time that it runs, for `Modules.protos`.
 
-count: 0
-increment: () => {
-    count = count + 1
-    count
-}
-current: () => count
-itself: () => this
-Pair: { init: (a, b) => { this.first: a; this.second: b } }
-size: 7
+Counter: import("./Counter.protos")
+Log: import("./Log.protos")
+
+attempt: Log.next()
+change: () => { attempt = attempt + 10 }
+read: () => attempt
+Log.keep(this)
+if(attempt == 1) { fail() }
+finished: true

@@ -13,9 +13,9 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Imports the program that imports it, for `NativeModules.protos`.
+//! Imports the program that imports it, for `Modules.protos`.
 
-Program: import("../NativeModules.protos")
+Program: import("../Modules.protos")
 Partner: import("./inner/Partner.protos")
 
 early: Program.before
