@@ -13,8 +13,9 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-// It must print the first Integer and end with an Error: the second has 64 bits.
+// It must print the first Integer and end with a message: the second has too many bits, and no
+// handler receives that.
 
-double: (n) => n * 2
-print(double(2305843009213693951))
-print(double(2305843009213693952))
+shifted: (count) => 1 << count
+print(shifted(62))
+Error.handle(() => print(shifted(2147483648)), (error) => print("handled"))

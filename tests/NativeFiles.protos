@@ -104,7 +104,7 @@ check("its messages", file.hasSlot("read") && file.hasSlot("close") && !file.has
 check("read", Encoding.UTF8.decode(file.read(5).value()), "first")
 check("read the rest", Encoding.UTF8.decode(file.read(100).value()), " ñ\n")
 check("the end", file.read(100).value(), null)
-for(wrong in [0, -1, "1", null, 2147483648]) { fails("a wrong size", "InvalidIOArgument", () => file.read(wrong).value()) }
+for(wrong in [0, -1, "1", null, 2147483648, 4611686018427387904, 18446744073709551617]) { fails("a wrong size", "InvalidIOArgument", () => file.read(wrong).value()) }
 fails("read of another object", "Error", () => { other: { read: file.read }; other.read(1) })
 fails("write is missing", "SlotNotFound", () => file.write(utf8("a")))
 check("close", file.close().value() === file, true)

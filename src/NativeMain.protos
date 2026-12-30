@@ -21,7 +21,7 @@
 //! `library` is the directory of the Standard Library, for programs that import it. A
 //! distribution of Protos has it in `protos/lib`.
 //!
-//! `llc` and `cc` make an executable of it, as `make native` does.
+//! `opt`, `llc` and `cc` make an executable of it, as `make native` does.
 
 Text: import("std:text")
 HostFiles: import("std:io/host_files")

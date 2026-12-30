@@ -40,8 +40,9 @@ EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
 native:
 	mkdir -p target/native
 	$(PROTOS) src/NativeMain.protos $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
-	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).ll -o $(EXECUTABLE).o
-	cc $(EXECUTABLE).o -lgc -o $(EXECUTABLE)
+	opt -S -passes='default<O2>' $(EXECUTABLE).ll -o $(EXECUTABLE).opt.ll
+	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
+	cc $(EXECUTABLE).o -lgc -lgmp -o $(EXECUTABLE)
 
 test:
 	$(PROTOS) test --project .
@@ -55,7 +56,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --file tests/NativeTest.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeStructure NativeValues NativeFutures NativeContexts)
+test-native-same: $(addprefix test-native-same-,Native NativeObjects NativeCollections NativeShadowing NativeControl NativeMaps NativeConstruction NativeModules NativeReflection NativeStructure NativeValues NativeIntegers NativeFutures NativeContexts)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/$*.protos
@@ -77,14 +78,15 @@ test-native-error-%:
 	@echo "Error: $$(sed -n '$*p' $(ERRORS) | cut -d '|' -f 1)" | cmp - target/native/Error$*.message
 	@echo "passed: line $* of $(ERRORS)"
 
-# An Integer that does not fit must end the program with an Error, and programs that
+# A nonzero Integer with too many bits must end the program with a message, and programs that
 # create many objects, Strings and Arrays must finish with 16 MB for them. Every function
 # takes as many arguments as the longest call, so the prelude must not have one with three.
 test-native-limits:
 	@$(MAKE) -s native PROGRAM=tests/NativeOverflow.protos
 	@grep -q '^@width = internal constant i64 2$$' target/native/NativeOverflow.ll
 	@! target/native/NativeOverflow > target/native/overflow 2> target/native/overflow.message
-	@echo 4611686018427387902 | cmp - target/native/overflow
+	@echo 4611686018427387904 | cmp - target/native/overflow
+	@echo "Error: an Integer of more than 2147483647 bits is not supported yet" | cmp - target/native/overflow.message
 	@echo "passed: tests/NativeOverflow.protos"
 	@$(MAKE) -s native PROGRAM=tests/NativeMemory.protos
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/NativeMemory > target/native/memory
@@ -198,7 +200,8 @@ test-conformance-native-file-%:
 	@echo 'this.tests: import("../../conformance/$(subst +,/,$*).protos").tests' > $(SUITES)/library/suites/$*/module.protos
 	@sed 's|suites/SUITE|suites/$*|' tests/conformance/Native.protos > $(SUITES)/$*/Main.protos
 	@cd $(SUITES)/$* && if { ../../NativeMain Main.protos Main.ll ../library && \
-		llc -O2 -relocation-model=pic -filetype=obj Main.ll -o Main.o && cc Main.o -lgc -o Main && \
+		opt -S -passes='default<O2>' Main.ll -o Main.opt.ll && \
+		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && cc Main.o -lgc -lgmp -o Main && \
 		timeout 10 ./Main > names; } > log 2>&1; then \
 		number=0; while IFS= read -r name; do \
 			printed=$$(timeout 10 ./Main $$number 2>&1 < /dev/null | tail -n 1); \

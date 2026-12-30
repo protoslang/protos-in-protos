@@ -16,7 +16,7 @@
 //! The standard objects that every native program has, written in Protos. They are
 //! compiled with the program, and run before it.
 //!
-//! `Object`, `Context`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
+//! `Object`, `Context`, `Number`, `Integer`, `SmallInteger`, `BigInteger`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
 //! `Future`, `Path`, `Process`, the prototype of Bytes and those of Errors exist already,
 //! without slots. Here, `Runtime` is not an object: each of its messages is a function of
 //! `Runtime.protos`, or a rule of `Compiler.protos`. `require` signals an Error unless its
@@ -31,7 +31,11 @@
 //! the runtime the functions that it calls. `attach` gives an object a record that no program
 //! can see, which `attached` answers, or null. `named` gives a method more parameters than two,
 //! which a call can name: it answers an Array, where `received` reads each one and `isLeft`
-//! tells the absent ones. `acceptNames` does it for the parameters of the method.
+//! tells the absent ones. `acceptNames` does it for the parameters of the method. `define`
+//! creates a slot whose name is not that of a variable. `isSmall` is whether a value is an
+//! Integer of up to 63 bits, the only ones that the functions of `Runtime.protos` accept, except
+//! those that work with any two Integers: `add`, `subtract`, `multiply`, `divide`, `remainder`,
+//! `bitAnd`, `bitOr`, `bitXor`, and `compare`, whose answer has the order of the two with 0.
 //!
 //! The variables of this module are not visible in the program. The failures of the
 //! language call `signal`. An operator with a wrong first operand signals
@@ -194,7 +198,8 @@ text: """
     // The standard objects do not have all their slots here.
     isStandard: (object) => {
         (object === Object) || (object === Array) || (object === Map) || (object === String) ||
-            (object === Integer) || (object === Range) || (object === InvertedRange) || (object === Error) ||
+            (object === Number) || (object === Integer) || (object === SmallInteger) || (object === BigInteger) ||
+            (object === Range) || (object === InvertedRange) || (object === Error) ||
             (object === IdentityMap) || (object === Encoding) || (object === bytes) || (object === Future) ||
             (object === Path) || (object === Process)
     }
@@ -359,7 +364,76 @@ text: """
         Runtime.require(this === Integer, "only the prototype recognizes its values")
         Runtime.isInteger(value)
     }
+
+    // The code of a program does an operation in place when its operands and its result have up
+    // to 63 bits. The others come to these methods, also with a wrong operand.
+    operation: (calculate) => (other) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(Runtime.isInteger(this) && Runtime.isInteger(other), "an Integer was expected")
+        calculate(this, other)
+    }
+    division: (calculate) => operation((dividend, divisor) => {
+        Runtime.require(divisor != 0, "the divisor is zero")
+        calculate(dividend, divisor)
+    })
+    shift: (calculate) => operation((number, count) => {
+        Runtime.require(count >= 0, "the count of a shift is negative")
+        calculate(number, count)
+    })
+    Runtime.define(Number, "<", operation((first, second) => Runtime.compare(first, second) < 0))
+    Runtime.define(Number, "<=", operation((first, second) => Runtime.compare(first, second) <= 0))
+    Runtime.define(Number, ">", operation((first, second) => Runtime.compare(first, second) > 0))
+    Runtime.define(Number, ">=", operation((first, second) => Runtime.compare(first, second) >= 0))
+    Runtime.define(Integer, "+", operation((first, second) => Runtime.add(first, second)))
+    Runtime.define(Integer, "-", operation((first, second) => Runtime.subtract(first, second)))
+    Runtime.define(Integer, "*", operation((first, second) => Runtime.multiply(first, second)))
+    remainder: division((dividend, divisor) => Runtime.remainder(dividend, divisor))
+    Integer.div: division((dividend, divisor) => Runtime.divide(dividend, divisor))
+    Integer.mod: remainder
+    Runtime.define(Integer, "%", remainder)
+    Integer.negated: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(Runtime.isInteger(this), "an Integer was expected")
+        0 - this
+    }
+    Integer.bitAnd: operation((first, second) => Runtime.bitAnd(first, second))
+    Integer.bitOr: operation((first, second) => Runtime.bitOr(first, second))
+    Integer.bitXor: operation((first, second) => Runtime.bitXor(first, second))
+    Integer.bitNot: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(Runtime.isInteger(this), "an Integer was expected")
+        -1 - this
+    }
+    // GMP ends the process when a number is too large, so the count is checked before.
+    Integer.shiftLeft: shift((number, count) => {
+        if(number == 0) {
+            0
+        } else {
+            Runtime.support(count <= 2147483647, "an Integer of more than 2147483647 bits is not supported yet")
+            Runtime.shiftLeft(number, count)
+        }
+    })
+    Integer.shiftRight: shift((number, count) => {
+        if(Runtime.isSmall(count)) {
+            Runtime.shiftRight(number, count)
+        } else {
+            if(number < 0) { -1 } else { 0 }
+        }
+    })
+    SmallInteger.recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(this === SmallInteger, "only the prototype recognizes its values")
+        Runtime.isInteger(value) && (Runtime.parent(value) === SmallInteger)
+    }
+    BigInteger.recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(this === BigInteger, "only the prototype recognizes its values")
+        Runtime.isInteger(value) && (Runtime.parent(value) === BigInteger)
+    }
+    Runtime.freeze(Number)
     Runtime.freeze(Integer)
+    Runtime.freeze(SmallInteger)
+    Runtime.freeze(BigInteger)
 
     Array.construct: () => {
         Runtime.support(this === Array, "calling this value is not supported yet")
@@ -818,7 +892,7 @@ text: """
     }
     Runtime.freeze(String)
 
-    isOctet: (value) => Runtime.isInteger(value) && (0 <= value) && (value <= 255)
+    isOctet: (value) => Runtime.isSmall(value) && (0 <= value) && (value <= 255)
     // Gives a Bytes place for `wanted` octets, at least twice as much as before when it grows.
     reserve: (target, wanted) => {
         buffer: Runtime.buffer(target)
@@ -1169,7 +1243,7 @@ text: """
     }
     readFile: (maximum) => {
         record: fileOf(this)
-        if(!Runtime.isInteger(maximum) || (maximum < 1) || (maximum > 2147483647)) {
+        if(!Runtime.isSmall(maximum) || (maximum < 1) || (maximum > 2147483647)) {
             return failed(InvalidIOArgument)
         }
         if(record.number < 0) { return failed(IOLifecycleError) }

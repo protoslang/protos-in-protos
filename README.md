@@ -62,7 +62,7 @@ Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, Paths an
 written in Protos and compiled with the program.
 
 ```text
-source -> std:source/parser -> canonicalize -> LLVM IR -> llc, cc -> executable
+source -> std:source/parser -> canonicalize -> LLVM IR -> opt -> llc -> cc -> executable
 ```
 
 The compiler compiles itself. The executable that results runs without Protos and gives
@@ -91,12 +91,18 @@ needs it.
 
 `LIBRARY` is only for programs that import the Standard Library.
 
-It needs `llc`, of LLVM, `cc`, and the Boehm collector, `libgc` with its development
-files, which manages the memory of the program. The programs are for Linux on x86-64. Only a
-part of Protos works:
+It needs `opt` and `llc`, of LLVM, `cc`, the Boehm collector, `libgc`, which manages the
+memory of the program, and GMP, `libgmp`, for its large Integers, both with their development
+files. The programs are for Linux on x86-64. The build keeps the original `.ll` for
+self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM's
+`default<O2>` pipeline before generating the object file. Only a part of Protos works:
 
-- Integers of up to 63 bits with `+`, `-`, `*`, `div`, `%` and comparisons, Booleans and
-  `null`.
+- Integers of any size, with `+`, `-`, `*`, `div`, `mod`, `%`, `negated`, comparisons, `bitAnd`,
+  `bitOr`, `bitXor`, `bitNot`, `shiftLeft` and `shiftRight`, Booleans and `null`. Those of up to
+  63 bits need no memory. Objects can have slots with the names of these messages, except the
+  comparisons.
+- `Number`, `Integer`, `SmallInteger` and `BigInteger`, and the messages of objects that a
+  number answers, such as `parent`.
 - Strings, with `+`, `==`, `size`, `at`, `each` and `concat`.
 - Arrays, with `[...]` and `Array(...)`, `size`, `at`, `atPut` and
   `each`, and also `a[i]` and `a[i] = value`.
@@ -126,7 +132,8 @@ part of Protos works:
   the slots of its context. A function or a module that does not use `context` keeps its
   variables at fixed positions.
 - `(a, b): source`, which creates several variables from the first elements of an Array.
-- `recognizes` of `Array`, `Integer` and `String`, and `Integer(...)` of an Integer.
+- `recognizes` of `Array`, `Integer`, `SmallInteger`, `BigInteger` and `String`, and
+  `Integer(...)` of an Integer.
 - Messages, `this`, `super`, and methods read as values.
 - `Point(1, 2)`, which creates an object with `init`, and `construct`, which can change that.
 - Default values, rest parameters, and spread in any call.
@@ -155,7 +162,7 @@ part of Protos works:
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. Larger Integers, other encodings, other numbers, their
+the library works only as far as its functions do. Other encodings, other numbers, their
 conversion to text, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
@@ -169,12 +176,12 @@ The program can handle the failures of the language, such as a slot that does no
 An Error that nothing handles ends the program with a message, after its cleanups.
 
 What is missing also ends the program with a message when it runs, but no handler
-receives it and no cleanup runs: an Integer that does not fit, `print` of an object, a new
+receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `print` of an object, a new
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 `slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
-missing here, a new slot with a computed name that is that of a message that runs in place, a call
-of an object that delegates to `Array`, and `init` of an Integer. So does a key of a Map
+missing here, a new slot with a computed name that is that of a message that runs in place, and a call
+of an object that delegates to `Array`. So does a key of a Map
 with its own `hash`, a wait for a Task that can never end, `open` of a Path with several
 components, `hostPaths.resolve`, and the other operations of files, such as `entries`,
 `remove`, `replace`, `seek` or `size`. A recursion that is too deep

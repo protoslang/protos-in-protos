@@ -40,8 +40,6 @@ tests: [
     Test("rejects values that it does not have", () => {
         rejects("1.5", "a number that is not an Integer")
         rejects("1e2", "a number that is not an Integer")
-        rejects("4611686018427387904", "an Integer of more than 63 bits")
-        rejects("0x4000_0000_0000_0000", "an Integer of more than 63 bits")
     }),
     Test("rejects names that the program does not create", () => {
         rejects("missing", "the name missing")
@@ -145,9 +143,8 @@ tests: [
     Test("rejects slots with the names of messages that run in place", () => {
         rejects("a: { not: () => 1 }", "a slot with the name not")
         rejects("a: {}; a.ifTrue: 1", "a slot with the name ifTrue")
-        rejects("a: { div: 1 }", "a slot with the name div")
-        rejects("div: 1", "a slot with the name div")
-        rejects("f: () => { context; div: 1 }", "a slot with the name div")
+        rejects("not: 1", "a slot with the name not")
+        rejects("f: () => { context; not: 1 }", "a slot with the name not")
         rejects("a: { (b, not): [1, 2] }", "a slot with the name not")
     }),
     Test("rejects an assignment to a register or a slot", () => {
@@ -162,9 +159,7 @@ tests: [
         rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")
         rejects("f: (a: b, b: 1) => a", "the name b")
         rejects("print(...[1])", "Spread")
-        rejects("7.div(...[1])", "Spread")
         rejects("print(value: 1)", "Named")
-        rejects("7.div(by: 1)", "Named")
         rejects("Encoding.UTF16", "the slot UTF16")
         rejects("^ 1", "^ outside a function")
         rejects("if(true) { ^ 1 }", "^ outside a function")
