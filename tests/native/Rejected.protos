@@ -166,6 +166,10 @@ tests: [
         rejects("f: () => { context; not: 1 }", "a slot with the name not")
         rejects("a: { (b, not): [1, 2] }", "a slot with the name not")
     }),
+    Test("accepts slots with the names of comparisons", () => {
+        source: "a: {}; a.createSlot(\"==\", (b) => true); a.createSlot(\"<\", (b) => true)"
+        Assertions.require(String.recognizes(compile(%{ "program.protos": source })))
+    }),
     Test("rejects an assignment to a register or a slot", () => {
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
     }),

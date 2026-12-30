@@ -13,7 +13,7 @@
 ; Software distributed under the License is distributed on an "AS IS" basis,
 ; WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 ; the specific language governing rights and limitations under the License.
-; `+` of Strings, and when two values are identical or equal.
+; `+` of Strings, `==`, and when two values are identical or equal.
 
 ; What `+` answers when its operands are not two Integers in words. It receives the same as
 ; `@operate`. The optimizer inlines it in the functions that join Strings, which is frequent,
@@ -224,36 +224,36 @@ reject:
   ret i64 0
 }
 
-; The answer of `==`, or 0 when it fails.
-define internal i64 @equal(i64 %left, i64 %right) {
+; What `==` answers when its operands are not two Integers in words, or 0 when it fails. It
+; receives the same as `@operate`. An object with the standard `==` is equal only to itself.
+define internal i64 @equal(ptr %site, i64 %left, i64 %right, ptr %name, i64 %count) {
   %text = call i1 @is_string(i64 %left)
   br i1 %text, label %compare, label %other
 other:
   %number = call i1 @is_number(i64 %left)
-  br i1 %number, label %compare, label %chain
-chain:
-  ; What delegates to `Number` without being a number has no `==`.
-  %word = phi i64 [ %left, %other ], [ %parent, %up ]
-  %numeric = icmp eq i64 %word, ptrtoint (ptr @number to i64)
-  br i1 %numeric, label %reject, label %up
-reject:
-  call void @fail(ptr @number_message)
-  ret i64 0
-up:
-  %map = call ptr @map_of(i64 %word)
-  %parent = load i64, ptr %map
-  %root = icmp eq i64 %parent, 0
-  br i1 %root, label %path, label %chain
-path:
-  %key = call i64 @path_key(i64 %left)
-  %failed = icmp eq i64 %key, 0
-  br i1 %failed, label %leave, label %compare
-leave:
-  ret i64 0
+  br i1 %number, label %compare, label %object
 compare:
   %same = call i1 @same_key(i64 %left, i64 %right, ptr @table_map)
   %answer = select i1 %same, i64 ptrtoint (ptr @true to i64), i64 ptrtoint (ptr @false to i64)
   ret i64 %answer
+object:
+  %pair = call {i64, i64} @method(ptr %site, i64 %left, ptr %name)
+  %method = extractvalue {i64, i64} %pair, 0
+  %failed = icmp eq i64 %method, 0
+  br i1 %failed, label %leave, label %found
+leave:
+  ret i64 0
+found:
+  %owner = extractvalue {i64, i64} %pair, 1
+  %standard = icmp eq i64 %owner, ptrtoint (ptr @object to i64)
+  br i1 %standard, label %identity, label %send
+identity:
+  %itself = icmp eq i64 %left, %right
+  %known = select i1 %itself, i64 ptrtoint (ptr @true to i64), i64 ptrtoint (ptr @false to i64)
+  ret i64 %known
+send:
+  %sent = call coldcc i64 @operate(ptr %site, i64 %left, i64 %right, ptr %name, i64 %count)
+  ret i64 %sent
 }
 
 ; Whether two Strings, numbers or different Paths are equal. Any other values are different.

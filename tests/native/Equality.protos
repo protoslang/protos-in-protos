@@ -1,0 +1,138 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// `==`, the comparisons and `hash`. It must print the same directly in Protos and compiled
+// to an executable.
+
+fails: (block) => { print(Error.handle(() => { block(); "finished" }, (error) => "failed")) }
+
+// ---- Own equality ----------------------------------------------------------------
+
+log: ""
+note: (text, value) => { log = log + text; value }
+point: { x: 0; equals: (other) => { log = log + "="; this.x == other.x } }.alias("equals", "==")
+one: point { x: 1 }
+same: point { x: 1 }
+two: point { x: 2 }
+print(note("l", one) == note("r", same))
+print(log)
+log = ""
+print(note("l", one) != note("r", same))
+print(log)
+print(one == two)
+print(one != two)
+print(if(two == one) { "equal" } else { "different" })
+
+five: {}
+five.createSlot("==", (other) => { log = log + "c"; other === 5 })
+child: five {}
+log = ""
+print(five == 5)
+print(child == 5)
+print(child != 6)
+print(log)
+
+// The receiver decides.
+anything: { equals: (other) => true }.alias("equals", "==")
+print(anything == 1)
+print(1 == anything)
+print("a" == anything)
+print(null == anything)
+print(({}) == anything)
+
+// ---- Any value in the same place ---------------------------------------------------
+
+compare: (left, right) => left == right
+plain: {}
+file: Path.relative().child("a")
+for(pair in [
+    [1, 1], [1, 2], [1, 1.0], [1, "1"], ["a", "a"], ["a", "b"], [1.5, 1.5], [1.5, 2], [null, null], [null, false],
+    [true, true], [true, false], [plain, plain], [plain, {}], [file, Path.relative().child("a")],
+    [file, Path.relative()], [file, "a"], [one, same], [one, two], [anything, plain], [plain, anything], [1, 1]
+]) { print(compare(pair[0], pair[1])) }
+
+// ---- Leaving `==` ------------------------------------------------------------------
+
+breaking: { equals: (other) => Error().signal() }.alias("equals", "==")
+fails(() => breaking == 1)
+fails(() => breaking != breaking)
+leaves: () => {
+    leave: () => { ^"left" }
+    quitter: { equals: (other) => leave() }.alias("equals", "==")
+    quitter == 1
+    "stayed"
+}
+print(leaves())
+
+// `!=` is the opposite of `==`, whatever slot has that name.
+odd: {}
+odd.createSlot("!=", (other) => "ignored")
+print(odd != odd)
+print(odd != 1)
+
+// ---- Comparisons -------------------------------------------------------------------
+
+ordered: { rank: 0 }
+ordered.createSlot("<", (other) => this.rank < other.rank)
+ordered.createSlot("<=", (other) => this.rank <= other.rank)
+ordered.createSlot(">", (other) => this.rank > other.rank)
+ordered.createSlot(">=", (other) => this.rank >= other.rank)
+low: ordered { rank: 1 }
+high: ordered { rank: 2 }
+print(low < high)
+print(low <= low)
+print(low > high)
+print(high >= low)
+print(if(high < low) { "less" } else { "not less" })
+less: (left, right) => left < right
+print(less(1, 2))
+print(less(high, low))
+print(less(1.5, 1))
+
+seven: { answer: (other) => 7 }.alias("answer", "<")
+fails(() => seven < 1)
+fails(() => if(seven < 1) { 1 })
+
+// ---- Matching ------------------------------------------------------------------------
+
+even: { equals: (other) => other % 2 == 0 }.alias("equals", "==")
+print(even.match(4))
+print(even.match(5))
+print([even, 1].match([2, 1]))
+print(%{ "k": even }.match(%{ "k": 3 }))
+
+// ---- Hashes --------------------------------------------------------------------------
+
+// The values of the hashes of Strings, numbers and objects are not the same everywhere.
+print("ab".hash() == ("a" + "b").hash())
+print(1.hash() == 1.0.hash())
+print((1 / 2).hash() == 0.5.hash())
+print(plain.hash() == plain.hash())
+print(null.hash() == null.hash())
+print(true.hash() == true.hash())
+print(Integer.recognizes(({}).hash()))
+
+root: Path.relative()
+print(root.hash())
+print(root.child("a").hash())
+print(root.child("a").child("b").hash())
+print(root.child("zzzzzzzz").hash())
+print(root.child("é").child("😀").hash())
+
+fails(() => 1.hash(1))
+fails(() => (String {}).hash())
+fails(() => Path.hash())
+fails(() => (Number {}).hash())
+print((String {}) == "a")

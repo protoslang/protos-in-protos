@@ -100,8 +100,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 
 - Integers of any size, with `+`, `-`, `*`, `div`, `mod`, `%`, `negated`, comparisons, `bitAnd`,
   `bitOr`, `bitXor`, `bitNot`, `shiftLeft` and `shiftRight`, Booleans and `null`. Those of up to
-  63 bits need no memory. Objects can have slots with the names of these messages, except the
-  comparisons.
+  63 bits need no memory. Objects can have slots with the names of these messages, also of the
+  comparisons, whose answer has to be a Boolean.
 - Floats, Fractions and Complex numbers, with their literals, `+`, `-`, `*`, `/` and `negated`
   between numbers of any family, comparisons, `==` and `===`, `Integer(...)`, `Float(...)` and
   `Complex(...)`, `real`, `imaginary` and `hash`. They are objects, so they are slower than
@@ -128,6 +128,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
   Maps and ranges.
 - Objects with any parent, and the creation, reading and assignment of their slots.
+- `==` and `hash` of any value. An object can have its own `==`, whose answer has to be a
+  Boolean, and its own `hash`.
 - Composition of objects, with `{ ...other }`, and `parent`, `hasSlot`, `slotValue`,
   `slotNames`, `createSlot`, `updateSlot`, `removeSlot`, `alias`, `without` and `close`. The
   name of a slot can be computed.
@@ -156,7 +158,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
   runs at a time, until it waits, and the program ends when its Tasks do.
 - `process.args()` and `process.setExitCode(status)`.
-- `hostPaths.locate`, and Paths, with `Path.relative()`, `child` and `==`, also as keys of Maps.
+- `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
+  of Maps.
 - `open` of a Filesystem, and `read`, `write` and `close` of a File, and so
   `readBytes`, `readText`, `writeBytes` and `writeText` of `std:io/host_files`,
   `readAllBytes`, `readAllText`, `writeAllBytes` and `writeAllText` of `std:io/files`, and
@@ -172,9 +175,9 @@ something without support ends the program with a message when it runs, so anoth
 the library works only as far as its functions do. Other encodings, `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
-other standard messages, such as `parallel`, `hash` of what is not a number or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+other standard messages, such as `parallel` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads or sends, and no slot or variable of a module can have the name of a message that the compiler runs in
-place, such as `not` or `ifTrue`. In a function or a module that uses `context`, a name that the
+place for Booleans and Closures, such as `not` or `ifTrue`. In a function or a module that uses `context`, a name that the
 program can create in a context while it runs is also found, but one that nothing creates is
 still rejected.
 
@@ -186,9 +189,9 @@ receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `prin
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 `slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
-missing here, a new slot with a computed name that is that of a message that runs in place, and a call
-of an object that delegates to `Array`. So does a key of a Map
-with its own `hash`, a wait for a Task that can never end, `open` of a Path with several
+missing here, a new slot with a computed name that is that of a message that runs in place for
+Booleans and Closures, and a call of an object that delegates to `Array`. So does a key of a Map
+with its own `hash` or `==`, a wait for a Task that can never end, `open` of a Path with several
 components, `hostPaths.resolve`, and the other operations of files, such as `entries`,
 `remove`, `replace`, `seek` or `size`. A recursion that is too deep
 ends the process without an Error. The stack of each Task has 8 MB.

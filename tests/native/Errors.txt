@@ -195,3 +195,6 @@ no case matches the value|match(1) { 2: 3 }
 a matcher has to answer a Boolean or its captures|a: { match: (subject) => [] }; match(1) { a: 2 }
 an Array was expected|(Array {}).match([])
 a Map was expected|1.caseOf([])
+a Boolean was expected|a: { equals: (other) => 7 }.alias("equals", "=="); print(a == 1)
+a Boolean was expected|a: { equals: (other) => 7 }.alias("equals", "=="); print(a.match(1))
+a key with its own hash is not supported yet|a: { equals: (other) => true }.alias("equals", "=="); m: %{}; m[a] = 1

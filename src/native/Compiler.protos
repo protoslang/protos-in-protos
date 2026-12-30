@@ -18,7 +18,8 @@
 //! A value is a 64-bit word. The Integer n is 2n+1, when it fits, and any other value
 //! is the address of its object, which is even. The operations of Integers run in place when
 //! their operands and their result fit. Otherwise, the first operand receives an ordinary
-//! message, and the methods of the prelude work with any number. The word 0 is never a value: a function
+//! message, and the methods of the prelude work with any number. `==` of a String or a number
+//! does not send it. The word 0 is never a value: a function
 //! answers it when `^` or an Error leaves it, after storing where that goes, and its
 //! caller does the same. `runtime/Data.ll` describes that and the objects.
 //!
@@ -40,10 +41,10 @@
 //! own.
 //!
 //! A program creates slots only with names that are written in it, so any other name
-//! is of something standard. Those that `tests` and `blocks` have are for Integers,
-//! Strings, Booleans and Closures written in place, and no object can have a slot with
-//! that name. The other standard messages are methods of the prelude, which is
-//! compiled with every program.
+//! is of something standard. Those that `operations` has run in place for Integers in words,
+//! and objects can have slots with them. The others that `tests` and `blocks` have are for
+//! Booleans and Closures written in place, and no object can have a slot with that name. The
+//! other standard messages are methods of the prelude, which is compiled with every program.
 //!
 //! What has no rule here signals `Unsupported`.
 
@@ -1566,6 +1567,15 @@ testOf: (node) => {
     null
 }
 
+// Answers a register of one bit that says whether a word is that of true. Fails for a value
+// that is not a Boolean.
+truthOf: (word) => {
+    isTrue: result("icmp eq i64 " + word + ", " + trueWord)
+    isFalse: result("icmp eq i64 " + word + ", " + falseWord)
+    check(result("or i1 " + isTrue + ", " + isFalse), failure("a Boolean was expected"))
+    isTrue
+}
+
 // Answers a register of one bit. Fails for a value that is not a Boolean.
 compileCondition: (node) => {
     if((node.kind == "Sequence") && (node.expressions.size() > 0)) {
@@ -1575,11 +1585,7 @@ compileCondition: (node) => {
     }
     test: testOf(node)
     if(test !== null) { return test(node) }
-    word: compileNode(node)
-    isTrue: result("icmp eq i64 " + word + ", " + trueWord)
-    isFalse: result("icmp eq i64 " + word + ", " + falseWord)
-    check(result("or i1 " + isTrue + ", " + isFalse), failure("a Boolean was expected"))
-    isTrue
+    truthOf(compileNode(node))
 }
 
 negate: (condition) => result("xor i1 " + condition + ", true")
@@ -1624,13 +1630,14 @@ areSmall: (left, right) => {
     result("icmp ne i64 " + bit + ", 0")
 }
 
-// The messages of Integers that run in place, with their number of arguments. The prelude has
-// a method for each one.
+// The messages that run in place for Integers in words, with their number of arguments. The
+// prelude has a method for each one.
 operations: %{}
 
 // Runs `operate` in place, when the operands of the message `node` are Integers in words. It
 // receives them, and a label for when the result does not fit. Then, and for any other value, the
-// receiver answers the ordinary message, and `convert` changes its answer to `type`.
+// receiver answers the ordinary message, and `convert` changes its answer to `type`. `==` sends
+// it only when the receiver is not a String or a number.
 inPlace: (node, type, operate, convert) => {
     count: node.arguments.size()
     left: compileNode(node.receiver)
@@ -1642,13 +1649,13 @@ inPlace: (node, type, operate, convert) => {
     firstEnd: current.label
     jump(end)
     startBlock(other)
-    // Two Strings are joined.
-    sender: if(node.name == "+") { "@join" } else { "@operate" }
-    convention: if(node.name == "+") { "" } else { "coldcc " }
+    // Two Strings are joined, and Strings and numbers are compared.
+    sender: if(node.name == "+") { "@join" } else { if(node.name == "==") { "@equal" } else { "@operate" } }
+    convention: if((node.name == "+") || (node.name == "==")) { "" } else { "coldcc " }
     given: if(count == 0) { nullWord } else { right }
     operands: "ptr " + newSite("%Site") + ", i64 " + left + ", i64 " + given + ", ptr " + slotNamed(node.name)
-    // Arithmetic slow paths keep registers in the caller. Joining Strings is frequent and
-    // uses the ordinary convention, without saving all registers on each concatenation.
+    // Arithmetic slow paths keep registers in the caller. Joining and comparing Strings are
+    // frequent and use the ordinary convention, without saving all registers on each one.
     answer: result("call " + convention + "i64 " + sender + "(" + operands + ", i64 " + countWord(count, 1) + ")")
     second: convert(continueWith(answer))
     secondEnd: current.label
@@ -1660,22 +1667,16 @@ inPlace: (node, type, operate, convert) => {
 // The receiver can fail, also when both are the same object. Two Integers in words are equal only
 // when they are the same, but one of them can be equal to a Float. `null` and the Booleans are
 // equal only to themselves.
+operations["=="] = 1
 tests["=="] = (node) => {
-    other: argumentOf(node)
-    left: compileNode(node.receiver)
-    right: compileNode(other)
+    argument: argumentOf(node)
     if((node.receiver.kind == "Literal") && isOnlyItself(node.receiver.value)) {
-        return result("icmp eq i64 " + left + ", " + right)
+        first: compileNode(node.receiver)
+        second: compileNode(argument)
+        return result("icmp eq i64 " + first + ", " + second)
     }
-    choose(
-        areSmall(left, right),
-        "i1",
-        () => result("icmp eq i64 " + left + ", " + right),
-        () => {
-            answer: continueWith(result("call i64 @equal(i64 " + left + ", i64 " + right + ")"))
-            result("icmp eq i64 " + answer + ", " + trueWord)
-        }
-    )
+    compare: (left, right, other) => result("icmp eq i64 " + left + ", " + right)
+    inPlace(node, "i1", compare, truthOf)
 }
 
 isOnlyItself: (value) => (value === null) || (value === true) || (value === false)
@@ -1685,7 +1686,7 @@ predicates: %{ "<": "slt"; "<=": "sle"; ">": "sgt"; ">=": "sge" }
 predicates.each((name, predicate) => {
     operations[name] = 1
     compare: (left, right, other) => result("icmp " + predicate + " i64 " + left + ", " + right)
-    tests[name] = (node) => inPlace(node, "i1", compare, (word) => result("icmp eq i64 " + word + ", " + trueWord))
+    tests[name] = (node) => inPlace(node, "i1", compare, truthOf)
 })
 
 tests["not"] = (node) => {
@@ -1809,7 +1810,7 @@ needsMethod: (node) => {
 }
 
 // Whether a message never looks for a slot, so no object can have one with its name.
-isFixed: (name) => tests.containsKey(name) || blocks.containsKey(name)
+isFixed: (name) => !operations.containsKey(name) && (tests.containsKey(name) || blocks.containsKey(name))
 
 // The word of an Integer of the program that is not negative, 2n+1. The word can need more
 // than 63 bits, so its last digit is written apart.
@@ -2089,7 +2090,9 @@ primitives["knownNames"] = (node) => result("call i64 @known_names()")
 // An Array with the names of the messages that run without looking for a slot.
 primitives["fixedNames"] = (node) => {
     array: result("call i64 @new_array(i64 " + Text.decimal(tests.size() + blocks.size()) + ")")
-    addName: (name, rule) => { emit("call void @append(i64 " + array + ", i64 " + stringWord(name) + ")") }
+    addName: (name, rule) => {
+        if(isFixed(name)) { emit("call void @append(i64 " + array + ", i64 " + stringWord(name) + ")") }
+    }
     tests.each(addName)
     blocks.each(addName)
     array
@@ -2152,11 +2155,11 @@ primitives["newIdentityTable"] = tableOf("@identity_table_map")
 // The prototype of Bytes, which has no name in a program.
 primitives["bytes"] = (node) => wordOf("@bytes")
 
-// The name of the slot `hash`, with which the runtime finds keys that have their own.
-hashName: () => "ptr " + slotNamed("hash")
+// The names of the slots `hash` and `==`, with which the runtime finds keys that have their own.
+keyNames: () => "ptr " + slotNamed("hash") + ", ptr " + slotNamed("==")
 
 for(name in ["search", "put"]) {
-    primitives[name] = (node) => callRuntime(name, [...operandsOf(node), hashName()])
+    primitives[name] = (node) => callRuntime(name, [...operandsOf(node), keyNames()])
 }
 
 // Creates a slot with a name that is not that of a variable, as `+`.
@@ -2198,7 +2201,7 @@ primitives["isLess"] = (node) => {
 
 primitives["newFraction"] = (node) => callRuntime("new_pair", ["ptr @fraction_map", ...operandsOf(node)])
 primitives["newComplex"] = (node) => callRuntime("new_pair", ["ptr @complex_map", ...operandsOf(node)])
-primitives["hash"] = (node) => callRuntime("hash_of", [...operandsOf(node), "ptr null"])
+primitives["hash"] = (node) => callRuntime("hash_of", [...operandsOf(node), "ptr null", "ptr null"])
 
 operandsOf: (node) => Arrays.map(compileAll(node.arguments), (word) => "i64 " + word)
 
@@ -2454,7 +2457,7 @@ rules["Map"] = (node) => {
     for(entry in node.entries) {
         key: compileNode(entry.key)
         value: compileNode(entry.value)
-        operands: "i64 " + map + ", i64 " + key + ", i64 " + value + ", " + hashName()
+        operands: "i64 " + map + ", i64 " + key + ", i64 " + value + ", " + keyNames()
         continueIf(result("call i1 @define(" + operands + ")"), "left")
     }
     map

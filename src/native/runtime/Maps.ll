@@ -51,8 +51,9 @@ end:
 
 ; The hash of a key: of its octets in a String, of its number in a number, and of its word in
 ; any other value.
-; `name` is that of the slot `hash`, which no key can have. Answers 0 when it fails.
-define internal i64 @hash_of(i64 %word, ptr %name) {
+; `name` is that of the slot `hash`, and `equal` that of `==`: no key can have its own ones.
+; Answers 0 when it fails.
+define internal i64 @hash_of(i64 %word, ptr %name, ptr %equal) {
   %bit = and i64 %word, 1
   %integer = icmp ne i64 %bit, 0
   br i1 %integer, label %identity, label %object
@@ -81,20 +82,33 @@ ready:
   %keyless = icmp eq i64 %key, ptrtoint (ptr @null to i64)
   br i1 %keyless, label %find, label %keyed
 keyed:
-  %of_key = call i64 @hash_of(i64 %key, ptr null)
+  %of_key = call i64 @hash_of(i64 %key, ptr null, ptr null)
   ret i64 %of_key
 find:
+  ; Every value has the slot, at least that of `Object`.
   %found = call {i64, i64} @lookup(i64 %word, ptr %name)
   %owner = extractvalue {i64, i64} %found, 0
-  %absent = icmp eq i64 %owner, 0
-  br i1 %absent, label %identity, label %present
-present:
-  ; What delegates to `Number` without being a number has no hash.
+  ; What delegates to `Number` without being a number has no hash, and neither does what
+  ; delegates to `String` without being a String.
   %numeric_owner = icmp eq i64 %owner, ptrtoint (ptr @number to i64)
-  br i1 %numeric_owner, label %reject, label %limit
+  br i1 %numeric_owner, label %reject, label %textual
 reject:
   call void @fail(ptr @number_message)
   ret i64 0
+textual:
+  %text_owner = icmp eq i64 %owner, ptrtoint (ptr @string to i64)
+  br i1 %text_owner, label %no_text, label %ordinary
+no_text:
+  call void @fail(ptr @string_message)
+  ret i64 0
+ordinary:
+  %standard = icmp eq i64 %owner, ptrtoint (ptr @object to i64)
+  br i1 %standard, label %equality, label %limit
+equality:
+  %equality_place = call {i64, i64} @lookup(i64 %word, ptr %equal)
+  %equality_owner = extractvalue {i64, i64} %equality_place, 0
+  %standard_equality = icmp eq i64 %equality_owner, ptrtoint (ptr @object to i64)
+  br i1 %standard_equality, label %identity, label %limit
 limit:
   call void @stop(ptr @hash_message)
   unreachable
@@ -133,7 +147,7 @@ float:
   %special = icmp eq i64 %exact, 0
   br i1 %special, label %bits, label %finite
 finite:
-  %of_exact = call i64 @hash_of(i64 %exact, ptr null)
+  %of_exact = call i64 @hash_of(i64 %exact, ptr null, ptr null)
   ret i64 %of_exact
 bits:
   ; Every NaN is the same number.
@@ -149,13 +163,13 @@ pair:
   %second_place = getelementptr %Pair, ptr %object, i32 0, i32 2
   %first = load i64, ptr %first_place
   %second = load i64, ptr %second_place
-  %of_first = call i64 @hash_of(i64 %first, ptr null)
+  %of_first = call i64 @hash_of(i64 %first, ptr null, ptr null)
   %is_real = call i1 @equal_numbers(i64 %second, i64 1)
   br i1 %is_real, label %real, label %both
 real:
   ret i64 %of_first
 both:
-  %of_second = call i64 @hash_of(i64 %second, ptr null)
+  %of_second = call i64 @hash_of(i64 %second, ptr null, ptr null)
   %product = mul i64 %of_first, 31
   %joined = add i64 %product, %of_second
   %of_both = call i64 @mix(i64 %joined)
@@ -412,10 +426,11 @@ add:
   ret void
 }
 
-; Adds an entry of `%{...}`, whose keys must be different. `name` is that of the slot `hash`.
-define internal i1 @define(i64 %word, i64 %key, i64 %value, ptr %name) {
+; Adds an entry of `%{...}`, whose keys must be different. `name` is that of the slot `hash`,
+; and `equal` that of `==`.
+define internal i1 @define(i64 %word, i64 %key, i64 %value, ptr %name, ptr %equal) {
   %table = inttoptr i64 %word to ptr
-  %hash = call i64 @hash_of(i64 %key, ptr %name)
+  %hash = call i64 @hash_of(i64 %key, ptr %name, ptr %equal)
   %failed = icmp eq i64 %hash, 0
   br i1 %failed, label %left, label %find
 left:
@@ -483,8 +498,9 @@ define internal i64 @replace(i64 %word, i64 %index, i64 %value) {
 
 ; The position of the key of an entry among the words of the entries of a Map, or -1. Its
 ; hash and its value are the next ones, and `@element` reads them. `name` is that of the
-; slot `hash`, which an IdentityMap does not look for: no slot has the name null.
-define internal i64 @search(i64 %word, i64 %key, i64 %integer_kind, ptr %name) {
+; slot `hash`, and `equal` that of `==`. An IdentityMap does not look for them: no slot has
+; the name null.
+define internal i64 @search(i64 %word, i64 %key, i64 %integer_kind, ptr %name, ptr %equal) {
   %wanted = call i64 @number_of(i64 %integer_kind)
   %valid = call i1 @require_table(i64 %word, i64 %wanted)
   br i1 %valid, label %find, label %left
@@ -494,7 +510,7 @@ find:
   %table = inttoptr i64 %word to ptr
   %identity = icmp eq i64 %wanted, 2
   %used_name = select i1 %identity, ptr null, ptr %name
-  %hash = call i64 @hash_of(i64 %key, ptr %used_name)
+  %hash = call i64 @hash_of(i64 %key, ptr %used_name, ptr %equal)
   %failed = icmp eq i64 %hash, 0
   br i1 %failed, label %left, label %hashed
 hashed:
@@ -507,7 +523,7 @@ hashed:
 }
 
 ; Replaces the value of a key of a Map, or adds it.
-define internal i64 @put(i64 %word, i64 %key, i64 %value, i64 %integer_kind, ptr %name) {
+define internal i64 @put(i64 %word, i64 %key, i64 %value, i64 %integer_kind, ptr %name, ptr %equal) {
   %wanted = call i64 @number_of(i64 %integer_kind)
   %valid = call i1 @require_table(i64 %word, i64 %wanted)
   br i1 %valid, label %find, label %left
@@ -517,7 +533,7 @@ find:
   %table = inttoptr i64 %word to ptr
   %identity = icmp eq i64 %wanted, 2
   %used_name = select i1 %identity, ptr null, ptr %name
-  %hash = call i64 @hash_of(i64 %key, ptr %used_name)
+  %hash = call i64 @hash_of(i64 %key, ptr %used_name, ptr %equal)
   %failed = icmp eq i64 %hash, 0
   br i1 %failed, label %left, label %hashed
 hashed:

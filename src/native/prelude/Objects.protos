@@ -246,5 +246,14 @@ Object.future: () => {
     Runtime.require(Runtime.isClosure(this), "only a Closure can run in a Task")
     start(runnable(this))
 }
+// An object is equal only to itself, and its hash is that of its identity.
+Runtime.define(Object, "==", (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    this === other
+})
+Object.hash: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.hash(this)
+}
 Runtime.freeze(Object)
 Runtime.freeze(Context)

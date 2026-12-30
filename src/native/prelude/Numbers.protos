@@ -332,6 +332,12 @@ ofNumber: (calculate) => () => {
     calculate(this)
 }
 Number.hash: ofNumber((value) => Runtime.hash(value))
+// `==` of two numbers compares them without sending a message.
+Runtime.define(Number, "==", (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(this), "a Number was expected")
+    this == other
+})
 Number.real: ofNumber((value) => Runtime.real_part(value))
 Number.imaginary: ofNumber((value) => Runtime.imaginary_part(value))
 

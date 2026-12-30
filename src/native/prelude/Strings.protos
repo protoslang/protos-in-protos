@@ -56,6 +56,11 @@ String.each: (block) => {
     }
     this
 }
+String.hash: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.require(Runtime.isString(this), "a String was expected")
+    Runtime.hash(this)
+}
 Runtime.freeze(String)
 
 isOctet: (value) => Runtime.isSmall(value) && (0 <= value) && (value <= 255)

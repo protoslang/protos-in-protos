@@ -52,6 +52,28 @@ Path.child: (name) => {
     Runtime.require((name != "") && (name != ".") && (name != ".."), "this name is not a component")
     newPath([...record.components, name], Runtime.concat([record.key, mark, name]))
 }
+Runtime.define(Path, "==", (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    record: recordIn(this, paths)
+    Runtime.require(record !== null, "a Path was expected")
+    found: recordIn(other, paths)
+    if(found === null) { false } else { found.key == record.key }
+})
+// The hash of the scalars of a String, modulo 4294967296.
+scalarsHash: (text) => {
+    total: 0
+    for(scalar in textRanges.scalars(text)) { total = (31 * total + scalar) % 4294967296 }
+    total
+}
+// It is made from the hashes of the components, as a signed number of 32 bits.
+Path.hash: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record: recordIn(this, paths)
+    Runtime.require(record !== null, "a Path was expected")
+    total: 1
+    for(name in record.components) { total = (31 * total + scalarsHash(name)) % 4294967296 }
+    if(total >= 2147483648) { total - 4294967296 } else { total }
+}
 Runtime.freeze(Runtime.attachKey(Path, null))
 pathKernel: {
     componentCount: (path) => {
