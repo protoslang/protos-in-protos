@@ -202,28 +202,6 @@ different:
   ret i1 false
 }
 
-; The String that says which Paths are equal to an object, or `null` when it does not
-; delegate to `Path`. Fails, and answers 0, when it does without being one.
-define internal i64 @path_key(i64 %word) {
-  %place = call {i64, i64} @lookup(i64 %word, ptr @key_name)
-  %owner = extractvalue {i64, i64} %place, 0
-  %other = icmp eq i64 %owner, 0
-  br i1 %other, label %none, label %found
-none:
-  ret i64 ptrtoint (ptr @null to i64)
-found:
-  %key = call i64 @own(i64 %word, ptr @key_name)
-  %inherited = icmp eq i64 %key, 0
-  %prototype = icmp eq i64 %key, ptrtoint (ptr @null to i64)
-  %wrong = or i1 %inherited, %prototype
-  br i1 %wrong, label %reject, label %path
-path:
-  ret i64 %key
-reject:
-  call void @fail(ptr @path_message)
-  ret i64 0
-}
-
 ; What `==` answers when its operands are not two Integers in words, or 0 when it fails. It
 ; receives the same as `@operate`. An object with the standard `==` is equal only to itself.
 define internal i64 @equal(ptr %site, i64 %left, i64 %right, ptr %name, i64 %count) {
@@ -256,7 +234,7 @@ send:
   ret i64 %sent
 }
 
-; Whether two Strings, numbers or different Paths are equal. Any other values are different.
+; Whether two Strings or numbers are equal. Any other values are different.
 define internal i1 @same_value(i64 %left, i64 %right) {
   %text = call i1 @is_string(i64 %left)
   br i1 %text, label %texts, label %other
@@ -265,21 +243,10 @@ texts:
   ret i1 %same_text
 other:
   %number = call i1 @is_number(i64 %left)
-  br i1 %number, label %numbers, label %objects
+  br i1 %number, label %numbers, label %different
 numbers:
   %same_number = call i1 @equal_numbers(i64 %left, i64 %right)
   ret i1 %same_number
-objects:
-  %left_key = call i64 @own(i64 %left, ptr @key_name)
-  %keyless = icmp eq i64 %left_key, 0
-  br i1 %keyless, label %different, label %path
-path:
-  %right_key = call i64 @own(i64 %right, ptr @key_name)
-  %none = icmp eq i64 %right_key, 0
-  br i1 %none, label %different, label %compare
-compare:
-  %same = call i1 @same_string(i64 %left_key, i64 %right_key)
-  ret i1 %same
 different:
   ret i1 false
 }

@@ -68,9 +68,7 @@
 ; from it too.
 ;
 ; What a Future, a Path, a File and the other objects of the system have inside is in a slot
-; that no program can name, `@record_name`. Two Paths are equal when the Strings in their slot
-; `@key_name` are. That of the prototype has `null`, so what delegates to it finds the slot,
-; and only a Path has a String in its own one.
+; that no program can name, `@record_name`.
 ;
 ; Each Task runs in a `%Fiber`, which has its own stack. `@fibers` has all of them, so the
 ; collector reads the stacks of those that do not run now. The prelude chooses which one
@@ -92,8 +90,9 @@
 ; object, code, context, this, home
 %Array = type { %Object, ptr, i64 }
 ; object, elements, size
-%Table = type { %Object, ptr, i64, i64, i64, ptr }
-; object, entries, how many are used, how many are not removed, capacity, positions
+%Table = type { %Object, ptr, i64, i64, i64, ptr, i64 }
+; object, entries, how many are used, how many are not removed, capacity, positions, how many
+; comparisons of its keys run now
 %Bytes = type { %Object, i64, i64 }
 ; object, String with place for the octets, size
 %Entry = type { i64, i64, i64 }
@@ -193,6 +192,7 @@
 @worker = internal global i64 0
 @finisher = internal global i64 0
 @speller = internal global i64 0
+@seeker = internal global i64 0
 @fibers = internal global ptr null
 @active = internal global ptr null
 @other_roots = internal global ptr null
@@ -200,9 +200,10 @@
 @argument_values = internal global ptr null
 @exit_status = internal global i32 0
 @record_name = internal constant i64 0
-@key_name = internal constant i64 1
 @closed_name = internal constant i64 2
 @failure_step = internal global %Step zeroinitializer
+@hash_site = internal global %Site zeroinitializer
+@equality_site = internal global %Site zeroinitializer
 @integer_format = private constant [5 x i8] c"%ld\0A\00"
 @null_text = private constant [5 x i8] c"null\00"
 @true_text = private constant [5 x i8] c"true\00"
@@ -213,8 +214,8 @@
 @array_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"an Array was expected\00" }
 @table_message = private constant { %Failure, [19 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [19 x i8] c"a Map was expected\00" }
 @key_message = private constant { %Failure, [29 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [29 x i8] c"the Map already has this key\00" }
-@hash_message = private constant { %Failure, [45 x i8] } { %Failure { i64 0 }, [45 x i8] c"a key with its own hash is not supported yet\00" }
-@number_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a Number was expected\00" }
+@comparing_message = private constant { %Failure, [44 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [44 x i8] c"a Map cannot change while it compares a key\00" }
+@full_message = private constant { %Failure, [34 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [34 x i8] c"a closed Map cannot have new keys\00" }
 @string_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"a String was expected\00" }
 @join_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"two Numbers or two Strings were expected\00" }
 @exists_message = private constant { %Failure, [24 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [24 x i8] c"the slot already exists\00" }
@@ -227,7 +228,6 @@
 @return_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @invalid_return to i64) }, [46 x i8] c"the function that this returns from has ended\00" }
 @signal_message = private constant { %Failure, [40 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [40 x i8] c"nothing handled an Error of the program\00" }
 @bytes_message = private constant { %Failure, [21 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [21 x i8] c"a Bytes was expected\00" }
-@path_message = private constant { %Failure, [20 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [20 x i8] c"a Path was expected\00" }
 @names_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [46 x i8] c"this function does not accept named arguments\00" }
 @label_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"a named argument has no parameter for it\00" }
 @forward_message = private constant { %Failure, [55 x i8] } { %Failure { i64 0 }, [55 x i8] c"constructing with named arguments is not supported yet\00" }

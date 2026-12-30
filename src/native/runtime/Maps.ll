@@ -49,11 +49,9 @@ end:
   ret i64 %hash
 }
 
-; The hash of a key: of its octets in a String, of its number in a number, and of its word in
-; any other value.
-; `name` is that of the slot `hash`, and `equal` that of `==`: no key can have its own ones.
-; Answers 0 when it fails.
-define internal i64 @hash_of(i64 %word, ptr %name, ptr %equal) {
+; The standard hash of a value: of its octets in a String, of its number in a number, and of
+; its word in any other value. It is never 0.
+define internal i64 @hash_of(i64 %word) {
   %bit = and i64 %word, 1
   %integer = icmp ne i64 %bit, 0
   br i1 %integer, label %identity, label %object
@@ -65,53 +63,10 @@ not_text:
   br i1 %is_large, label %number, label %not_integer
 not_integer:
   %is_number = call i1 @is_number(i64 %word)
-  br i1 %is_number, label %numeric, label %other
+  br i1 %is_number, label %numeric, label %identity
 numeric:
   %of_numeric = call i64 @hash_of_number(i64 %word)
   ret i64 %of_numeric
-other:
-  %identical = icmp eq ptr %name, null
-  br i1 %identical, label %identity, label %path
-path:
-  %key = call i64 @path_key(i64 %word)
-  %failed = icmp eq i64 %key, 0
-  br i1 %failed, label %left, label %ready
-left:
-  ret i64 0
-ready:
-  %keyless = icmp eq i64 %key, ptrtoint (ptr @null to i64)
-  br i1 %keyless, label %find, label %keyed
-keyed:
-  %of_key = call i64 @hash_of(i64 %key, ptr null, ptr null)
-  ret i64 %of_key
-find:
-  ; Every value has the slot, at least that of `Object`.
-  %found = call {i64, i64} @lookup(i64 %word, ptr %name)
-  %owner = extractvalue {i64, i64} %found, 0
-  ; What delegates to `Number` without being a number has no hash, and neither does what
-  ; delegates to `String` without being a String.
-  %numeric_owner = icmp eq i64 %owner, ptrtoint (ptr @number to i64)
-  br i1 %numeric_owner, label %reject, label %textual
-reject:
-  call void @fail(ptr @number_message)
-  ret i64 0
-textual:
-  %text_owner = icmp eq i64 %owner, ptrtoint (ptr @string to i64)
-  br i1 %text_owner, label %no_text, label %ordinary
-no_text:
-  call void @fail(ptr @string_message)
-  ret i64 0
-ordinary:
-  %standard = icmp eq i64 %owner, ptrtoint (ptr @object to i64)
-  br i1 %standard, label %equality, label %limit
-equality:
-  %equality_place = call {i64, i64} @lookup(i64 %word, ptr %equal)
-  %equality_owner = extractvalue {i64, i64} %equality_place, 0
-  %standard_equality = icmp eq i64 %equality_owner, ptrtoint (ptr @object to i64)
-  br i1 %standard_equality, label %identity, label %limit
-limit:
-  call void @stop(ptr @hash_message)
-  unreachable
 identity:
   %of_word = call i64 @mix(i64 %word)
   ret i64 %of_word
@@ -147,7 +102,7 @@ float:
   %special = icmp eq i64 %exact, 0
   br i1 %special, label %bits, label %finite
 finite:
-  %of_exact = call i64 @hash_of(i64 %exact, ptr null, ptr null)
+  %of_exact = call i64 @hash_of(i64 %exact)
   ret i64 %of_exact
 bits:
   ; Every NaN is the same number.
@@ -163,13 +118,13 @@ pair:
   %second_place = getelementptr %Pair, ptr %object, i32 0, i32 2
   %first = load i64, ptr %first_place
   %second = load i64, ptr %second_place
-  %of_first = call i64 @hash_of(i64 %first, ptr null, ptr null)
+  %of_first = call i64 @hash_of(i64 %first)
   %is_real = call i1 @equal_numbers(i64 %second, i64 1)
   br i1 %is_real, label %real, label %both
 real:
   ret i64 %of_first
 both:
-  %of_second = call i64 @hash_of(i64 %second, ptr null, ptr null)
+  %of_second = call i64 @hash_of(i64 %second)
   %product = mul i64 %of_first, 31
   %joined = add i64 %product, %of_second
   %of_both = call i64 @mix(i64 %joined)
@@ -178,7 +133,7 @@ both:
 
 ; A Map or an IdentityMap, as `map` says.
 define internal i64 @new_table(ptr %map) {
-  %table = call ptr @allocate(i64 72)
+  %table = call ptr @allocate(i64 80)
   store ptr %map, ptr %table
   %word = ptrtoint ptr %table to i64
   ret i64 %word
@@ -313,6 +268,186 @@ absent:
   ret i64 -1
 }
 
+; The object where a value finds a slot that every value has. The site remembers it.
+define internal i64 @owner_of(ptr %site, i64 %word, ptr %name) {
+  %map = call ptr @map_of(i64 %word)
+  %known_map = load ptr, ptr %site
+  %same_map = icmp eq ptr %map, %known_map
+  %epoch = load i64, ptr @epoch
+  %epoch_place = getelementptr %Site, ptr %site, i32 0, i32 1
+  %known_epoch = load i64, ptr %epoch_place
+  %same_epoch = icmp eq i64 %epoch, %known_epoch
+  %known = and i1 %same_map, %same_epoch
+  br i1 %known, label %answer, label %search
+search:
+  call i1 @find(ptr %site, i64 %word, ptr %name)
+  br label %answer
+answer:
+  %owner_place = getelementptr %Site, ptr %site, i32 0, i32 2
+  %owner = load i64, ptr %owner_place
+  %own = icmp eq i64 %owner, 0
+  %object = select i1 %own, i64 %word, i64 %owner
+  ret i64 %object
+}
+
+; Whether a key has a `hash` or a `==` that are not those of `Object`. The Strings and the
+; numbers have standard ones that the runtime knows. The names are those of the slots.
+define internal i1 @is_special(i64 %word, ptr %name, ptr %equal) {
+  %text = call i1 @is_string(i64 %word)
+  br i1 %text, label %no, label %other
+other:
+  %number = call i1 @is_number(i64 %word)
+  br i1 %number, label %no, label %object
+object:
+  %hash_owner = call i64 @owner_of(ptr @hash_site, i64 %word, ptr %name)
+  %standard_hash = icmp eq i64 %hash_owner, ptrtoint (ptr @object to i64)
+  br i1 %standard_hash, label %equality, label %yes
+equality:
+  %equality_owner = call i64 @owner_of(ptr @equality_site, i64 %word, ptr %equal)
+  %standard = icmp eq i64 %equality_owner, ptrtoint (ptr @object to i64)
+  br i1 %standard, label %no, label %yes
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; The hash of a key and the number of its entry, or -1. The hash is 0 when the search is
+; left. The prelude searches the keys with their own `hash` or `==`. An IdentityMap has none.
+define internal {i64, i64} @find_key(i64 %word, i64 %key, ptr %name, ptr %equal) {
+  %table = inttoptr i64 %word to ptr
+  %kind = call i64 @kind_of(i64 %word)
+  %identity = icmp eq i64 %kind, 2
+  br i1 %identity, label %standard, label %classify
+classify:
+  %special = call i1 @is_special(i64 %key, ptr %name, ptr %equal)
+  br i1 %special, label %own, label %standard
+standard:
+  %hash = call i64 @hash_of(i64 %key)
+  %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
+  %first = insertvalue {i64, i64} zeroinitializer, i64 %hash, 0
+  %both = insertvalue {i64, i64} %first, i64 %index, 1
+  ret {i64, i64} %both
+own:
+  %found = call i64 @seek(i64 %word, i64 %key)
+  %left = icmp eq i64 %found, 0
+  br i1 %left, label %leave, label %read
+leave:
+  ret {i64, i64} zeroinitializer
+read:
+  ; An Array with the position that `@candidate` answered, and the hash.
+  %position = call i64 @element(i64 %found, i64 1)
+  %own_hash = call i64 @element(i64 %found, i64 3)
+  %absent = icmp slt i64 %position, 0
+  %words = ashr i64 %position, 1
+  %number = sdiv i64 %words, 3
+  %own_index = select i1 %absent, i64 -1, i64 %number
+  %own_first = insertvalue {i64, i64} zeroinitializer, i64 %own_hash, 0
+  %own_both = insertvalue {i64, i64} %own_first, i64 %own_index, 1
+  ret {i64, i64} %own_both
+}
+
+; Where the search of a hash starts among the positions. A hash that is an object is a large
+; Integer of the program.
+define internal i64 @start_of(i64 %hash) {
+  %bit = and i64 %hash, 1
+  %small = icmp ne i64 %bit, 0
+  br i1 %small, label %word, label %large, !prof !0
+word:
+  %start = lshr i64 %hash, 1
+  ret i64 %start
+large:
+  %mixed = call i64 @hash_of(i64 %hash)
+  %other = lshr i64 %mixed, 1
+  ret i64 %other
+}
+
+; The position, among the words of the entries, of the first entry with this hash after the
+; position `after`, or -1, both as Integers of the program: entry i is the word 6*i+1. The
+; entries with the same hash are found in the order in which they were added, because each
+; one takes the next free place and `@rebuild` keeps the order.
+define internal i64 @candidate(i64 %word, i64 %hash, i64 %after) {
+start:
+  %table = inttoptr i64 %word to ptr
+  %capacity_place = getelementptr %Table, ptr %table, i32 0, i32 4
+  %capacity = load i64, ptr %capacity_place
+  %empty = icmp eq i64 %capacity, 0
+  br i1 %empty, label %absent, label %search
+search:
+  %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+  %entries = load ptr, ptr %entries_place
+  %positions_place = getelementptr %Table, ptr %table, i32 0, i32 5
+  %positions = load ptr, ptr %positions_place
+  %count = shl i64 %capacity, 1
+  %mask = sub i64 %count, 1
+  %first = call i64 @start_of(i64 %hash)
+  br label %loop
+loop:
+  %attempt = phi i64 [ %first, %search ], [ %next, %other ]
+  %place_number = and i64 %attempt, %mask
+  %place = getelementptr i64, ptr %positions, i64 %place_number
+  %known = load i64, ptr %place
+  %free = icmp eq i64 %known, 0
+  br i1 %free, label %absent, label %compare
+compare:
+  %index = sub i64 %known, 1
+  %entry = getelementptr %Entry, ptr %entries, i64 %index
+  %stored = load i64, ptr %entry
+  %removed = icmp eq i64 %stored, 0
+  br i1 %removed, label %other, label %hashes
+hashes:
+  %hash_place = getelementptr %Entry, ptr %entry, i32 0, i32 1
+  %stored_hash = load i64, ptr %hash_place
+  %same_word = icmp eq i64 %stored_hash, %hash
+  br i1 %same_word, label %ordered, label %numbers
+numbers:
+  %same_number = call i1 @same_integer(i64 %stored_hash, i64 %hash)
+  br i1 %same_number, label %ordered, label %other
+ordered:
+  %words = mul i64 %index, 6
+  %position = add i64 %words, 1
+  %earlier = icmp sle i64 %position, %after
+  br i1 %earlier, label %other, label %found
+other:
+  %next = add i64 %attempt, 1
+  br label %loop
+found:
+  ret i64 %position
+absent:
+  ret i64 -1
+}
+
+; Adds `change`, 1 or -1, to how many comparisons of the keys of a Map run now.
+define internal i64 @hold(i64 %word, i64 %change) {
+  %table = inttoptr i64 %word to ptr
+  %place = getelementptr %Table, ptr %table, i32 0, i32 6
+  %held = load i64, ptr %place
+  %number = call i64 @number_of(i64 %change)
+  %now = add i64 %held, %number
+  store i64 %now, ptr %place
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
+; Whether the entries of a Map can change now. Fails when they cannot.
+define internal i1 @require_changeable(i64 %word) {
+  %frozen = call i1 @is_frozen(i64 %word)
+  br i1 %frozen, label %reject, label %thawed
+reject:
+  call void @fail(ptr @frozen_message)
+  ret i1 false
+thawed:
+  %table = inttoptr i64 %word to ptr
+  %place = getelementptr %Table, ptr %table, i32 0, i32 6
+  %held = load i64, ptr %place
+  %idle = icmp eq i64 %held, 0
+  br i1 %idle, label %done, label %busy
+busy:
+  call void @fail(ptr @comparing_message)
+  ret i1 false
+done:
+  ret i1 true
+}
+
 ; Writes an entry after the used ones, which has place, and its number in the first free
 ; position for its hash.
 define internal void @write_entry(ptr %table, i64 %key, i64 %hash, i64 %value) {
@@ -335,7 +470,7 @@ start:
   %positions = load ptr, ptr %positions_place
   %count = shl i64 %capacity, 1
   %mask = sub i64 %count, 1
-  %first = lshr i64 %hash, 1
+  %first = call i64 @start_of(i64 %hash)
   br label %loop
 loop:
   %attempt = phi i64 [ %first, %start ], [ %next, %taken ]
@@ -430,13 +565,14 @@ add:
 ; and `equal` that of `==`.
 define internal i1 @define(i64 %word, i64 %key, i64 %value, ptr %name, ptr %equal) {
   %table = inttoptr i64 %word to ptr
-  %hash = call i64 @hash_of(i64 %key, ptr %name, ptr %equal)
+  %found = call {i64, i64} @find_key(i64 %word, i64 %key, ptr %name, ptr %equal)
+  %hash = extractvalue {i64, i64} %found, 0
+  %index = extractvalue {i64, i64} %found, 1
   %failed = icmp eq i64 %hash, 0
   br i1 %failed, label %left, label %find
 left:
   ret i1 false
 find:
-  %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
   %absent = icmp slt i64 %index, 0
   br i1 %absent, label %add, label %reject
 add:
@@ -498,8 +634,7 @@ define internal i64 @replace(i64 %word, i64 %index, i64 %value) {
 
 ; The position of the key of an entry among the words of the entries of a Map, or -1. Its
 ; hash and its value are the next ones, and `@element` reads them. `name` is that of the
-; slot `hash`, and `equal` that of `==`. An IdentityMap does not look for them: no slot has
-; the name null.
+; slot `hash`, and `equal` that of `==`.
 define internal i64 @search(i64 %word, i64 %key, i64 %integer_kind, ptr %name, ptr %equal) {
   %wanted = call i64 @number_of(i64 %integer_kind)
   %valid = call i1 @require_table(i64 %word, i64 %wanted)
@@ -507,14 +642,12 @@ define internal i64 @search(i64 %word, i64 %key, i64 %integer_kind, ptr %name, p
 left:
   ret i64 0
 find:
-  %table = inttoptr i64 %word to ptr
-  %identity = icmp eq i64 %wanted, 2
-  %used_name = select i1 %identity, ptr null, ptr %name
-  %hash = call i64 @hash_of(i64 %key, ptr %used_name, ptr %equal)
+  %found = call {i64, i64} @find_key(i64 %word, i64 %key, ptr %name, ptr %equal)
+  %hash = extractvalue {i64, i64} %found, 0
+  %index = extractvalue {i64, i64} %found, 1
   %failed = icmp eq i64 %hash, 0
   br i1 %failed, label %left, label %hashed
 hashed:
-  %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
   %absent = icmp slt i64 %index, 0
   %words = mul i64 %index, 6
   %position = add i64 %words, 1
@@ -531,19 +664,31 @@ left:
   ret i64 0
 find:
   %table = inttoptr i64 %word to ptr
-  %identity = icmp eq i64 %wanted, 2
-  %used_name = select i1 %identity, ptr null, ptr %name
-  %hash = call i64 @hash_of(i64 %key, ptr %used_name, ptr %equal)
+  %found = call {i64, i64} @find_key(i64 %word, i64 %key, ptr %name, ptr %equal)
+  %hash = extractvalue {i64, i64} %found, 0
+  %index = extractvalue {i64, i64} %found, 1
   %failed = icmp eq i64 %hash, 0
   br i1 %failed, label %left, label %hashed
 hashed:
-  %index = call i64 @find_entry(ptr %table, i64 %key, i64 %hash)
   %absent = icmp slt i64 %index, 0
   br i1 %absent, label %add, label %replace
 add:
+  %can_add = call i1 @require_changeable(i64 %word)
+  br i1 %can_add, label %opened, label %left
+opened:
+  %open = call i1 @is_open(i64 %word)
+  br i1 %open, label %append, label %full
+full:
+  call void @fail(ptr @full_message)
+  ret i64 0
+append:
   call void @add_entry(ptr %table, i64 %key, i64 %hash, i64 %value)
   ret i64 %value
 replace:
+  %can_replace = call i1 @require_changeable(i64 %word)
+  br i1 %can_replace, label %write, label %left
+write:
+  ; The entries are read after the search, which can run code of the program.
   %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
   %entries = load ptr, ptr %entries_place
   %place = getelementptr %Entry, ptr %entries, i64 %index, i32 2
@@ -553,6 +698,11 @@ replace:
 
 ; Removes the entry at a position that `@search` answered.
 define internal i64 @erase(i64 %word, i64 %position) {
+  %changeable = call i1 @require_changeable(i64 %word)
+  br i1 %changeable, label %remove, label %left
+left:
+  ret i64 0
+remove:
   %entry = call ptr @element_place(i64 %word, i64 %position)
   %value_place = getelementptr %Entry, ptr %entry, i32 0, i32 2
   store i64 0, ptr %entry
@@ -579,6 +729,40 @@ answer:
   %twice = shl i64 %size, 1
   %integer = or i64 %twice, 1
   ret i64 %integer
+}
+
+; A new Map with the entries of another one, and their hashes. It does not compare the keys.
+define internal i64 @copy_table(i64 %word) {
+start:
+  %copy = call i64 @new_table(ptr @table_map)
+  %target = inttoptr i64 %copy to ptr
+  %table = inttoptr i64 %word to ptr
+  %entries_place = getelementptr %Table, ptr %table, i32 0, i32 1
+  %entries = load ptr, ptr %entries_place
+  %used_place = getelementptr %Table, ptr %table, i32 0, i32 2
+  %used = load i64, ptr %used_place
+  br label %loop
+loop:
+  %index = phi i64 [ 0, %start ], [ %next, %continue ]
+  %ended = icmp eq i64 %index, %used
+  br i1 %ended, label %done, label %visit
+visit:
+  %entry = getelementptr %Entry, ptr %entries, i64 %index
+  %key = load i64, ptr %entry
+  %removed = icmp eq i64 %key, 0
+  br i1 %removed, label %continue, label %add
+add:
+  %hash_place = getelementptr %Entry, ptr %entry, i32 0, i32 1
+  %hash = load i64, ptr %hash_place
+  %value_place = getelementptr %Entry, ptr %entry, i32 0, i32 2
+  %value = load i64, ptr %value_place
+  call void @add_entry(ptr %target, i64 %key, i64 %hash, i64 %value)
+  br label %continue
+continue:
+  %next = add i64 %index, 1
+  br label %loop
+done:
+  ret i64 %copy
 }
 
 ; An Array with each key of a Map and, after it, its value.

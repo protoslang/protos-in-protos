@@ -93,7 +93,8 @@ the construction does not use the standard Map|Map: Map { call: () => Map() }; %
 the construction does not use the standard Map|Map: Map { construct: () => Map() }; %{ "key": 1 }
 the construction does not use the standard Map|Map: IdentityMap; %{}
 the construction does not use the standard Map|f: () => { Map: () => 7; %{} }; f()
-a key with its own hash is not supported yet|m: %{}; Error.handle(() => { m[{ hash: () => 1 }] = 2 }, (e) => 1)
+a hash has to be an Integer|m: %{}; m[{ hash: () => "1" }] = 2
+a closed Map cannot have new keys|m: %{}; m.close(); m[1] = 2
 print of an object is not supported yet|print(%{})
 this value cannot have new slots|Map.x: 1
 the divisor is zero|7.div(0)
@@ -197,4 +198,4 @@ an Array was expected|(Array {}).match([])
 a Map was expected|1.caseOf([])
 a Boolean was expected|a: { equals: (other) => 7 }.alias("equals", "=="); print(a == 1)
 a Boolean was expected|a: { equals: (other) => 7 }.alias("equals", "=="); print(a.match(1))
-a key with its own hash is not supported yet|a: { equals: (other) => true }.alias("equals", "=="); m: %{}; m[a] = 1
+a Map cannot change while it compares a key|m: %{}; k: { hash: () => 1; equals: (other) => { m[2] = 3; true } }.alias("equals", "=="); m[k] = 1; m[k] = 2

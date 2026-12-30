@@ -51,7 +51,9 @@ Array.match: (subject) => {
     if(size != Runtime.length(subject)) { return false }
     matchAll([...this], [...subject])
 }
-// Every value is found before the first one is matched. No code of the program runs meanwhile.
+// Every value is found before the first one is matched. A key with its own `hash` or `==` runs
+// code of the program, so from that one on the search is in a copy: that code can change the
+// subject, and this attempt does not see it.
 Map.match: (subject) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     matchers: Runtime.newArray(Runtime.associations(this, 4))
@@ -60,12 +62,15 @@ Map.match: (subject) => {
     pairs: Runtime.pairs(this)
     size: Runtime.length(pairs)
     index: 0
+    searched: subject
     while(index < size) {
-        position: Runtime.search(subject, Runtime.element(pairs, index), 4)
+        key: Runtime.element(pairs, index)
+        if((searched === subject) && Runtime.isSpecial(key)) { searched = Runtime.copyTable(subject) }
+        position: Runtime.search(searched, key, 4)
         if(position < 0) { ^false }
         Runtime.append(matchers, Runtime.element(pairs, index + 1))
         // The value of an entry is two words after its key.
-        Runtime.append(values, Runtime.element(subject, position + 2))
+        Runtime.append(values, Runtime.element(searched, position + 2))
         index = index + 2
     }
     matchAll(matchers, values)

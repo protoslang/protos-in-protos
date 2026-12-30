@@ -116,6 +116,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   The factory of `%{...}` is the one that the name `Map` finds when the program runs, also one
   hidden by a variable, a slot or a context, as long as its `call` and `construct` keep the
   standard behavior; `Map()` and a factory derived from `Map` construct with their own parent.
+  The keys of a Map can have their own `hash` or `==`.
 - `Encoding.UTF8` and `Encoding.Latin1`, with `encode` and `decode`, and Bytes, with `size`,
   `at`, `atPut`, `add`, `addRange` and `each`.
 - `match(value) { ... }`, `caseOf`, and `match` of any value, with `Any`, `Capture`, and Arrays
@@ -190,11 +191,10 @@ slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 `slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
 missing here, a new slot with a computed name that is that of a message that runs in place for
-Booleans and Closures, and a call of an object that delegates to `Array`. So does a key of a Map
-with its own `hash` or `==`, a wait for a Task that can never end, `open` of a Path with several
-components, `hostPaths.resolve`, and the other operations of files, such as `entries`,
-`remove`, `replace`, `seek` or `size`. A recursion that is too deep
-ends the process without an Error. The stack of each Task has 8 MB.
+Booleans and Closures, and a call of an object that delegates to `Array`. So does a wait for a
+Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
+other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`. A recursion
+that is too deep ends the process without an Error. The stack of each Task has 8 MB.
 
 ## Development
 
@@ -232,7 +232,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1121 pass, 340 have no support, 2 give another result, because they need `Vector` and
+Now 1200 pass, 263 have no support, 2 give another result, because they need `Vector` and
 `Matrix`, and 4 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in

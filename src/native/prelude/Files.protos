@@ -22,14 +22,14 @@ hasOctet: (text, wanted) => {
     position >= 0
 }
 
-// A Path has its components, and a String that is the same only in equal Paths: the octet
-// 255, which no String has, is before each component.
+// A Path has its components, and a String that is the same only in equal Paths, which `==`
+// compares: the octet 255, which no String has, is before each component.
 paths: {}
 mark: Runtime.blank(1)
 Runtime.write(mark, 0, 255)
 newPath: (names, text) => {
     path: Runtime.attach(Path {}, paths { components: names; key: text })
-    Runtime.freeze(Runtime.attachKey(path, text))
+    Runtime.freeze(path)
 }
 // The record of a value whose record has this parent, or null.
 recordIn: (value, kind) => {
@@ -74,7 +74,7 @@ Path.hash: () => {
     for(name in record.components) { total = (31 * total + scalarsHash(name)) % 4294967296 }
     if(total >= 2147483648) { total - 4294967296 } else { total }
 }
-Runtime.freeze(Runtime.attachKey(Path, null))
+Runtime.freeze(Path)
 pathKernel: {
     componentCount: (path) => {
         record: recordIn(path, paths)

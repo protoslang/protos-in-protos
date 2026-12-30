@@ -68,6 +68,23 @@ IdentityMap.construct: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
     Runtime.newIdentityTable(this)
 }
+// Finds a key with its own `hash` or `==`. Answers the position of its entry, or -1, and its
+// hash. The Map cannot change while `==` runs, and that ends also when something leaves it.
+seek: (map, key) => {
+    hash: key.hash()
+    Runtime.require(Runtime.isInteger(hash), "a hash has to be an Integer")
+    position: Runtime.candidate(map, hash, -1)
+    while(position >= 0) {
+        stored: Runtime.element(map, position)
+        Runtime.hold(map, 1)
+        answer: Runtime.attempt(() => key == stored)
+        Runtime.hold(map, -1)
+        if(Runtime.isLeft(answer)) { Runtime.leave(Runtime.destination(), Runtime.carried()) }
+        if(answer) { ^[position, hash] }
+        position = Runtime.candidate(map, hash, position)
+    }
+    [-1, hash]
+}
 // Creates the methods for the Maps of a kind. Those of the other one do not accept them.
 createKeyed: (prototype, kind) => {
     prototype.size: () => {
@@ -93,9 +110,6 @@ createKeyed: (prototype, kind) => {
     prototype.atPut: (key, value) => {
         Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
         Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
-        if(!Runtime.isOpen(this)) {
-            Runtime.require(Runtime.search(this, key, kind) >= 0, "a closed Map cannot have new keys")
-        }
         Runtime.put(this, key, value, kind)
     }
     prototype.remove: (key) => {
@@ -104,6 +118,8 @@ createKeyed: (prototype, kind) => {
         Runtime.require(Runtime.isOpen(this), "a closed Map cannot lose keys")
         position: Runtime.search(this, key, kind)
         Runtime.require(position >= 0, "the Map does not have this key")
+        // The search can run code of the program, which can close the Map.
+        Runtime.require(Runtime.isOpen(this), "a closed Map cannot lose keys")
         value: Runtime.element(this, position + 2)
         Runtime.erase(this, position)
         value

@@ -1,0 +1,367 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// Keys of Maps with their own `hash` or `==`. It must print the same directly in Protos and
+// compiled to an executable.
+
+fails: (block) => { print(Error.handle(() => { block(); "finished" }, (error) => "failed")) }
+
+log: ""
+show: () => {
+    print(log)
+    log = ""
+}
+
+// A key that writes what is done with it. Those of the same group are equal.
+key: (l, g, n) => {
+    made: {
+        label: l
+        group: g
+        number: n
+        hash: () => {
+            log = log + "h" + this.label + " "
+            this.number
+        }
+        equals: (other) => {
+            log = log + this.label + "=" + other.label + " "
+            this.group == other.group
+        }
+    }
+    made.alias("equals", "==")
+}
+
+// ---- Own `hash`, own `==` and both -----------------------------------------------
+
+hashed: { hash: () => 7 }
+onlyHash: %{ hashed: 1 }
+print(onlyHash[hashed])
+print(onlyHash.containsKey(hashed {}))
+
+equal: { id: 1; equals: (other) => this.id == other.id }.alias("equals", "==")
+onlyEquality: %{ equal: 2 }
+print(onlyEquality[equal])
+print(onlyEquality.containsKey(equal {}))
+
+// There is no shortcut for the same object.
+never: { equals: (other) => false }.alias("equals", "==")
+unfound: %{ never: 3 }
+print(unfound.containsKey(never))
+print(unfound.size())
+
+base: {}
+base.createSlot("hash", () => 5)
+base.createSlot("==", (other) => this.id == other.id)
+inherited: %{ base { id: 1 }: "one" }
+print(inherited[base { id: 1 }])
+print(inherited.containsKey(base { id: 2 }))
+
+// ---- One `hash` in each operation --------------------------------------------------
+
+a: key("a", 1, 10)
+b: key("b", 1, 10)
+c: key("c", 3, 10)
+once: %{}
+once[a] = 1
+show()
+once[b] = 2
+show()
+print(once[a])
+show()
+print(once.containsKey(b))
+show()
+print(once.atIfAbsent(b, () => 0))
+show()
+print(once.atIfAbsent(c, () => 0))
+show()
+
+// The stored key stays.
+once.each((stored, value) => {
+    print(stored.label)
+    print(value)
+})
+
+print(once.remove(b))
+show()
+once[a] = 4
+log = ""
+once.close()
+fails(() => { once[c] = 5 })
+show()
+once[b] = 6
+show()
+print(once[a])
+show()
+fails(() => once.remove(a))
+
+literal: %{ a: 1; c: 2 }
+show()
+print(literal.size())
+fails(() => %{ a: 1; b: 2 })
+show()
+
+// ---- The order of the comparisons ---------------------------------------------------
+
+x: key("x", 1, 20)
+y: key("y", 2, 20)
+z: key("z", 3, 20)
+far: key("far", 1, 21)
+ordered: %{}
+ordered[x] = "x"
+ordered[far] = "far"
+ordered[y] = "y"
+ordered[z] = "z"
+show()
+print(ordered[z])
+show()
+print(ordered[x])
+show()
+print(ordered.containsKey(key("w", 4, 20)))
+show()
+
+// ---- Any Integer as a hash ----------------------------------------------------------
+
+quiet: (g, n) => {
+    made: {
+        group: g
+        number: n
+        hash: () => this.number
+        equals: (other) => this.group == other.group
+    }
+    made.alias("equals", "==")
+}
+numbers: %{}
+numbers[quiet(1, 0)] = "zero"
+numbers[quiet(1, -3)] = "negative"
+numbers[quiet(1, 1 << 70)] = "large"
+numbers[quiet(1, -(1 << 70))] = "negative large"
+print(numbers.size())
+print(numbers[quiet(1, 0)])
+print(numbers[quiet(1, -3)])
+print(numbers[quiet(1, 1 << 70)])
+print(numbers[quiet(1, -(1 << 70))])
+print(numbers.containsKey(quiet(1, (1 << 70) + 1)))
+print(numbers.containsKey(quiet(2, 1 << 70)))
+print(numbers.containsKey(quiet(1, 3)))
+
+fails(() => { numbers[{ hash: () => "1" }] = 1 })
+fails(() => { numbers[{ hash: () => null }] = 1 })
+fails(() => { numbers[{ hash: () => 1.0 }] = 1 })
+odd: { hash: () => 0; equals: (other) => 7 }.alias("equals", "==")
+fails(() => numbers.containsKey(odd))
+print(numbers.size())
+
+// ---- A Map that grows ------------------------------------------------------------------
+
+many: %{}
+for(i, 0, 30) { many[quiet(i, 40)] = i }
+for(i, 0, 30) {
+    if(i % 2 == 0) { many.remove(quiet(i, 40)) }
+}
+print(many.size())
+print(many.containsKey(quiet(0, 40)))
+print(many[quiet(29, 40)])
+for(i, 0, 30) {
+    if(i % 2 == 0) { many[quiet(i, 40)] = i + 100 }
+}
+print(many.size())
+print(many[quiet(0, 40)])
+print(many[quiet(28, 40)])
+total: 0
+many.each((stored, value) => { total = (total * 31 + value) % 1000003 })
+print(total)
+
+// ---- A hash that changes -----------------------------------------------------------------
+
+moving: { number: 1; hash: () => this.number }
+moved: %{ moving: "value" }
+moving.number = 2
+print(moved.containsKey(moving))
+moving.number = 1
+print(moved[moving])
+
+// `hash` can change the Map before the insertion.
+grown: %{}
+adding: { hash: () => {
+    grown[1] = "added"
+    8
+} }
+grown[adding] = "key"
+print(grown.size())
+print(grown[adding])
+grown.each((stored, value) => print(value))
+
+// ---- Changes while `==` runs ---------------------------------------------------------------
+
+meddle: () => null
+busy: { hash: () => 9; equals: (other) => {
+    meddle()
+    true
+} }.alias("equals", "==")
+held: %{ 1: "one" }
+held[busy] = "busy"
+elsewhere: %{}
+
+meddle = () => { held[2] = 2 }
+fails(() => held[busy])
+meddle = () => { held[1] = "changed" }
+fails(() => held[busy])
+meddle = () => { held.remove(1) }
+fails(() => held[busy])
+// A nested search does not let its `hash` escape the outer comparison scope.
+nested: { hash: () => {
+    held[2] = 2
+    9
+} }
+meddle = () => held.containsKey(nested)
+fails(() => held[busy])
+print(held.size())
+meddle = () => {
+    print(held[1])
+    print(held.size())
+    elsewhere[1] = 1
+}
+print(held[busy])
+print(elsewhere.size())
+meddle = () => {
+    meddle = () => null
+    print(held[busy])
+}
+print(held[busy])
+meddle = () => null
+held[2] = 2
+print(held.size())
+
+meddle = () => Error().signal()
+fails(() => held[busy])
+held[3] = 3
+print(held.size())
+
+leaving: () => {
+    leave: () => { ^"left" }
+    meddle = () => leave()
+    held.containsKey(busy)
+    "stayed"
+}
+print(leaving())
+meddle = () => null
+held[4] = 4
+print(held.size())
+
+// ---- Closing and freezing while the key is searched ----------------------------------------
+
+armed: () => null
+hashing: { hash: () => {
+    armed()
+    1
+} }
+comparing: { hash: () => 2; equals: (other) => {
+    armed()
+    true
+} }.alias("equals", "==")
+
+frozenByHash: %{}
+armed = () => frozenByHash.freeze()
+fails(() => { frozenByHash[hashing] = 1 })
+print(frozenByHash.size())
+
+closedByHash: %{}
+armed = () => closedByHash.close()
+fails(() => { closedByHash[hashing] = 1 })
+print(closedByHash.size())
+
+armed = () => null
+removedByHash: %{ hashing: 1 }
+armed = () => removedByHash.close()
+fails(() => removedByHash.remove(hashing))
+print(removedByHash.size())
+armed = () => null
+removedByHash[hashing] = 2
+print(removedByHash[hashing])
+
+frozenByEquality: %{ comparing: 1 }
+armed = () => frozenByEquality.freeze()
+fails(() => { frozenByEquality[comparing] = 2 })
+armed = () => null
+print(frozenByEquality[comparing])
+
+closedByEquality: %{ comparing: 1 }
+armed = () => closedByEquality.close()
+fails(() => closedByEquality.remove(comparing))
+armed = () => null
+print(closedByEquality.size())
+
+// ---- A Task while `==` waits ------------------------------------------------------------------
+
+waited: %{ comparing: "kept" }
+armed = () => {
+    print((() => Error.handle(() => {
+        waited[2] = 2
+        "changed"
+    }, (error) => "refused")).future().value())
+}
+print(waited[comparing])
+armed = () => null
+waited[2] = 2
+print(waited.size())
+
+// ---- Strings and keys with the same hash --------------------------------------------------------
+
+posing: { hash: () => "a".hash(); equals: (other) => other == "a" }.alias("equals", "==")
+strings: %{ "a": 1 }
+print(strings[posing])
+posed: %{ posing: 2 }
+print(posed.containsKey("a"))
+silent: { hash: () => "a".hash() }
+print(strings.containsKey(silent))
+
+// ---- Paths and IdentityMaps ----------------------------------------------------------------------
+
+paths: %{ Path.relative().child("a"): 1 }
+print(paths[Path.relative().child("a")])
+print(paths.containsKey(Path.relative().child("b")))
+
+log = ""
+identity: IdentityMap()
+identity[a] = 1
+print(identity[a])
+print(identity.containsKey(b))
+print(identity.remove(a))
+show()
+
+// ---- Matching -----------------------------------------------------------------------------------------
+
+change: () => null
+wanted: { hash: () => {
+    change()
+    12
+}; equals: (other) => true }.alias("equals", "==")
+present: { hash: () => 12 }
+subject: %{}
+subject[present] = "first"
+subject["b"] = "second"
+pattern: %{ wanted: Capture; "b": Capture }
+change = () => {
+    subject["b"] = "changed"
+    subject["c"] = 1
+}
+captured: pattern.match(subject)
+print(captured[0])
+print(captured[1])
+print(subject["b"])
+print(subject.size())
+
+even: { equals: (other) => other % 2 == 0 }.alias("equals", "==")
+print(match(4) { even: "even"; Any: "odd" })
+print(match(3) { even: "even"; Any: "odd" })

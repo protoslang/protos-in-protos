@@ -111,10 +111,8 @@ define internal i1 @is_hidden(ptr %name) {
   %frozen = icmp eq ptr %name, @frozen_message
   %closed = icmp eq ptr %name, @closed_name
   %record = icmp eq ptr %name, @record_name
-  %key = icmp eq ptr %name, @key_name
   %state = or i1 %frozen, %closed
-  %inside = or i1 %record, %key
-  %hidden = or i1 %state, %inside
+  %hidden = or i1 %state, %record
   ret i1 %hidden
 }
 

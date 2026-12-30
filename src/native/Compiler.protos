@@ -598,6 +598,7 @@ moduleText: () => {
         installedText("@work", "@worker", []),
         installedText("@finish", "@finisher", ["%error"]),
         installedText("@spell", "@speller", ["%number"]),
+        installedText("@seek", "@seeker", ["%map", "%key"]),
         applyText(),
         calling,
         operateText(),
@@ -1992,10 +1993,8 @@ primitives["support"] = (node) => {
     nullWord
 }
 
-// Gives an object what no program can see: its record, and the String that says which other
-// objects it is equal to.
+// Gives an object what no program can see: its record.
 primitives["attach"] = (node) => callRuntime("attach", [...operandsOf(node), "ptr @record_name"])
-primitives["attachKey"] = (node) => callRuntime("attach", [...operandsOf(node), "ptr @key_name"])
 // Writing an octet needs only a store after checking the index and value. Keep those checks
 // together, without runtime calls for the write or either conversion.
 primitives["write"] = (node) => {
@@ -2031,6 +2030,7 @@ primitives["install"] = (node) => {
     emit("store i64 " + given[2] + ", ptr @worker")
     emit("store i64 " + given[3] + ", ptr @finisher")
     emit("store i64 " + given[4] + ", ptr @speller")
+    emit("store i64 " + given[5] + ", ptr @seeker")
     nullWord
 }
 
@@ -2161,6 +2161,11 @@ keyNames: () => "ptr " + slotNamed("hash") + ", ptr " + slotNamed("==")
 for(name in ["search", "put"]) {
     primitives[name] = (node) => callRuntime(name, [...operandsOf(node), keyNames()])
 }
+primitives["isSpecial"] = (node) => {
+    word: compileNode(node.arguments[0])
+    booleanOf(result("call i1 @is_special(i64 " + word + ", " + keyNames() + ")"))
+}
+primitives["copyTable"] = (node) => callRuntime("copy_table", operandsOf(node))
 
 // Creates a slot with a name that is not that of a variable, as `+`.
 primitives["define"] = (node) => {
@@ -2201,7 +2206,7 @@ primitives["isLess"] = (node) => {
 
 primitives["newFraction"] = (node) => callRuntime("new_pair", ["ptr @fraction_map", ...operandsOf(node)])
 primitives["newComplex"] = (node) => callRuntime("new_pair", ["ptr @complex_map", ...operandsOf(node)])
-primitives["hash"] = (node) => callRuntime("hash_of", [...operandsOf(node), "ptr null", "ptr null"])
+primitives["hash"] = (node) => callRuntime("hash_of", operandsOf(node))
 
 operandsOf: (node) => Arrays.map(compileAll(node.arguments), (word) => "i64 " + word)
 

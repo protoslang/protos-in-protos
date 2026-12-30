@@ -247,7 +247,7 @@ finish: (error) => {
     handlers = null
     endScope(error !== null)
 }
-Runtime.install(signal, fail, work, finish, numberText)
+Runtime.install(signal, fail, work, finish, numberText, seek)
 
 Future.value: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
