@@ -268,3 +268,74 @@ record: { hash: 5; remove: () => "removed"; containsKey: (key) => key }
 print(record.hash)
 print(record.remove())
 print(record.containsKey(3))
+
+// ---- The factory of a construction ---------------------------------------------------
+
+// A construction uses the factory that the name `Map` finds when the program runs: one
+// hidden by a variable, by a slot of the object being built, or by a binding of a
+// context. The entries go into what the factory constructs, without `atPut`.
+derived: Map {
+    marker: 7
+
+    atPut: (key, value) => {
+        ^999
+    }
+}
+hiddenByVariable: () => {
+    Map: derived
+    mapping: %{ "first": 1; "second": 2 }
+    (mapping.marker == 7) && (mapping["first"] == 1) && (mapping["second"] == 2) && (mapping.size() == 2)
+}
+print(hiddenByVariable())
+holder: {
+    Map: derived
+    made: %{ "key": 42 }
+}
+print(holder.made.marker)
+print(holder.made["key"])
+hiddenByContext: () => {
+    context
+    Map: derived
+    %{ "key": 1 }["key"]
+}
+print(hiddenByContext())
+
+// A factory that changes what calling it constructs does not build a Map from entries.
+copied: Map {}
+copied.construct: Map.slotValue("construct")
+fails(() => { Map: copied; %{} })
+print(copied().parent() === copied)
+fails(() => { Map: Map { call: () => Map() }; %{ "key": 1 } })
+fails(() => { Map: Map { construct: () => Map() }; %{ "key": 1 } })
+print(derived().parent() === derived)
+
+// Only an object that delegates to a factory can be the receiver of its `construct`.
+ordinary: { construct: Map.slotValue("construct") }
+fails(() => ordinary())
+fails(() => ordinary.construct())
+ordinaryIdentity: { construct: IdentityMap.slotValue("construct") }
+fails(() => ordinaryIdentity())
+crossed: IdentityMap { construct: Map.slotValue("construct") }
+fails(() => crossed())
+derivedIdentity: IdentityMap {}
+print(derivedIdentity().parent() === derivedIdentity)
+print(derivedIdentity().size())
+
+// The Maps of a factory are different, and keep what each one has. A slot that the factory
+// gains later is found also where the message was already sent.
+growing: Map {}
+sizeOf: (map) => map.size()
+one: growing()
+two: growing()
+one["a"] = 1
+one.own: "only one"
+print(sizeOf(one))
+print(sizeOf(two))
+print(two.hasSlot("own"))
+plain: growing {}
+fails(() => sizeOf(plain))
+growing.size: () => "changed"
+print(sizeOf(one))
+print(sizeOf(two))
+print(one.own)
+print(Map.construct().size())

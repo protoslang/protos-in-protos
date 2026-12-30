@@ -20,6 +20,7 @@
 //! The first word of an object is its map, which objects with the same parent and
 //! slots share. A map has its last slot, and the map without it is `previous`. The maps
 //! with one more slot are a list: `extended` is the first one, and `sibling` the next.
+//! In the map of the children of an object, `sibling` is that of the Maps it constructs.
 //! The `kind` of a map is 1 in Closures, 2 in IdentityMaps, 4 in Maps of the program, 6 in
 //! Arrays, 8 in Bytes, 10 in modules, and 0 in the others, plus 16 when the object is
 //! frozen, so only that of Closures is odd. Freezing an object adds to its map a slot that has no place, so objects with
@@ -1432,6 +1433,40 @@ text: """
       store ptr %map, ptr %table
       %word = ptrtoint ptr %table to i64
       ret i64 %word
+    }
+
+    ; A Map or an IdentityMap whose parent is `factory`, which is the standard object that
+    ; `standard` has as parent, or delegates to it.
+    define internal i64 @child_table(i64 %factory, ptr %standard) {
+      %maker = load i64, ptr %standard
+      %fixed = icmp eq i64 %factory, %maker
+      br i1 %fixed, label %known, label %derived
+    known:
+      %table = call i64 @new_table(ptr %standard)
+      ret i64 %table
+    derived:
+      %map = call ptr @table_map_of(i64 %factory, ptr %standard)
+      %other = call i64 @new_table(ptr %map)
+      ret i64 %other
+    }
+
+    ; The map of the tables without slots and with this parent. It is the sibling of the map
+    ; of its other children: no object delegates to both `Map` and `IdentityMap`, so there is
+    ; only one.
+    define internal ptr @table_map_of(i64 %factory, ptr %standard) {
+      %children = call ptr @child_map(i64 %factory)
+      %place = getelementptr %Map, ptr %children, i32 0, i32 5
+      %known = load ptr, ptr %place
+      %unknown = icmp eq ptr %known, null
+      br i1 %unknown, label %create, label %found
+    found:
+      ret ptr %known
+    create:
+      %kind_place = getelementptr %Map, ptr %standard, i32 0, i32 1
+      %kind = load i64, ptr %kind_place
+      %new = call ptr @new_map(i64 %factory, i64 %kind, ptr null, ptr null, i64 0, ptr null)
+      store ptr %new, ptr %place
+      ret ptr %new
     }
 
     ; Whether the value is a Map of this kind. Fails when it is not.

@@ -166,7 +166,6 @@ tests: [
         rejects("print(value: 1)", "Named")
         rejects("7.div(by: 1)", "Named")
         rejects("Encoding.UTF16", "the slot UTF16")
-        rejects("f: () => %{}; Map: 1", "a Map where a variable can hide its name")
         rejects("^ 1", "^ outside a function")
         rejects("if(true) { ^ 1 }", "^ outside a function")
         rejects("a: { b: ^ 1 }", "^ outside a function")

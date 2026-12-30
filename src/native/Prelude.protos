@@ -403,14 +403,14 @@ text: """
     Runtime.freeze(Array)
 
     Map.construct: () => {
-        Runtime.support(this === Map, "calling this value is not supported yet")
+        Runtime.require(delegates(this, Map), "this value cannot construct a Map")
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-        Runtime.newTable()
+        Runtime.newTable(this)
     }
     IdentityMap.construct: () => {
-        Runtime.support(this === IdentityMap, "calling this value is not supported yet")
+        Runtime.require(delegates(this, IdentityMap), "this value cannot construct a Map")
         Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-        Runtime.newIdentityTable()
+        Runtime.newIdentityTable(this)
     }
     // Creates the methods for the Maps of a kind. Those of the other one do not accept them.
     createKeyed: (prototype, kind) => {

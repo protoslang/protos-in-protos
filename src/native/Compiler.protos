@@ -2046,8 +2046,14 @@ primitives["invokable"] = (node) => {
     continueWith(result("call i64 @accept(i64 " + block + ", ptr " + slotNamed("call") + ")"))
 }
 
-primitives["newTable"] = (node) => result("call i64 @new_table(ptr @table_map)")
-primitives["newIdentityTable"] = (node) => result("call i64 @new_table(ptr @identity_table_map)")
+// A new Map or IdentityMap whose parent is the factory that the only argument gives.
+tableOf: (standard) => (node) => {
+    factory: compileNode(node.arguments[0])
+    result("call i64 @child_table(i64 " + factory + ", ptr " + standard + ")")
+}
+
+primitives["newTable"] = tableOf("@table_map")
+primitives["newIdentityTable"] = tableOf("@identity_table_map")
 
 // The prototype of Bytes, which has no name in a program.
 primitives["bytes"] = (node) => wordOf("@bytes")
@@ -2301,8 +2307,11 @@ compileRemoval: (node) => {
 }
 
 rules["Map"] = (node) => {
-    if(!isStandardName(node.factory, "Map")) { unsupported("a Map where a variable can hide its name") }
-    map: result("call i64 @new_table(ptr @table_map)")
+    map: if(isStandardName(node.factory, "Map")) {
+        result("call i64 @new_table(ptr @table_map)")
+    } else {
+        hiddenFactoryMap(node)
+    }
     for(entry in node.entries) {
         key: compileNode(entry.key)
         value: compileNode(entry.value)
@@ -2310,6 +2319,22 @@ rules["Map"] = (node) => {
         continueIf(result("call i1 @define(" + operands + ")"), "left")
     }
     map
+}
+
+// A `%{...}` whose `Map` something can hide: the ordinary lookup chooses the factory
+// when the program runs, and only one whose `call` and `construct` keep the standard
+// behavior may build the Map, which is what calling it constructs.
+hiddenFactoryMap: (node) => {
+    factory: compileNode(node.factory)
+    reason: failure("the construction does not use the standard Map")
+    requireObject(factory, reason)
+    names: "ptr " + slotNamed("call") + ", ptr " + slotNamed("construct")
+    pair: result("call {i64, i64} @callable(ptr " + newSite("%Site") + ", i64 " + factory + ", " + names + ")")
+    method: continueWith(result("extractvalue {i64, i64} " + pair + ", 0"))
+    owner: result("extractvalue {i64, i64} " + pair + ", 1")
+    check(result("icmp eq i64 " + owner + ", " + wordOf("@table")), reason)
+    given: argumentsOf([])
+    continueWith(run(codeOf(method), method, factory, owner, countWord(0, 1), given))
 }
 
 rules["Closure"] = (node) => {

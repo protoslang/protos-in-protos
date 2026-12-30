@@ -87,7 +87,12 @@ the number of arguments is wrong|%{}.at()
 the number of arguments is wrong|%{ 1: 2 }.each((k, v) => k, 1)
 this value cannot be called|%{ 1: 2 }.each(null)
 this value cannot be called|%{}.atIfAbsent(1, 5)
-calling this value is not supported yet|m: Map {}; m()
+the construction does not use the standard Map|Map: 5; %{}
+the construction does not use the standard Map|Map: {}; %{}
+the construction does not use the standard Map|Map: Map { call: () => Map() }; %{ "key": 1 }
+the construction does not use the standard Map|Map: Map { construct: () => Map() }; %{ "key": 1 }
+the construction does not use the standard Map|Map: IdentityMap; %{}
+the construction does not use the standard Map|f: () => { Map: () => 7; %{} }; f()
 a key with its own hash is not supported yet|m: %{}; Error.handle(() => { m[{ hash: () => 1 }] = 2 }, (e) => 1)
 print of an object is not supported yet|print(%{})
 this value cannot have new slots|Map.x: 1

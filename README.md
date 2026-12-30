@@ -102,6 +102,9 @@ part of Protos works:
   `each`, and also `a[i]` and `a[i] = value`.
 - Maps, with `%{...}` and `Map()`, `size`, `at`, `atPut`, `containsKey`, `atIfAbsent`,
   `remove` and `each`, and also `m[k]` and `m[k] = value`. `IdentityMap()` has the same ones.
+  The factory of `%{...}` is the one that the name `Map` finds when the program runs, also one
+  hidden by a variable, a slot or a context, as long as its `call` and `construct` keep the
+  standard behavior; `Map()` and a factory derived from `Map` construct with their own parent.
 - `Encoding.UTF8` and `Encoding.Latin1`, with `encode` and `decode`, and Bytes, with `size`,
   `at`, `atPut`, `add`, `addRange` and `each`.
 - `freeze` of any object except a module.
@@ -171,10 +174,10 @@ slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 `slotNames`, `alias` and `without` of a standard object, `hasSlot` of one for a slot that is
 missing here, a new slot with a computed name that is that of a message that runs in place, a call
-of an object that delegates to `Array` or `Map`, and `init` of an Integer. So does a key of a Map
+of an object that delegates to `Array`, and `init` of an Integer. So does a key of a Map
 with its own `hash`, a wait for a Task that can never end, `open` of a Path with several
 components, `hostPaths.resolve`, and the other operations of files, such as `entries`,
-`remove`, `replace`, `seek` or `size`. `%{...}` needs that no variable of the program can hide `Map`. A recursion that is too deep
+`remove`, `replace`, `seek` or `size`. A recursion that is too deep
 ends the process without an Error. The stack of each Task has 8 MB.
 
 ## Development
