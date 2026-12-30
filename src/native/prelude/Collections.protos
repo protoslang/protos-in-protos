@@ -1,0 +1,128 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Arrays and Maps. This is a part of the prelude, which `Errors.protos` describes.
+
+Array.construct: () => {
+    Runtime.support(this === Array, "calling this value is not supported yet")
+    Runtime.arguments()
+}
+Array.recognizes: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(this === Array, "only the prototype recognizes its values")
+    Runtime.isArray(value)
+}
+Array.size: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.length(this)
+}
+Array.at: (index) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    size: Runtime.length(this)
+    Runtime.require(Runtime.isInteger(index), "an Integer was expected")
+    Runtime.require((0 <= index) && (index < size), "the index is out of range")
+    Runtime.element(this, index)
+}
+Array.atPut: (index, value) => {
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    size: Runtime.length(this)
+    Runtime.require(Runtime.isInteger(index), "an Integer was expected")
+    Runtime.require((0 <= index) && (index < size), "the index is out of range")
+    Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+    Runtime.replace(this, index, value)
+}
+// The block can change the Array, so this visits a copy.
+Array.each: (block) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    elements: [...this]
+    Runtime.invokable(block)
+    size: Runtime.length(elements)
+    index: 0
+    while(index < size) {
+        block(Runtime.element(elements, index))
+        index = index + 1
+    }
+    this
+}
+Runtime.freeze(Array)
+
+Map.construct: () => {
+    Runtime.require(delegates(this, Map), "this value cannot construct a Map")
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.newTable(this)
+}
+IdentityMap.construct: () => {
+    Runtime.require(delegates(this, IdentityMap), "this value cannot construct a Map")
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.newIdentityTable(this)
+}
+// Creates the methods for the Maps of a kind. Those of the other one do not accept them.
+createKeyed: (prototype, kind) => {
+    prototype.size: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.associations(this, kind)
+    }
+    prototype.containsKey: (key) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.search(this, key, kind) >= 0
+    }
+    // The value of an entry is two words after its key.
+    prototype.at: (key) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        position: Runtime.search(this, key, kind)
+        Runtime.require(position >= 0, "the Map does not have this key")
+        Runtime.element(this, position + 2)
+    }
+    prototype.atIfAbsent: (key, fallback) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        position: Runtime.search(this, key, kind)
+        if(position >= 0) { Runtime.element(this, position + 2) } else { fallback() }
+    }
+    prototype.atPut: (key, value) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        if(!Runtime.isOpen(this)) {
+            Runtime.require(Runtime.search(this, key, kind) >= 0, "a closed Map cannot have new keys")
+        }
+        Runtime.put(this, key, value, kind)
+    }
+    prototype.remove: (key) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+        Runtime.require(Runtime.isOpen(this), "a closed Map cannot lose keys")
+        position: Runtime.search(this, key, kind)
+        Runtime.require(position >= 0, "the Map does not have this key")
+        value: Runtime.element(this, position + 2)
+        Runtime.erase(this, position)
+        value
+    }
+    // The block can change the Map, so this visits a copy.
+    prototype.each: (block) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.associations(this, kind)
+        Runtime.invokable(block)
+        pairs: Runtime.pairs(this)
+        size: Runtime.length(pairs)
+        index: 0
+        while(index < size) {
+            block(Runtime.element(pairs, index), Runtime.element(pairs, index + 1))
+            index = index + 2
+        }
+        this
+    }
+    Runtime.freeze(prototype)
+}
+createKeyed(Map, 4)
+createKeyed(IdentityMap, 2)

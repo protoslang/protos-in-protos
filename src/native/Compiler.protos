@@ -20,7 +20,7 @@
 //! their operands and their result fit. Otherwise, the first operand receives an ordinary
 //! message, and the methods of the prelude work with any number. The word 0 is never a value: a function
 //! answers it when `^` or an Error leaves it, after storing where that goes, and its
-//! caller does the same. `Runtime.ll` describes that and the objects.
+//! caller does the same. `runtime/Data.ll` describes that and the objects.
 //!
 //! `^` is a normal return in the function that it returns from. When a Closure inside a
 //! function has a `^`, the function has a context, and its first variable, `^`, has the
@@ -42,7 +42,7 @@
 //! A program creates slots only with names that are written in it, so any other name
 //! is of something standard. Those that `tests` and `blocks` have are for Integers,
 //! Strings, Booleans and Closures written in place, and no object can have a slot with
-//! that name. The other standard messages are methods of `Prelude.protos`, which is
+//! that name. The other standard messages are methods of the prelude, which is
 //! compiled with every program.
 //!
 //! What has no rule here signals `Unsupported`.
@@ -148,8 +148,8 @@ current: null
 
 /// Answers the LLVM IR of the program in the file `path`. `read` answers the text of a file of
 /// an owner, "program" or "std", or null when it cannot be read. The paths of the program are
-/// relative to its directory. The owner "native" has `Runtime.ll` and `Prelude.protos`, which
-/// `read` must always answer.
+/// relative to its directory. The owner "native" has the files of `runtime` and `prelude`,
+/// which `read` must always answer.
 ///
 /// What has no support in a file of the Standard Library ends the program when it runs, and
 /// in one of the program signals `Unsupported`.
@@ -176,7 +176,7 @@ compile: (path, read) => {
     removesSlots = false
     computesNames = false
     provided = %{}
-    module = addModule("prelude", "", readText("native", "Prelude.protos"))
+    module = addModule("prelude", "", joined("prelude/", preludeFiles))
     survey(module.body)
     operations.each((name, count) => { slots[name] = true })
     // The prelude creates it with `define`, as those of the operations.
@@ -199,6 +199,18 @@ compile: (path, read) => {
     for(index, first, modules.size()) { compileModule(modules[index]) }
     moduleText()
 }
+
+// The files of the runtime and of the prelude. Those of the prelude run in this order.
+runtimeFiles: [
+    "Data.ll", "Memory.ll", "Objects.ll", "Calls.ll", "Maps.ll", "Strings.ll", "Operators.ll",
+    "Numbers.ll", "System.ll"
+]
+preludeFiles: [
+    "Errors.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos", "Collections.protos",
+    "Futures.protos", "Strings.protos", "Ranges.protos", "Files.protos"
+]
+
+joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
 
 treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source).root)
 
@@ -541,7 +553,7 @@ moduleText: () => {
     calling: callValueText()
     codes: Arrays.map(functions.toArray(), functionText)
     texts: newCollector()
-    texts.add(readText("native", "Runtime.ll"))
+    texts.add(joined("runtime/", runtimeFiles))
     for(module in modules) {
         code: numbered("{ ptr @body", module.number)
         map: "%Map { i64 " + contextWord + ", i64 10, ptr null, ptr null, i64 0, ptr null, ptr null }"

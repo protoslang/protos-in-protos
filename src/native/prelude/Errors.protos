@@ -1,0 +1,127 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The standard objects that every native program has, written in Protos. They are
+//! compiled with the program, and run before it. This file has the Errors.
+//!
+//! The compiler joins the files of this directory in the order that `Compiler.protos` says, and
+//! they are one module: each one uses the variables of the others without importing them.
+//!
+//! `Object`, `Context`, `Number`, `Integer`, `SmallInteger`, `BigInteger`, `Fraction`, `Float`,
+//! `Complex`, `Array`, `Map`, `IdentityMap`, `String`, `Range`, `InvertedRange`, `Encoding`,
+//! `Future`, `Path`, `Process`, the prototype of Bytes and those of Errors exist already,
+//! without slots. Here, `Runtime` is not an object: each of its messages is a function of
+//! the runtime, or a rule of `Compiler.protos`. `require` signals an Error unless its
+//! condition is true, and `support` ends the program. `count` is the number of arguments that
+//! the method received, and `arguments` is an Array with them.
+//! `initialize` sends `init` with the same arguments to an object, and answers the object.
+//! `attempt` runs a Closure and continues here also when `^` or an Error leaves it, which
+//! `isLeft` tells from its answer. Then `destination` and `carried` say where it goes, and
+//! `leave` continues to there. `holds` and `stored` find a slot by the number of its name,
+//! which `newName` gives to a String, and `knownNames` answers those of the code. `run` runs a
+//! Closure without looking for its slot `call`. `install` gives
+//! the runtime the functions that it calls. `attach` gives an object a record that no program
+//! can see, which `attached` answers, or null. `named` gives a method more parameters than two,
+//! which a call can name: it answers an Array, where `received` reads each one and `isLeft`
+//! tells the absent ones. `acceptNames` does it for the parameters of the method. `define`
+//! creates a slot whose name is not that of a variable. `isSmall` is whether a value is an
+//! Integer of up to 63 bits, the only ones that the functions of the runtime accept, except
+//! those that work with any two Integers: `add`, `subtract`, `multiply`, `divide`, `remainder`,
+//! `greatestDivisor`, `bitAnd`, `bitOr`, `bitXor`, and `compare`, whose answer has the order of
+//! the two with 0. `addFloats`, `subtractFloats`, `multiplyFloats`, `divideFloats`,
+//! `negateFloat` and `isLess` work with Floats. `scale` answers the Float of an Integer by a
+//! power of 2, and `exact` the Integer or the Fraction that is equal to a finite Float, or any
+//! other real number itself. `newFraction` and `newComplex` receive the two parts of a number
+//! that is already in its only form.
+//!
+//! The variables of this module are not visible in the program. The failures of the
+//! language call `signal`. An operator with a wrong first operand signals
+//! `SlotNotFound`, and with a wrong second one, `Error`.
+//!
+//! A method that Protos defines without code of its own accepts only its number of
+//! arguments. No function here has more than two parameters without a rest, nor any call more
+//! than two arguments, because every function of a program receives as many arguments as the
+//! one that has the most. Those of the ranges are ordinary Closures, which accept any other one.
+
+// The handlers that are installed, from the nearest one.
+handlers: null
+
+delegates: (object, prototype) => {
+    while((object !== null) && (object !== prototype)) { object = Runtime.parent(object) }
+    object !== null
+}
+// The handler is chosen before anything is left, and is not chosen again.
+signal: (error) => {
+    handler: handlers
+    while((handler !== null) && !(handler.waits && delegates(error, handler.prototype))) {
+        handler = handler.outer
+    }
+    if(handler !== null) { handler.waits = false }
+    Runtime.leave(handler, error)
+}
+// Something that `attempt` can run. A slot `call` can fail before its code runs.
+calling: (block) => () => block()
+runnable: (block) => if(Runtime.isPlain(block)) { block } else { calling(block) }
+
+fail: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    signal(Error {})
+}
+// The functions are chosen after `execute` and `endScope`, which the runtime calls.
+Error.signal: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.require(delegates(this, Error), "an Error was expected")
+    signal(this)
+}
+Error.handle: (body, action) => {
+    Runtime.require(delegates(this, Error), "an Error was expected")
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    Runtime.require(Runtime.isClosure(body) && Runtime.isClosure(action), "a Closure was expected")
+    handled: this
+    handler: { prototype: handled; outer: handlers; waits: true }
+    handlers = handler
+    answer: Runtime.attempt(runnable(body))
+    handlers = handler.outer
+    if(!Runtime.isLeft(answer)) { return answer }
+    destination: Runtime.destination()
+    carried: Runtime.carried()
+    if(destination !== handler) { Runtime.leave(destination, carried) }
+    action(carried)
+}
+Runtime.freeze(Error)
+Runtime.freeze(SlotNotFound)
+Runtime.freeze(IOError)
+Runtime.freeze(EncodingError)
+Runtime.freeze(InvalidIOArgument)
+Runtime.freeze(IOLifecycleError)
+Runtime.freeze(Cancelled)
+Runtime.freeze(FutureResolutionCycle)
+Runtime.freeze(InvalidReturn)
+Runtime.freeze(InvalidSuper)
+Runtime.freeze(InvalidPredicateResult)
+Runtime.freeze(InvalidComparatorResult)
+Runtime.freeze(InvalidComparatorOrder)
+
+// What leaves `cleanup` replaces what was leaving this Closure.
+Object.ensure: (cleanup) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isClosure(this) && Runtime.isClosure(cleanup), "a Closure was expected")
+    answer: Runtime.attempt(runnable(this))
+    destination: Runtime.destination()
+    carried: Runtime.carried()
+    cleanup()
+    if(Runtime.isLeft(answer)) { Runtime.leave(destination, carried) }
+    answer
+}

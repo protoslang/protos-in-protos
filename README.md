@@ -56,10 +56,10 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 [native](src/native) is another backend, which has just started. Its
 [Compiler](src/native/Compiler.protos) turns the same canonical tree into LLVM IR, for
 programs that run without Protos.
-[Runtime](src/native/Runtime.ll) is the IR that every program has: its objects
-and its memory. [Prelude](src/native/Prelude.protos) has the methods of Arrays,
+[runtime](src/native/runtime) is the IR that every program has: its objects
+and its memory. [prelude](src/native/prelude) has the methods of Arrays,
 Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, Paths and files,
-written in Protos and compiled with the program. The compiler reads both files each time it
+written in Protos and compiled with the program. The compiler reads the files of both each time it
 runs, so its executable needs them too.
 
 ```text

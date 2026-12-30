@@ -1,0 +1,119 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The text of a number. This is a part of the prelude, which `Errors.protos` describes.
+
+powerOf10: (exponent) => {
+    power: 1
+    left: exponent
+    while(left > 0) {
+        power = power * 10
+        left = left - 1
+    }
+    power
+}
+// The digits of the shortest decimal that is this positive Float when it is rounded, of the
+// nearest one of those, or the even one of two at the same distance. The answer has the digits,
+// an Integer that does not end in 0, and its power of 10.
+shortestDecimal: (value) => {
+    number: Runtime.exact(value)
+    above: numeratorOf(number)
+    below: denominatorOf(number)
+    // The first digit is the quotient of both, from 1 to 9.
+    order: 0
+    while(above < below) {
+        above = above * 10
+        order = order - 1
+    }
+    while(above >= below * 10) {
+        below = below * 10
+        order = order + 1
+    }
+    // The power of 10 of the last digit, as a quotient of two Integers.
+    above10: powerOf10(order)
+    below10: powerOf10(0 - order)
+    digits: 0
+    exponent: order
+    isFound: false
+    while(!isFound) {
+        lower: Runtime.divide(above, below)
+        left: Runtime.remainder(above, below)
+        isBelow: rounded(lower * above10, below10) == value
+        isAbove: (left != 0) && (rounded((lower + 1) * above10, below10) == value)
+        half: Runtime.compare(left * 2, below)
+        if(isBelow || isAbove) {
+            isFound = true
+            digits = lower
+            if(!isBelow || (isAbove && ((half > 0) || ((half == 0) && (lower % 2 == 1))))) { digits = lower + 1 }
+        } else {
+            above = above * 10
+            below10 = below10 * 10
+            exponent = exponent - 1
+        }
+    }
+    while(digits % 10 == 0) {
+        digits = Runtime.divide(digits, 10)
+        exponent = exponent + 1
+    }
+    [digits, exponent]
+}
+zeros: (count) => {
+    text: ""
+    left: count
+    while(left > 0) {
+        text = text + "0"
+        left = left - 1
+    }
+    text
+}
+positiveText: (value) => {
+    decimal: shortestDecimal(value)
+    digits: Runtime.integer_text(decimal[0])
+    size: Runtime.octets(digits)
+    // How many digits are before the point.
+    position: size + decimal[1]
+    if((position < -2) || (position > 7)) {
+        rest: if(size == 1) { "0" } else { Runtime.part(digits, 1, size, size - 1) }
+        return digits[0] + "." + rest + "E" + Runtime.integer_text(position - 1)
+    }
+    if(position <= 0) { return "0." + zeros(0 - position) + digits }
+    if(position >= size) { return digits + zeros(position - size) + ".0" }
+    Runtime.part(digits, 0, position, position) + "." + Runtime.part(digits, position, size, size - position)
+}
+floatText: (value) => {
+    if(isNaN(value)) { return "NaN" }
+    if(value === zero) { return "0.0" }
+    if((value === negativeZero) || (value < zero)) { return "-" + floatText(Runtime.negateFloat(value)) }
+    if(value == infinity) { "Infinity" } else { positiveText(value) }
+}
+// The canonical text of any number, which the runtime prints.
+numberText: (value) => {
+    if(Runtime.isInteger(value)) { return Runtime.integer_text(value) }
+    if(Runtime.isFloat(value)) { return floatText(value) }
+    first: numberText(Runtime.first_part(value))
+    second: numberText(Runtime.second_part(value))
+    if(Runtime.isFraction(value)) { first + "/" + second } else { "Complex(" + first + ", " + second + ")" }
+}
+// What `std:text` receives.
+fractionKernel: {
+    numerator: (value) => Runtime.first_part(value)
+    denominator: (value) => Runtime.second_part(value)
+}
+Runtime.freeze(fractionKernel)
+complexKernel: {
+    real: (value) => Runtime.first_part(value)
+    imaginary: (value) => Runtime.second_part(value)
+}
+Runtime.freeze(complexKernel)

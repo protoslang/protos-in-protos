@@ -1,0 +1,281 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Paths, files and the process. This is a part of the prelude, which `Errors.protos` describes.
+
+// Whether the String has the octet, which is not part of a longer scalar.
+hasOctet: (text, wanted) => {
+    position: Runtime.octets(text) - 1
+    while((position >= 0) && (Runtime.octet(text, position) != wanted)) { position = position - 1 }
+    position >= 0
+}
+
+// A Path has its components, and a String that is the same only in equal Paths: the octet
+// 255, which no String has, is before each component.
+paths: {}
+mark: Runtime.blank(1)
+Runtime.write(mark, 0, 255)
+newPath: (names, text) => {
+    path: Runtime.attach(Path {}, paths { components: names; key: text })
+    Runtime.freeze(Runtime.attachKey(path, text))
+}
+// The record of a value whose record has this parent, or null.
+recordIn: (value, kind) => {
+    record: Runtime.attached(value)
+    if((record !== null) && (Runtime.parent(record) === kind)) { record } else { null }
+}
+// What delegates to the prototype creates it too, but not a Path or what delegates to one.
+Path.relative: () => {
+    object: this
+    while((object !== null) && (object !== Path) && (recordIn(object, paths) === null)) {
+        object = Runtime.parent(object)
+    }
+    Runtime.require(object === Path, "only the prototype creates the empty Path")
+    newPath([], "")
+}
+Path.child: (name) => {
+    record: recordIn(this, paths)
+    Runtime.require(record !== null, "a Path was expected")
+    Runtime.require(Runtime.isString(name), "a String was expected")
+    Runtime.require((name != "") && (name != ".") && (name != ".."), "this name is not a component")
+    newPath([...record.components, name], Runtime.concat([record.key, mark, name]))
+}
+Runtime.freeze(Runtime.attachKey(Path, null))
+pathKernel: {
+    componentCount: (path) => {
+        record: recordIn(path, paths)
+        if(record === null) { -1 } else { record.components.size() }
+    }
+    componentAt: (path, index) => recordIn(path, paths).components[index]
+}
+Runtime.freeze(pathKernel)
+
+missing: () => {
+    Runtime.support(false, "this operation of files is not supported yet")
+    null
+}
+
+// An open File. `number` is that of the system, or -1 when it is closed.
+files: {}
+fileOf: (value) => {
+    record: recordIn(value, files)
+    Runtime.require(record !== null, "a File was expected")
+    record
+}
+readFile: (maximum) => {
+    record: fileOf(this)
+    if(!Runtime.isSmall(maximum) || (maximum < 1) || (maximum > 2147483647)) {
+        return failed(InvalidIOArgument)
+    }
+    if(record.number < 0) { return failed(IOLifecycleError) }
+    size: maximum
+    if(size > 65536) { size = 65536 }
+    buffer: Runtime.blank(size)
+    count: Runtime.read_file(record.number, buffer, size)
+    if(count < 0) { return failed(IOError) }
+    resolved(if(count == 0) { null } else { Runtime.wrap(buffer, count) })
+}
+writeFile: (source) => {
+    record: fileOf(this)
+    if(!Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
+    if(record.number < 0) { return failed(IOLifecycleError) }
+    size: Runtime.extent(source)
+    position: 0
+    while(position < size) {
+        count: Runtime.write_file(record.number, Runtime.buffer(source), position, size)
+        if(count < 0) { return failed(IOError) }
+        position = position + count
+    }
+    resolved(this)
+}
+closeFile: () => {
+    record: fileOf(this)
+    number: record.number
+    record.number = -1
+    if((number >= 0) && (Runtime.close_file(number) < 0)) { return failed(IOError) }
+    resolved(this)
+}
+newFile: (descriptor, access) => {
+    file: { close: closeFile; position: missing; seek: missing; seekBy: missing; seekToEnd: missing; size: missing }
+    if(access.reads) { file.read: readFile }
+    if(access.writes) {
+        file.truncate: missing
+        file.write: writeFile
+    }
+    Runtime.attach(file, files { number: descriptor })
+}
+
+// The options for `open` of the system, in Linux with x86-64.
+writeOnly: 1
+readAndWrite: 2
+createMissing: 64
+onlyNew: 128
+emptyFirst: 512
+// Never waits for the other end of a pipe, follows a link or gives the file to another program.
+safely: 2048 + 131072 + 524288
+
+isBoolean: (value) => (value === true) || (value === false)
+// Answers what finds the argument in a position, or `other` when it is absent.
+reader: (values) => (place, other) => {
+    isGiven: (place < Runtime.length(values)) && !Runtime.isLeft(Runtime.received(values, place))
+    if(isGiven) { Runtime.received(values, place) } else { other }
+}
+
+// `directory` is the text of the directory that it gives access to.
+filesystems: {}
+openFile: () => {
+    values: Runtime.named("path", "read", "write", "create", "createNew", "truncate")
+    record: recordIn(this, filesystems)
+    Runtime.require(record !== null, "a Filesystem was expected")
+    given: reader(values)
+    path: recordIn(given(0, null), paths)
+    access: { reads: given(1, true); writes: given(2, false) }
+    creates: given(3, false)
+    createsNew: given(4, false)
+    truncates: given(5, false)
+    if((path === null) || !isBoolean(access.reads) || !isBoolean(access.writes) || !isBoolean(creates) ||
+        !isBoolean(createsNew) || !isBoolean(truncates)) { return failed(InvalidIOArgument) }
+    if((!access.reads && !access.writes) || (truncates && !access.writes) || (creates && createsNew)) {
+        return failed(InvalidIOArgument)
+    }
+    count: path.components.size()
+    Runtime.support(count < 2, "a Path with several components is not supported yet")
+    // The directory itself is not a file.
+    if(count == 0) { return failed(IOError) }
+    name: path.components[0]
+    if(hasOctet(name, 47) || hasOctet(name, 0)) { return failed(IOError) }
+    options: safely
+    if(access.writes) { options = options + (if(access.reads) { readAndWrite } else { writeOnly }) }
+    if(creates) { options = options + createMissing }
+    if(createsNew) { options = options + createMissing + onlyNew }
+    if(truncates) { options = options + emptyFirst }
+    number: Runtime.open_file(Runtime.concat([record.directory, "/", name, "\u{0}"]), options)
+    if(number < 0) { return failed(IOError) }
+    // The kind of a regular file is 8.
+    if(Runtime.file_mode(number).div(4096) != 8) {
+        Runtime.close_file(number)
+        return failed(IOError)
+    }
+    resolved(newFile(number, access))
+}
+newFilesystem: (text) => {
+    object: { entries: missing; open: openFile; remove: missing; replace: missing }
+    Runtime.attach(object, filesystems { directory: text })
+}
+
+// The String in a buffer of the system, or null when it is not valid.
+textIn: (buffer) => {
+    size: Runtime.octets(buffer)
+    scalars: scalarsIn(buffer, size)
+    if(scalars < 0) { null } else { Runtime.part(buffer, 0, size, scalars) }
+}
+// The octet after the last `/`, which is at 0 when there is none.
+nameStart: (text) => {
+    position: Runtime.octets(text)
+    while((position > 0) && (Runtime.octet(text, position - 1) != 47)) { position = position - 1 }
+    position
+}
+// The text before an octet, and from it.
+before: (text, end) => textIn(Runtime.part(text, 0, end, 0))
+after: (text, start) => textIn(Runtime.part(text, start, Runtime.octets(text), 0))
+located: (directory, found) => {
+    // `/.` accepts only a directory.
+    text: Runtime.real_path(Runtime.concat([directory, "/.\u{0}"]))
+    if(text === null) { return failed(IOError) }
+    resolved(Runtime.freeze({ filesystem: newFilesystem(text); path: found }))
+}
+locators: {}
+locate: () => {
+    values: Runtime.named("text", "followLink")
+    Runtime.require(recordIn(this, locators) !== null, "a hostPaths was expected")
+    given: reader(values)
+    wanted: given(0, null)
+    follows: given(1, false)
+    if(!Runtime.isString(wanted) || !isBoolean(follows)) { return failed(InvalidIOArgument) }
+    if((wanted == "") || hasOctet(wanted, 0)) { return failed(InvalidIOArgument) }
+    if(follows && (Runtime.link_size(Runtime.concat([wanted, "\u{0}"])) >= 0)) {
+        wanted = Runtime.real_path(Runtime.concat([wanted, "\u{0}"]))
+        if(wanted === null) { return failed(IOError) }
+        wanted = textIn(wanted)
+        if(wanted === null) { return failed(IOError) }
+    }
+    start: nameStart(wanted)
+    name: after(wanted, start)
+    if((name == "") || (name == ".") || (name == "..")) { return located(wanted, Path.relative()) }
+    located(if(start == 0) { "." } else { before(wanted, start) }, Path.relative().child(name))
+}
+hostPaths: Runtime.attach({ locate: locate; resolve: missing }, locators {})
+
+// What `std:io/files` receives.
+filesystemBridge: {
+    // All its operations are for a Filesystem that can do them, and a value that is not one
+    // answers -1.
+    support: (value) => if(recordIn(value, filesystems) === null) { -1 } else { 2 }
+    isPath: (value) => recordIn(value, paths) !== null
+    isEntropy: missing
+    isWritableFilesystem: missing
+    isFileCapability: missing
+    supportsPublication: missing
+    metadata: missing
+    entries: missing
+    remove: missing
+    setPermissions: missing
+    setTimes: missing
+    createDirectory: missing
+    openNew: missing
+    openExisting: missing
+    pathProfile: missing
+    createPrivateDirectory: missing
+    openPrivateFile: missing
+    openWritableExisting: missing
+    fileProfile: missing
+    setStagedMode: missing
+    commit: missing
+    removeOwned: missing
+}
+Runtime.freeze(filesystemBridge)
+
+// ---- The process
+
+processes: {}
+requireProcess: (value) => {
+    Runtime.require(recordIn(value, processes) !== null, "a Process was expected")
+}
+Process.args: () => {
+    requireProcess(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    size: Runtime.argument_count()
+    found: Runtime.newArray(size)
+    index: 0
+    while(index < size) {
+        text: textIn(Runtime.argument(index))
+        Runtime.require(text !== null, "an argument of the process is not a valid String")
+        Runtime.append(found, text)
+        index = index + 1
+    }
+    Runtime.freeze(found)
+}
+Process.setExitCode: (code) => {
+    requireProcess(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(isOctet(code), "an Integer from 0 to 255 was expected")
+    Runtime.end_with(code)
+}
+Process.construct: () => {
+    Runtime.require(false, "a Process cannot be created")
+    null
+}
+Runtime.freeze(Process)
+process: Runtime.freeze(Runtime.attach(Process {}, processes {}))

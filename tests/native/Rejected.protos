@@ -35,7 +35,9 @@ Test: (name, body) => StandardTest(name, (environment) => {
 // Compiles a program whose files are those of a Map.
 compile: (files) => Native.compile("program.protos", (owner, path) => {
     if(owner == "native") {
-        Files.readAllText(filesystem, Path.relative().child(path), Encoding.UTF8).value()
+        place: Path.relative()
+        for(name in Text.split(path, "/")) { place = place.child(name) }
+        Files.readAllText(filesystem, place, Encoding.UTF8).value()
     } else {
         files.atIfAbsent(path, () => null)
     }

@@ -1,0 +1,447 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The numbers. This is a part of the prelude, which `Errors.protos` describes.
+
+zero: Runtime.scale(0, 0)
+one: Runtime.scale(1, 0)
+negativeZero: Runtime.negateFloat(zero)
+infinity: Runtime.divideFloats(one, zero)
+notANumber: Runtime.subtractFloats(infinity, infinity)
+
+isNaN: (value) => value != value
+// The caller knows that the value is not NaN.
+isInfinite: (value) => Runtime.isFloat(value) && !Runtime.isFinite(value)
+isReal: (value) => Runtime.isNumber(value) && !Runtime.isComplex(value)
+isExact: (value) => Runtime.isInteger(value) || Runtime.isFraction(value)
+
+// The parts of an Integer or a Fraction.
+numeratorOf: (value) => if(Runtime.isFraction(value)) { Runtime.first_part(value) } else { value }
+denominatorOf: (value) => if(Runtime.isFraction(value)) { Runtime.second_part(value) } else { 1 }
+// The Integer or the Fraction that is the quotient of two Integers.
+normalize: (numerator, denominator) => {
+    Runtime.require(denominator != 0, "the divisor is zero")
+    divisor: Runtime.greatestDivisor(numerator, denominator)
+    if(denominator < 0) { divisor = 0 - divisor }
+    above: Runtime.divide(numerator, divisor)
+    below: Runtime.divide(denominator, divisor)
+    if(below == 1) { above } else { Runtime.newFraction(above, below) }
+}
+
+// The Float nearest to the quotient of two Integers, and the even one of two at the same
+// distance. The divisor is positive. The quotient has 53 bits or one more, which goes, except
+// when the Float has fewer because it is too small.
+rounded: (numerator, denominator) => {
+    if(numerator == 0) { return zero }
+    if(numerator < 0) { return Runtime.negateFloat(rounded(0 - numerator, denominator)) }
+    size: Runtime.bit_count(numerator) - Runtime.bit_count(denominator)
+    if(size > 1025) { return infinity }
+    if(size < -1076) { return zero }
+    exponent: size - 53
+    if(exponent < -1074) { exponent = -1074 }
+    above: numerator
+    below: denominator
+    if(exponent < 0) {
+        above = Runtime.shiftLeft(above, 0 - exponent)
+    } else {
+        below = Runtime.shiftLeft(below, exponent)
+    }
+    digits: Runtime.divide(above, below)
+    if(digits >= 9007199254740992) {
+        exponent = exponent + 1
+        below = below * 2
+        digits = Runtime.divide(above, below)
+    }
+    half: Runtime.compare(Runtime.remainder(above, below) * 2, below)
+    if((half > 0) || ((half == 0) && (digits % 2 == 1))) { digits = digits + 1 }
+    Runtime.scale(digits, exponent)
+}
+toFloat: (value) => {
+    if(Runtime.isFloat(value)) { return value }
+    if(Runtime.isSmall(value)) { return Runtime.scale(value, 0) }
+    rounded(numeratorOf(value), denominatorOf(value))
+}
+
+// Answers what does an operation with any two numbers. `kinds` has what does it with two
+// Integers, with one or two Fractions, with Floats, and with one or two Complexes. An Integer
+// or a Fraction with a Float is converted before the operation.
+calculator: (kinds) => (first, second) => {
+    if(Runtime.isInteger(first) && Runtime.isInteger(second)) {
+        kinds.integers(first, second)
+    } else {
+        if(Runtime.isComplex(first) || Runtime.isComplex(second)) {
+            kinds.complexes(first, second)
+        } else {
+            if(Runtime.isFloat(first) || Runtime.isFloat(second)) {
+                kinds.floats(toFloat(first), toFloat(second))
+            } else {
+                kinds.fractions(first, second)
+            }
+        }
+    }
+}
+
+// A number with these parts. Only an imaginary part that is the Integer 0 disappears.
+newComplex: (real, imaginary) => {
+    if(imaginary === 0) { real } else { Runtime.newComplex(real, imaginary) }
+}
+addComplexes: (first, second) => {
+    imaginary: Runtime.imaginary_part(first)
+    if(Runtime.isComplex(second)) {
+        imaginary = Runtime.imaginary_part(second)
+        // A real number has no imaginary part, which is not the same as adding 0 to -0.0.
+        if(Runtime.isComplex(first)) { imaginary = Runtime.imaginary_part(first) + imaginary }
+    }
+    newComplex(Runtime.real_part(first) + Runtime.real_part(second), imaginary)
+}
+subtractComplexes: (first, second) => {
+    imaginary: Runtime.imaginary_part(first)
+    if(Runtime.isComplex(second)) {
+        imaginary = Runtime.imaginary_part(second)
+        imaginary = if(Runtime.isComplex(first)) {
+            Runtime.imaginary_part(first) - imaginary
+        } else {
+            imaginary.negated()
+        }
+    }
+    newComplex(Runtime.real_part(first) - Runtime.real_part(second), imaginary)
+}
+
+hasExactParts: (value) => isExact(Runtime.real_part(value)) && isExact(Runtime.imaginary_part(value))
+// The parts of a number as Floats. The imaginary one of a real number is null.
+floatParts: (value) => ({
+    real: toFloat(Runtime.real_part(value))
+    imaginary: if(Runtime.isComplex(value)) { toFloat(Runtime.imaginary_part(value)) } else { null }
+})
+hasNaN: (parts) => isNaN(parts.real) || isNaN(parts.imaginary)
+hasInfinity: (parts) => isInfinite(parts.real) || isInfinite(parts.imaginary)
+// The factors of the two products whose sum is each part of a result: a * b + c * d. What a
+// real number does not have is -0.0 * 1.0, the only product that changes no sum.
+noProduct: [negativeZero, one]
+productFactors: (first, second) => ({
+    real: [first.real, second.real, first.imaginary.negated(), second.imaginary]
+    imaginary: [first.real, second.imaginary, first.imaginary, second.real]
+})
+quotientFactors: (first, second) => {
+    reals: noProduct
+    imaginaries: noProduct
+    if(first.imaginary !== null) {
+        reals = [first.imaginary, second.imaginary]
+        imaginaries = [first.imaginary, second.real]
+    }
+    factors: {
+        real: [first.real, second.real, ...reals]
+        imaginary: [first.real.negated(), second.imaginary, ...imaginaries]
+    }
+    factors
+}
+// The sum of two products of finite Floats, divided by an Integer or a Fraction and rounded
+// once. The sign of a zero is that of the sum of two zeros, or positive when both products
+// cancel each other.
+combine: (factors, divisor) => {
+    left: Runtime.exact(factors[0]) * Runtime.exact(factors[1])
+    right: Runtime.exact(factors[2]) * Runtime.exact(factors[3])
+    total: left + right
+    if(total != 0) { return toFloat(total / divisor) }
+    if(left != 0) { return zero }
+    factors[0] * factors[1] + factors[2] * factors[3]
+}
+combineBoth: (factors, divisor) => {
+    newComplex(combine(factors.real, divisor), combine(factors.imaginary, divisor))
+}
+// The product of two Floats that is added to an infinity or NaN. A finite one does not change
+// it, so it must not become another infinity.
+boundedProduct: (first, second) => {
+    if(Runtime.isFinite(first) && Runtime.isFinite(second)) { zero } else { first * second }
+}
+combineInfinite: (factors) => {
+    boundedProduct(factors[0], factors[1]) + boundedProduct(factors[2], factors[3])
+}
+multiplyBoth: (first, second) => {
+    if(hasExactParts(first) && hasExactParts(second)) {
+        a: Runtime.real_part(first)
+        b: Runtime.imaginary_part(first)
+        c: Runtime.real_part(second)
+        d: Runtime.imaginary_part(second)
+        return newComplex(a * c - b * d, a * d + b * c)
+    }
+    left: floatParts(first)
+    right: floatParts(second)
+    if(hasNaN(left) || hasNaN(right)) { return newComplex(notANumber, notANumber) }
+    factors: productFactors(left, right)
+    if(hasInfinity(left) || hasInfinity(right)) {
+        newComplex(combineInfinite(factors.real), combineInfinite(factors.imaginary))
+    } else {
+        combineBoth(factors, 1)
+    }
+}
+multiplyComplexes: (first, second) => {
+    if(!Runtime.isComplex(first)) {
+        return newComplex(first * Runtime.real_part(second), first * Runtime.imaginary_part(second))
+    }
+    if(!Runtime.isComplex(second)) {
+        return newComplex(Runtime.real_part(first) * second, Runtime.imaginary_part(first) * second)
+    }
+    multiplyBoth(first, second)
+}
+
+// Where an infinity goes: 1 or -1 when the part is infinite, and a zero with its sign otherwise.
+direction: (part) => {
+    if(part === null) { return null }
+    if(Runtime.isFinite(part)) { return part * zero }
+    if(part > zero) { one } else { one.negated() }
+}
+directions: (parts) => ({
+    real: direction(parts.real)
+    imaginary: direction(parts.imaginary)
+})
+divideByComplex: (first, second) => {
+    if(hasExactParts(first) && hasExactParts(second)) {
+        a: Runtime.real_part(first)
+        b: Runtime.imaginary_part(first)
+        c: Runtime.real_part(second)
+        d: Runtime.imaginary_part(second)
+        square: c * c + d * d
+        return newComplex((a * c + b * d) / square, (b * c - a * d) / square)
+    }
+    dividend: floatParts(first)
+    divisor: floatParts(second)
+    if(hasNaN(dividend) || hasNaN(divisor)) { return newComplex(notANumber, notANumber) }
+    if((divisor.real == zero) && (divisor.imaginary == zero)) {
+        limit: one / divisor.real
+        last: if(dividend.imaginary === null) { notANumber } else { limit * dividend.imaginary }
+        return newComplex(limit * dividend.real, last)
+    }
+    if(hasInfinity(dividend)) {
+        if(hasInfinity(divisor)) { return newComplex(notANumber, notANumber) }
+        factors: quotientFactors(directions(dividend), divisor)
+        return newComplex(infinity * combine(factors.real, 1), infinity * combine(factors.imaginary, 1))
+    }
+    if(hasInfinity(divisor)) {
+        // Only the signs matter, and a quarter of the sum of two Floats is never infinite.
+        factors: quotientFactors(dividend, directions(divisor))
+        return newComplex(zero * combine(factors.real, 4), zero * combine(factors.imaginary, 4))
+    }
+    c: Runtime.exact(divisor.real)
+    d: Runtime.exact(divisor.imaginary)
+    combineBoth(quotientFactors(dividend, divisor), c * c + d * d)
+}
+divideComplexes: (first, second) => {
+    if(Runtime.isComplex(second)) { return divideByComplex(first, second) }
+    real: Runtime.real_part(first)
+    imaginary: Runtime.imaginary_part(first)
+    // Divided by the Integer 0, a part that is a Float makes the other one a Float too.
+    if((second === 0) && !hasExactParts(first)) {
+        return newComplex(toFloat(real) / zero, toFloat(imaginary) / zero)
+    }
+    newComplex(real / second, imaginary / second)
+}
+
+addNumbers: calculator({
+    integers: (first, second) => Runtime.add(first, second)
+    fractions: (first, second) => {
+        b: denominatorOf(first)
+        d: denominatorOf(second)
+        normalize(numeratorOf(first) * d + numeratorOf(second) * b, b * d)
+    }
+    floats: (first, second) => Runtime.addFloats(first, second)
+    complexes: addComplexes
+})
+subtractNumbers: calculator({
+    integers: (first, second) => Runtime.subtract(first, second)
+    fractions: (first, second) => {
+        b: denominatorOf(first)
+        d: denominatorOf(second)
+        normalize(numeratorOf(first) * d - numeratorOf(second) * b, b * d)
+    }
+    floats: (first, second) => Runtime.subtractFloats(first, second)
+    complexes: subtractComplexes
+})
+multiplyNumbers: calculator({
+    integers: (first, second) => Runtime.multiply(first, second)
+    fractions: (first, second) => {
+        normalize(numeratorOf(first) * numeratorOf(second), denominatorOf(first) * denominatorOf(second))
+    }
+    floats: (first, second) => Runtime.multiplyFloats(first, second)
+    complexes: multiplyComplexes
+})
+divideNumbers: calculator({
+    integers: normalize
+    fractions: (first, second) => {
+        normalize(numeratorOf(first) * denominatorOf(second), denominatorOf(first) * numeratorOf(second))
+    }
+    floats: (first, second) => Runtime.divideFloats(first, second)
+    complexes: divideComplexes
+})
+negateNumber: (value) => {
+    if(Runtime.isInteger(value)) { return Runtime.subtract(0, value) }
+    if(Runtime.isFloat(value)) { return Runtime.negateFloat(value) }
+    first: negateNumber(Runtime.first_part(value))
+    second: Runtime.second_part(value)
+    if(Runtime.isFraction(value)) {
+        Runtime.newFraction(first, second)
+    } else {
+        Runtime.newComplex(first, negateNumber(second))
+    }
+}
+
+// The order of two Floats that are not NaN, as `compare` answers it.
+compareFloats: (first, second) => {
+    if(Runtime.isLess(first, second)) { -1 } else { if(Runtime.isLess(second, first)) { 1 } else { 0 } }
+}
+// The same for two real numbers. Next to an infinity, any finite number is like 0.
+compareNumbers: (first, second) => {
+    if(Runtime.isInteger(first) && Runtime.isInteger(second)) { return Runtime.compare(first, second) }
+    if(isInfinite(first) || isInfinite(second)) {
+        left: if(isInfinite(first)) { first } else { zero }
+        right: if(isInfinite(second)) { second } else { zero }
+        return compareFloats(left, right)
+    }
+    if(Runtime.isFloat(first) && Runtime.isFloat(second)) { return compareFloats(first, second) }
+    left: Runtime.exact(first)
+    right: Runtime.exact(second)
+    Runtime.compare(numeratorOf(left) * denominatorOf(right), numeratorOf(right) * denominatorOf(left))
+}
+ordering: (decide) => (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(this) && Runtime.isNumber(other), "a Number was expected")
+    Runtime.require(!Runtime.isComplex(this) && !Runtime.isComplex(other), "a Complex has no order")
+    !isNaN(this) && !isNaN(other) && decide(compareNumbers(this, other))
+}
+Runtime.define(Number, "<", ordering((order) => order < 0))
+Runtime.define(Number, "<=", ordering((order) => order <= 0))
+Runtime.define(Number, ">", ordering((order) => order > 0))
+Runtime.define(Number, ">=", ordering((order) => order >= 0))
+
+// Creates the method of a question or of a part of any number.
+ofNumber: (calculate) => () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(this), "a Number was expected")
+    calculate(this)
+}
+Number.hash: ofNumber((value) => Runtime.hash(value))
+Number.real: ofNumber((value) => Runtime.real_part(value))
+Number.imaginary: ofNumber((value) => Runtime.imaginary_part(value))
+
+// The methods of the numbers of a prototype, which `accepts` recognizes. The code of a
+// program does an operation in place when its operands and its result are Integers of up to 63
+// bits. The others come to these methods, also with a wrong operand.
+createArithmetic: (prototype, accepts) => {
+    method: (calculate) => (other) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(accepts(this) && Runtime.isNumber(other), "a Number was expected")
+        calculate(this, other)
+    }
+    Runtime.define(prototype, "+", method(addNumbers))
+    Runtime.define(prototype, "-", method(subtractNumbers))
+    Runtime.define(prototype, "*", method(multiplyNumbers))
+    Runtime.define(prototype, "/", method(divideNumbers))
+    prototype.negated: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Runtime.require(accepts(this), "a Number was expected")
+        negateNumber(this)
+    }
+    prototype.recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        Runtime.require(this === prototype, "only the prototype recognizes its values")
+        accepts(value)
+    }
+}
+createArithmetic(Integer, (value) => Runtime.isInteger(value))
+createArithmetic(Fraction, (value) => Runtime.isFraction(value))
+createArithmetic(Float, (value) => Runtime.isFloat(value))
+createArithmetic(Complex, (value) => Runtime.isComplex(value))
+
+Integer.construct: (value) => {
+    Runtime.require(this === Integer, "only the prototype converts numbers")
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(value), "a Number was expected")
+    Runtime.require(!isInfinite(value), "this Number is not an Integer")
+    whole: Runtime.exact(value)
+    Runtime.require(Runtime.isInteger(whole), "this Number is not an Integer")
+    whole
+}
+Float.construct: (value) => {
+    Runtime.require(this === Float, "only the prototype converts numbers")
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(isReal(value), "a real Number was expected")
+    toFloat(value)
+}
+Complex.construct: (real, imaginary) => {
+    Runtime.require(this === Complex, "only the prototype creates a Complex")
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    Runtime.require(isReal(real) && isReal(imaginary), "a real Number was expected")
+    newComplex(real, imaginary)
+}
+
+// Creates the methods that only Integers have.
+operation: (calculate) => (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isInteger(this) && Runtime.isInteger(other), "an Integer was expected")
+    calculate(this, other)
+}
+division: (calculate) => operation((dividend, divisor) => {
+    Runtime.require(divisor != 0, "the divisor is zero")
+    calculate(dividend, divisor)
+})
+shift: (calculate) => operation((number, count) => {
+    Runtime.require(count >= 0, "the count of a shift is negative")
+    calculate(number, count)
+})
+remainder: division((dividend, divisor) => Runtime.remainder(dividend, divisor))
+Integer.div: division((dividend, divisor) => Runtime.divide(dividend, divisor))
+Integer.mod: remainder
+Runtime.define(Integer, "%", remainder)
+Integer.bitAnd: operation((first, second) => Runtime.bitAnd(first, second))
+Integer.bitOr: operation((first, second) => Runtime.bitOr(first, second))
+Integer.bitXor: operation((first, second) => Runtime.bitXor(first, second))
+Integer.bitNot: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.require(Runtime.isInteger(this), "an Integer was expected")
+    -1 - this
+}
+// GMP ends the process when a number is too large, so the count is checked before.
+Integer.shiftLeft: shift((number, count) => {
+    if(number == 0) {
+        0
+    } else {
+        Runtime.support(count <= 2147483647, "an Integer of more than 2147483647 bits is not supported yet")
+        Runtime.shiftLeft(number, count)
+    }
+})
+Integer.shiftRight: shift((number, count) => {
+    if(Runtime.isSmall(count)) {
+        Runtime.shiftRight(number, count)
+    } else {
+        if(number < 0) { -1 } else { 0 }
+    }
+})
+SmallInteger.recognizes: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(this === SmallInteger, "only the prototype recognizes its values")
+    Runtime.isInteger(value) && (Runtime.parent(value) === SmallInteger)
+}
+BigInteger.recognizes: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(this === BigInteger, "only the prototype recognizes its values")
+    Runtime.isInteger(value) && (Runtime.parent(value) === BigInteger)
+}
+Runtime.freeze(Number)
+Runtime.freeze(Integer)
+Runtime.freeze(SmallInteger)
+Runtime.freeze(BigInteger)
+Runtime.freeze(Fraction)
+Runtime.freeze(Float)
+Runtime.freeze(Complex)

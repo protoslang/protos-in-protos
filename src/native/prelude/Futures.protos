@@ -1,0 +1,321 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Futures and Tasks. This is a part of the prelude, which `Errors.protos` describes.
+
+newQueue: () => ({ first: null; last: null })
+enqueue: (queue, given) => {
+    entry: { item: given; next: null }
+    if(queue.last === null) { queue.first = entry } else { queue.last.next = entry }
+    queue.last = entry
+    null
+}
+// The first element, or null.
+dequeue: (queue) => {
+    entry: queue.first
+    if(entry === null) { return null }
+    queue.first = entry.next
+    if(entry.next === null) { queue.last = null }
+    entry.item
+}
+
+// What a Future has inside. `waiters` are Closures that run when it is not pending any more.
+// `task` is the Task that it waits for, and `adopted` the state that it will copy. `value`
+// is in an Array, because a Closure that is read from a slot gets another `this`.
+states: {}
+newState: (work) => (states {
+    isPending: true
+    isCancelled: false
+    error: null
+    value: null
+    task: work
+    adopted: null
+    waiters: newQueue()
+})
+// The state of a Future, or null.
+stateIn: (value) => {
+    state: Runtime.attached(value)
+    if((state !== null) && (Runtime.parent(state) === states)) { state } else { null }
+}
+stateOf: (future) => {
+    state: stateIn(future)
+    Runtime.require(state !== null, "a Future was expected")
+    state
+}
+valueOf: (state) => Runtime.element(state.value, 0)
+newFuture: (state) => Runtime.attach(Future {}, state)
+
+settle: (state) => {
+    state.isPending = false
+    state.task = null
+    state.adopted = null
+    waiter: dequeue(state.waiters)
+    while(waiter !== null) {
+        waiter()
+        waiter = dequeue(state.waiters)
+    }
+}
+resolve: (state, value) => {
+    state.value = [value]
+    settle(state)
+}
+reject: (state, error) => {
+    state.error = error
+    settle(state)
+}
+abandon: (state) => {
+    state.isCancelled = true
+    settle(state)
+}
+copyOutcome: (state, source) => {
+    state.isCancelled = source.isCancelled
+    state.error = source.error
+    state.value = source.value
+    settle(state)
+}
+// The state ends as `source` does.
+adopt: (state, source) => {
+    link: source
+    while((link !== null) && (link !== state)) { link = link.adopted }
+    if(link !== null) {
+        reject(state, FutureResolutionCycle {})
+    } else {
+        state.task = null
+        state.adopted = source
+        follow: () => if(state.isPending) { copyOutcome(state, source) }
+        if(source.isPending) { enqueue(source.waiters, follow) } else { follow() }
+    }
+}
+
+// A Task. `body` has its Closure in an Array, for the same reason. `owner` is the one that
+// started it, and `children` has those that it started and have not ended. `wake` makes it
+// continue while it waits for something that a cancellation interrupts. `isLeaving` says
+// that a cancellation has interrupted it already. `fiber` is null until it runs.
+newTask: (work, starter) => ({
+    body: [work]
+    owner: starter
+    state: null
+    children: IdentityMap()
+    handlers: null
+    fiber: null
+    wake: null
+    isRequested: false
+    isLeaving: false
+    emptied: newQueue()
+})
+// The Task of the program has no state.
+running: newTask(null, null)
+running.fiber = Runtime.main_fiber()
+ready: newQueue()
+// The fibers without a Task, whose stacks are used again.
+idle: newQueue()
+
+start: (work) => {
+    task: newTask(work, running)
+    task.state = newState(task)
+    running.children[task] = true
+    enqueue(ready, task)
+    newFuture(task.state)
+}
+// The next Task that can run. Only another Task can make one continue.
+choose: () => {
+    next: dequeue(ready)
+    Runtime.support(next !== null, "waiting for a Task that never ends is not supported yet")
+    next
+}
+switchTo: (next) => {
+    fiber: running.fiber
+    running = next
+    Runtime.switch(fiber, next.fiber)
+}
+// Runs other Tasks until something calls one of the Closures that are added to `waiters`.
+// A cancellation also ends the wait when `isInterruptible`.
+wait: (waiters, isInterruptible) => {
+    task: running
+    waits: true
+    wake: () => {
+        if(waits) {
+            waits = false
+            enqueue(ready, task)
+        }
+    }
+    enqueue(waiters, wake)
+    if(isInterruptible && !task.isLeaving) { task.wake = wake }
+    task.handlers = handlers
+    next: choose()
+    if(next !== task) {
+        if(next.fiber === null) {
+            next.fiber = dequeue(idle)
+            if(next.fiber === null) { next.fiber = Runtime.new_fiber() }
+        }
+        switchTo(next)
+    }
+    handlers = task.handlers
+    task.wake = null
+}
+request: (task) => {
+    task.isRequested = true
+    wake: task.wake
+    if(wake !== null) { wake() }
+}
+requestAll: (task) => { task.children.each((child, known) => request(child)) }
+// Leaves the current Task if its cancellation was requested. This happens once, so its
+// cleanups can wait.
+observe: () => {
+    if(running.isRequested && !running.isLeaving) { interrupt() }
+}
+interrupt: () => {
+    running.isLeaving = true
+    requestAll(running)
+    Runtime.leave(running, null)
+}
+// Waits until the state is not pending.
+waitFor: (state) => {
+    if(state.isPending) {
+        observe()
+        wait(state.waiters, true)
+        observe()
+    }
+}
+// Waits for the Tasks that the current one started, after cancelling them if it failed.
+endScope: (isFailed) => {
+    task: running
+    if(isFailed) { requestAll(task) }
+    while(task.children.size() > 0) { wait(task.emptied, false) }
+}
+execute: (task) => {
+    handlers = null
+    isCancelled: task.isRequested
+    error: null
+    value: null
+    if(!isCancelled) {
+        answer: Runtime.attempt(Runtime.element(task.body, 0))
+        if(Runtime.isLeft(answer)) {
+            isCancelled = Runtime.destination() === task
+            error = Runtime.carried()
+        } else {
+            value = answer
+        }
+    }
+    endScope(isCancelled || (error !== null))
+    siblings: task.owner.children
+    siblings.remove(task)
+    if(siblings.size() == 0) {
+        waiter: dequeue(task.owner.emptied)
+        if(waiter !== null) { waiter() }
+    }
+    source: stateIn(value)
+    if(isCancelled) {
+        abandon(task.state)
+    } else {
+        if(error !== null) {
+            reject(task.state, error)
+        } else {
+            if(source === null) { resolve(task.state, value) } else { adopt(task.state, source) }
+        }
+    }
+}
+// What each new fiber runs. A Task that has not started can use the fiber of the last one.
+work: () => {
+    while(true) {
+        task: running
+        execute(task)
+        next: choose()
+        if(next.fiber === null) {
+            next.fiber = task.fiber
+            running = next
+        } else {
+            enqueue(idle, task.fiber)
+            switchTo(next)
+        }
+    }
+}
+// What the program does last. It receives the Error that nothing handled, or null.
+finish: (error) => {
+    handlers = null
+    endScope(error !== null)
+}
+Runtime.install(signal, fail, work, finish, numberText)
+
+Future.value: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    state: stateOf(this)
+    waitFor(state)
+    if(state.isCancelled) { signal(Cancelled {}) }
+    if(state.error !== null) { signal(state.error) }
+    valueOf(state)
+}
+Future.then: (transform) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    source: stateOf(this)
+    Runtime.invokable(transform)
+    start(() => {
+        waitFor(source)
+        if(source.isCancelled) { interrupt() }
+        if(source.error !== null) { signal(source.error) }
+        transform(valueOf(source))
+    })
+}
+Future.cancel: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    state: stateOf(this)
+    if(state.isPending) {
+        if(state.task === null) { abandon(state) } else { request(state.task) }
+    }
+    this
+}
+// The first source that is not resolved decides how the Future ends.
+Future.all: (...sources) => {
+    Runtime.require(this === Future, "only the prototype waits for several Futures")
+    sources.each((source) => stateOf(source))
+    state: newState(null)
+    size: Runtime.length(sources)
+    values: [...sources]
+    index: 0
+    advance: null
+    advance = () => {
+        waits: false
+        while(state.isPending && !waits && (index < size)) {
+            source: stateIn(Runtime.element(sources, index))
+            if(source.isPending) {
+                enqueue(source.waiters, advance)
+                waits = true
+            } else {
+                if(source.isCancelled || (source.error !== null)) {
+                    copyOutcome(state, source)
+                } else {
+                    Runtime.replace(values, index, valueOf(source))
+                    index = index + 1
+                }
+            }
+        }
+        if(state.isPending && !waits) { resolve(state, values) }
+    }
+    advance()
+    newFuture(state)
+}
+Runtime.freeze(Future)
+
+// Futures of operations of the system, which end before they are answered.
+resolved: (value) => {
+    state: newState(null)
+    resolve(state, value)
+    newFuture(state)
+}
+failed: (prototype) => {
+    state: newState(null)
+    reject(state, prototype {})
+    newFuture(state)
+}
