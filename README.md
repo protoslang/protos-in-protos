@@ -78,7 +78,7 @@ takes turns in the same thread. It has a Task, with its stack, only while it sta
 message. But its domain has its own places where the code of the prelude remembers slots, so an
 Actor that does nothing uses about 77 KB. It accepts 256 messages before it begins them. The
 others wait in order, each one in its operation or its request, and nothing limits how many a
-program can leave waiting.
+program can leave waiting. Only the programs that name `Actor` have the code of Actors.
 
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> opt -> llc -> cc -> executable

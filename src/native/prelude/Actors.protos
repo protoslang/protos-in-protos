@@ -13,36 +13,8 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Resolved references to modules, Actors and Groups. This is a part of the prelude, which
-//! `Errors.protos` describes.
-
-// ---- References to modules
-
-references: {}
-Runtime.share(references)
-// The position is null for a name that no module can have, and 0 for a file that is not in
-// the program.
-newReference: (position) => {
-    Runtime.require(position !== null, "there is no module with this name")
-    Runtime.freeze(Runtime.attach({}, references { module: position }))
-}
-isReference: (value) => recordIn(value, references) !== null
-
-// The module in a position of the program, whose own file is the first one after the prelude.
-moduleAt: (position) => {
-    Runtime.require(position != 0, "the file of this module is not in the program")
-    Runtime.support(
-        (position != 1) || (Runtime.task().actor === programActor),
-        "the module of the program in another Actor is not supported yet"
-    )
-    Runtime.import_module(position)
-}
-// What `import` does with a value that is not written. The compiler resolves a String before.
-importValue: (value) => {
-    reference: recordIn(value, references)
-    Runtime.require(reference !== null, "a String or a resolved reference was expected")
-    moduleAt(reference.module)
-}
+//! Actors and Groups. This is a part of the prelude, which `Errors.protos` describes, but only in
+//! the programs that name `Actor`.
 
 // ---- Actors
 
@@ -73,6 +45,7 @@ newActor: (place) => {
         first: null
         isStarting: false
         isExclusive: false
+        isDropped: false
         held: newQueue()
         turns: IdentityMap()
         isScheduled: false
@@ -92,8 +65,6 @@ actorOf: (value) => {
     Runtime.require(actor !== null, "an ActorRef was expected")
     actor
 }
-// The Actor of the program never serves messages.
-programActor: null
 // A state is in the map while it is pending.
 keepPending: (map, state) => {
     map[state] = true
@@ -245,7 +216,8 @@ newActorTask: (actor, conclude) => (work) => {
     task.state = newState(task)
     task.actor = actor
     task.domain = actor.domain
-    task.conclusion = [conclude]
+    // In an Array, because a Closure that is read from a slot gets another `this`.
+    task.conclusion: [conclude]
     task
 }
 // Each message runs in a Task. While it waits, the Actor can begin another one.
@@ -302,6 +274,24 @@ startWith: (position, name) => (values) => {
     Runtime.require(Runtime.constructs(behavior), "the behavior of an Actor has to be an object")
     behavior
 }
+// While an Actor starts, its other Tasks wait in `held`.
+isHeld = (task) => {
+    actor: task.actor
+    if(actor.isDropped && (task === actor.first)) { return true }
+    if(!actor.isExclusive || (task === actor.first) || (task.domain !== actor.domain)) { return false }
+    enqueue(actor.held, task)
+    true
+}
+endsAtWait = (task) => {
+    actor: task.actor
+    isLast: actor.isDropped && (task === actor.first)
+    if(isLast) { endStart(actor) }
+    isLast
+}
+concludeTurn = (task, outcome) => {
+    conclude: Runtime.element(task.conclusion, 0)
+    conclude(outcome)
+}
 releaseHeld: (actor) => {
     actor.isExclusive = false
     task: dequeue(actor.held)
@@ -330,7 +320,7 @@ endStart: (actor) => {
 // continues until it waits or ends.
 dropStart: (actor) => {
     task: actor.first
-    task.isDropped = true
+    actor.isDropped = true
     if(task !== Runtime.task()) {
         if(task.fiber !== null) { recycle(task.fiber) }
         actor.isStarting = false

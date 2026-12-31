@@ -108,6 +108,9 @@ escapesNaming: false
 // without what it captured, so reading a captured variable checks that it exists.
 projects: false
 
+// Whether the program names `Actor`.
+usesActors: false
+
 // The names of the slots of the standard objects of the prelude.
 provided: null
 
@@ -166,6 +169,13 @@ current: null
 /// What has no support in a file of the Standard Library ends the program when it runs, and
 /// in one of the program signals `Unsupported`.
 compile: (path, read) => {
+    usesActors = false
+    text: compileWith(path, read, preludeFiles)
+    if(text === null) { compileWith(path, read, [...preludeFiles, actorsFile]) } else { text }
+}
+
+// The same with these files of the prelude, or null when the program needs also `actorsFile`.
+compileWith: (path, read, files) => {
     if(Specifiers.fileName(path) == Specifiers.initializer) { unsupported("a " + Specifiers.initializer) }
     // An unsupported program can have left its function here.
     current = null
@@ -191,7 +201,7 @@ compile: (path, read) => {
     escapesNaming = false
     projects = false
     provided = %{}
-    module = addModule("prelude", "", joined("prelude/", preludeFiles))
+    module = addModule("prelude", "", joined("prelude/", files))
     survey(module.body)
     operations.each((name, count) => { slots[name] = true })
     // The prelude creates it with `define`, as those of the operations.
@@ -212,6 +222,7 @@ compile: (path, read) => {
         survey(module.body)
         index = index + 1
     }
+    if(usesActors && (files.size() == preludeFiles.size())) { return null }
     // A computed name can be that of `parallel`.
     projects = projects || escapesNaming
     for(index, first, modules.size()) { compileModule(modules[index]) }
@@ -226,8 +237,11 @@ runtimeFiles: [
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
     "Collections.protos", "Futures.protos", "Parallel.protos", "Unicode.protos", "Strings.protos", "Ranges.protos",
-    "Files.protos", "Streams.protos", "Actors.protos"
+    "Files.protos", "Streams.protos", "References.protos"
 ]
+// The last one, which is only in the programs that name `Actor`. Every domain has a place for
+// each site of the prelude, so the others would pay for it.
+actorsFile: "Actors.protos"
 
 joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
 
@@ -564,6 +578,7 @@ survey: (node) => {
     specifier: specifierOf(node)
     if(specifier !== null) { importedAs(specifier) }
     if(namesModule(node) && (specifier === null)) { load("native", resolverPath) }
+    if(isLookup(node, "Actor")) { usesActors = true }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
     if((node.kind == "Create") && isControl(node.name)) { addSlotName(node.name) }

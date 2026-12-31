@@ -41,8 +41,8 @@ canCross: (object) => {
 // objects of the prelude.
 copyOf: (graph, value) => {
     if(!Runtime.constructs(value) || (value === fail)) { return value }
-    if(isKept(graph.rules, value)) { return value }
-    if(!canCross(value) || (Runtime.isClosure(value) && !graph.rules.closures)) {
+    if(!canCross(value) || (!graph.rules.closures && Runtime.isClosure(value))) {
+        if(isKept(graph.rules, value)) { return value }
         graph.isRefused = true
         return null
     }
@@ -140,11 +140,6 @@ isolate: (closure, given) => {
     task: newTask(() => Runtime.run(Runtime.element(copies, 0), Runtime.element(copies, 1)), Runtime.task())
     task.domain = domain
     task.isIsolated = true
-    task.conclusion = [(outcome) => {
-        Runtime.enter(task.owner.domain)
-        concludeIsolated(task, outcome)
-        Runtime.enter(task.domain)
-    }]
     launch(task)
 }
 // What `^` does in a copied Closure that is not called as a method: the domain ends with this

@@ -60,6 +60,15 @@ tests: [
             Assertions.require(Text.indexOf(text, "c\"" + digits + "\\00\"") !== null)
         }
     }),
+    Test("has the part of the prelude for Actors only in the programs that name them", () => {
+        has: (source) => {
+            text: compile(%{ "program.protos": source })
+            Text.indexOf(text, "a Group needs a member") !== null
+        }
+        Assertions.require(!has("print(1)"))
+        Assertions.require(!has("print(import.isReference(1))"))
+        Assertions.require(has("print(Actor.current() == 1)"))
+    }),
     Test("rejects the standard names without support", () => {
         rejects("f: import", "the name import")
         rejects("f: print", "the name print")

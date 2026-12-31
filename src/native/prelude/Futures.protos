@@ -105,9 +105,7 @@ adopt: (state, source) => {
 // continue while it waits for something that a cancellation interrupts. `isLeaving` says
 // that a cancellation has interrupted it already. `fiber` is null until it runs, in `domain`.
 // `isIsolated` says that it is the first Task of its domain, which `parallel` created, and its
-// owner is of another one. `actor` is the Actor where it runs. `conclusion` has, in an Array, what
-// receives how the Task ended when it has no owner in its domain, or is null. A Task that
-// `isDropped` never runs again.
+// owner is of another one. `actor` is the Actor where it runs.
 newTask: (work, starter) => ({
     body: [work]
     owner: starter
@@ -115,8 +113,6 @@ newTask: (work, starter) => ({
     children: IdentityMap()
     domain: Runtime.domain()
     actor: if(starter === null) { null } else { starter.actor }
-    conclusion: null
-    isDropped: false
     isIsolated: false
     fiber: null
     wake: null
@@ -124,6 +120,14 @@ newTask: (work, starter) => ({
     isLeaving: false
     emptied: newQueue()
 })
+// The Actor of the program, which never serves messages. `isHeld` tells whether a Task cannot run
+// now, `endsAtWait` whether the one that waits will not continue, and `concludeTurn` receives how a
+// Task without an owner ended. Only `Actors.protos` changes them: in a program without Actors they
+// are null, and no Task has an `actor`.
+programActor: null
+isHeld: null
+endsAtWait: null
+concludeTurn: null
 // The Task of the program has no state.
 programTask: newTask(null, null)
 programTask.fiber = Runtime.fiber()
@@ -151,27 +155,20 @@ launch: (task) => {
 }
 // Whether the program has used a standard stream, whose operations `attend` continues.
 usesStreams: false
-// Whether a Task cannot run now. While an Actor starts, its other Tasks wait in `held`.
-isHeld: (task) => {
-    if(task.isDropped) { return true }
-    actor: task.actor
-    if(!actor.isExclusive || (task === actor.first) || (task.domain !== actor.domain)) { return false }
-    enqueue(actor.held, task)
-    true
+// The first Task that is ready, or null. Only another Task or a standard stream can make one
+// continue, so the process waits for the streams when no Task is ready.
+nextReady: () => {
+    if(usesStreams) {
+        if(ready.first !== null) { attend(0) }
+        while((ready.first === null) && attend(-1)) { null }
+    }
+    dequeue(ready)
 }
-// The next Task that can run. Only another Task or a standard stream can make one continue, so
-// the process waits for the streams when no Task is ready.
+// The next Task that can run.
 choose: () => {
-    next: null
-    continues: true
-    while((next === null) && continues) {
-        if(ready.first === null) {
-            continues = usesStreams && attend(-1)
-        } else {
-            if(usesStreams) { attend(0) }
-        }
-        next = dequeue(ready)
-        if((next !== null) && isHeld(next)) { next = null }
+    next: nextReady()
+    if(isHeld !== null) {
+        while((next !== null) && isHeld(next)) { next = nextReady() }
     }
     Runtime.support(next !== null, "waiting for a Task that never ends is not supported yet")
     next
@@ -222,9 +219,9 @@ wait: (waiters, isInterruptible) => {
     }
     enqueue(waiters, wake)
     if(isInterruptible && !task.isLeaving) { task.wake = wake }
-    if(task.isDropped) { endStart(task.actor) }
+    isLast: (endsAtWait !== null) && endsAtWait(task)
     next: choose()
-    if(task.isDropped) { finished = task.fiber }
+    if(isLast) { finished = task.fiber }
     if(next !== task) { switchTo(next) }
     task.wake = null
 }
@@ -284,10 +281,16 @@ execute: (task) => {
         }
     }
     // What an Actor starts while it starts itself can end later.
-    if(task !== task.actor.first) { endScope(isCancelled || (error !== null)) }
-    if(task.conclusion !== null) {
-        conclude: Runtime.element(task.conclusion, 0)
-        conclude([isCancelled, error, value])
+    if((programActor === null) || (task !== task.actor.first)) { endScope(isCancelled || (error !== null)) }
+    if(task.isIsolated) {
+        outcome: [isCancelled, error, value]
+        Runtime.enter(task.owner.domain)
+        concludeIsolated(task, outcome)
+        Runtime.enter(task.domain)
+        return null
+    }
+    if(task.owner === null) {
+        concludeTurn(task, [isCancelled, error, value])
         return null
     }
     leaveOwner(task)
