@@ -139,8 +139,13 @@ isolate: (closure, given) => {
     if(copies === null) { signal(NonParallelValue {}) }
     task: newTask(() => Runtime.run(Runtime.element(copies, 0), Runtime.element(copies, 1)), Runtime.task())
     task.domain = domain
+    place: { domain: null; carrier: null; jobs: 0 }
+    place.domain = domain
+    task.place = place
     task.isIsolated = true
-    launch(task)
+    keepTask(task)
+    sendJob(place, () => makeReady(task))
+    newFuture(task.state)
 }
 // What `^` does in a copied Closure that is not called as a method: the domain ends with this
 // value. Only its first Task can do it. The state of the Task says that it leaves for this.

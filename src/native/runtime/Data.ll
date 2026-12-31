@@ -84,8 +84,9 @@
 ; only while another one runs.
 ;
 ; Each Task runs in a `%Fiber`, which has its own stack, and what belongs to the Task while it
-; runs. `@active` is the one that runs. `@fibers` has all those with a Task, so the
-; collector reads the stacks of those that do not run now. The prelude chooses which one
+; runs. `@active` is the one that runs. Each thread that runs Tasks has a `%Carrier`, with all
+; its fibers that have a Task, so the collector reads the stacks of those that do not run now. A
+; fiber never continues in another thread. The prelude chooses which one
 ; runs, and which stacks are used again. The context of a function with a `^` in its Closures
 ; has, after the word of `^`, the Task that runs the function, because `^` cannot return to another one.
 ;
@@ -140,6 +141,9 @@
 %Fiber = type { ptr, ptr, ptr, ptr, ptr, ptr, ptr, i64, i64, i64, i64, ptr, ptr }
 ; map, the first word in use of its stack, the end of its stack, its registers, next fiber,
 ; previous fiber, domain, Task, nearest handler, destination, carried, given, labels
+%Carrier = type { ptr, ptr, ptr, ptr, i64 }
+; next carrier, its thread for the collector, the fiber that runs, its fibers, its record in the
+; prelude
 %Registers = type { i64, ptr, ptr, i64, i64, [928 x i8] }
 ; flags, what runs after it, stack, flags of the stack, size of the stack, and the others, which
 ; start with the 23 general ones
@@ -214,7 +218,15 @@
 @finisher = internal global i64 0
 @speller = internal global i64 0
 @seeker = internal global i64 0
-@fibers = internal global ptr null
+@carrying = internal global i64 0
+; All of them, the last one first. `@carrier` is that of this thread.
+@carriers = internal global ptr null
+@carrier = internal thread_local(localexec) global ptr null
+; What the prelude locks to use what several threads change.
+@mutex = internal global { [4 x i32], i32, [5 x i32] } { [4 x i32] zeroinitializer, i32 3, [5 x i32] zeroinitializer }, align 8
+; How many threads are changing their fibers now, and whether the collector waits for them.
+@changing = internal global i32 0
+@collecting = internal global i32 0
 @active = internal thread_local(localexec) global ptr null
 @domain = internal thread_local(localexec) global ptr null
 @epoch = internal thread_local(localexec) global i64 0
@@ -244,6 +256,7 @@
 @compose_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"only an object with slots can be composed\00" }
 @memory_message = private constant { %Failure, [18 x i8] } { %Failure { i64 0 }, [18 x i8] c"no memory is left\00" }
 @stack_message = private constant { %Failure, [27 x i8] } { %Failure { i64 0 }, [27 x i8] c"the stack of a Task failed\00" }
+@signal_file_message = private constant { %Failure, [33 x i8] } { %Failure { i64 0 }, [33 x i8] c"no file is left to wake a thread\00" }
 @value_message = private constant { %Failure, [28 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [28 x i8] c"this value cannot be called\00" }
 @method_message = private constant { %Failure, [48 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [48 x i8] c"only a slot with a Closure can answer a message\00" }
 @large_message = private constant { %Failure, [41 x i8] } { %Failure { i64 0 }, [41 x i8] c"an Integer of up to 63 bits was expected\00" }
@@ -266,7 +279,10 @@ declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 declare i32 @printf(ptr, ...)
 declare i32 @puts(ptr)
-declare i32 @putchar(i32)
+declare i32 @putchar_unlocked(i32)
+@stdout = external global ptr
+declare void @flockfile(ptr)
+declare void @funlockfile(ptr)
 declare i32 @memcmp(ptr, ptr, i64)
 declare i32 @dprintf(i32, ptr, ...)
 declare void @exit(i32)
@@ -276,11 +292,21 @@ declare ptr @GC_malloc(i64)
 declare ptr @GC_malloc_atomic(i64)
 declare ptr @GC_realloc(ptr, i64)
 declare void @GC_free(ptr)
-declare i32 @GC_get_stack_base(ptr)
+declare ptr @GC_get_my_stackbottom(ptr)
+declare void @GC_set_start_callback(ptr)
+declare i32 @GC_pthread_create(ptr, ptr, ptr, ptr)
+declare i32 @GC_pthread_detach(i64)
 declare void @GC_set_stackbottom(ptr, ptr)
 declare ptr @GC_get_push_other_roots()
 declare void @GC_set_push_other_roots(ptr)
 declare void @GC_push_all_eager(ptr, ptr)
+declare void @llvm.x86.sse2.pause()
+declare i32 @pthread_mutex_lock(ptr)
+declare i32 @pthread_mutex_unlock(ptr)
+declare i32 @sched_yield()
+declare i32 @sched_getaffinity(i32, i64, ptr)
+declare i32 @__sched_cpucount(i64, ptr)
+declare i32 @eventfd(i32, i32)
 declare ptr @llvm.stacksave.p0()
 declare i32 @getcontext(ptr) returns_twice
 declare void @makecontext(ptr, ptr, i32, ...)

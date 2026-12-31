@@ -37,7 +37,9 @@
 //! can see, which `attached` answers, or null. `share` freezes an object of this module, which
 //! every domain has. `task` and `handler` belong to the Task that runs, `fiber` has its stack,
 //! and `domain` is where it runs. `newDomain` creates another one, and `enter` changes the one
-//! where the functions that are called run. `import_module` answers the module in a position of the
+//! where the functions that are called run. `carrier` answers what `setCarrier` gave to the thread that
+//! runs this. `lock` and `unlock` protect what several threads use: who has the lock runs no code of
+//! the program, and does not lock again. `import_module` answers the module in a position of the
 //! program, which runs in the current domain the first time, and `runMethod` runs a Closure as the
 //! method of a receiver that was found in an owner. `project` copies a Closure for another domain. `named` gives a method more parameters than two,
 //! which a call can name: it answers an Array, where `received` reads each one and `isLeft`

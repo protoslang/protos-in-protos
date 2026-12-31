@@ -15,6 +15,8 @@
 // the specific language governing rights and limitations under the License.
 //! The standard streams of the process, and the readers and writers of text and Bytes. This is a
 //! part of the prelude, which `Errors.protos` describes.
+//!
+//! Only the first carrier uses the standard streams. The others send it their operations.
 
 // An operation that has not ended: the state of its Future, and the Closure that continues it,
 // in an Array because a Closure that is read from a slot gets another `this`.
@@ -22,7 +24,7 @@ newOperation: (pending, work) => ({ state: pending; step: [work] })
 
 // What a state has as its Task when its operation has effects already: a cancellation does
 // nothing.
-committed: { isRequested: false; wake: null }
+committed: { isRequested: false; isIsolated: false; wake: null }
 
 // ---- Standard streams
 
@@ -39,6 +41,14 @@ isBusy: (stream) => {
     while((operations.first !== null) && !operations.first.item.state.isPending) { dequeue(operations) }
     operations.first !== null
 }
+// Whether some stream has an operation.
+hasOperations: () => {
+    index: 2
+    while((index >= 0) && ((Runtime.element(streams, index) === null) || !isBusy(Runtime.element(streams, index)))) {
+        index = index - 1
+    }
+    index >= 0
+}
 // Asks the system which streams can work now, waiting for one up to `time` milliseconds. The
 // answer has 8 octets for each one: its number, in 4, what it waits for, in 2, and what it can
 // do, in 2.
@@ -54,7 +64,7 @@ poll: (asked, time) => {
     while(index < size) {
         stream: Runtime.element(asked, index.div(8))
         Runtime.write(requests, index, stream.number)
-        Runtime.write(requests, index + 4, if(stream.number == 0) { 1 } else { 4 })
+        Runtime.write(requests, index + 4, stream.event)
         index = index + 8
     }
     Runtime.poll_files(requests, time)
@@ -73,15 +83,16 @@ operate: (stream) => {
     }
 }
 // Continues the streams that can work, waiting for one up to `time` milliseconds, or without a
-// limit when it is negative. Answers whether some stream had an operation.
-attend: (time) => {
+// limit when it is negative. Answers whether some stream had an operation. `signal`, which is not
+// null when the carrier rests, also ends the wait.
+attend: (time, signal) => {
     busy: Runtime.newArray(3)
     for(stream in streams) {
         if((stream !== null) && isBusy(stream)) { Runtime.append(busy, stream) }
     }
     size: Runtime.length(busy)
     if(size == 0) { return false }
-    requests: poll(busy, time)
+    requests: poll(if(signal === null) { busy } else { [...busy, signal] }, time)
     index: 0
     while(index < size) {
         if(canWork(requests, index)) { operate(Runtime.element(busy, index)) }
@@ -93,7 +104,7 @@ attend: (time) => {
 finishOutput: () => {
     for(index, 1, 3) {
         stream: Runtime.element(streams, index)
-        while((stream !== null) && isBusy(stream)) { attend(-1) }
+        while((stream !== null) && isBusy(stream)) { attend(-1, null) }
     }
 }
 
@@ -103,9 +114,36 @@ streamOf: (value) => {
     stream
 }
 beginOperation: (stream, work) => {
+    if(Runtime.carrier() !== mainCarrier) { return sendToFirst(stream, work) }
     state: newState(null)
     enqueue(stream.operations, newOperation(state, work))
     operate(stream)
+    newFuture(state)
+}
+// The same from another carrier. The first one has a state of its own for the operation, and sends
+// back how it ends.
+sendToFirst: (stream, work) => {
+    state: newState(null)
+    remote: newState(null)
+    place: Runtime.task().place
+    state.task = {
+        isRequested: false
+        isIsolated: false
+        wake: () => sendJob(programPlace, () => {
+            if(remote.isPending && (remote.task === null)) { abandon(remote) }
+        })
+    }
+    enqueue(remote.waiters, () => sendJob(place, () => {
+        if(remote.isCancelled) {
+            abandon(state)
+        } else {
+            if(remote.error === null) { resolve(state, valueOf(remote)) } else { reject(state, IOError {}) }
+        }
+    }))
+    sendJob(programPlace, () => {
+        enqueue(stream.operations, newOperation(remote, work))
+        operate(stream)
+    })
     newFuture(state)
 }
 readStream: (maximum) => {
@@ -153,12 +191,15 @@ writeStream: (source) => {
 }
 standardStream: (descriptor) => {
     Runtime.require(Runtime.element(available, descriptor), "the process does not have this stream")
+    Runtime.lock()
     stream: Runtime.element(streams, descriptor)
     if(stream === null) {
         object: {}
         if(descriptor == 0) { object.read: readStream } else { object.write: writeStream }
         stream = standardStreams {
             number: descriptor
+            // What it waits for: something to read, or place to write.
+            event: if(descriptor == 0) { 1 } else { 4 }
             // The kind of a regular file is 8.
             isFile: Runtime.file_mode(descriptor).div(4096) == 8
             operations: newQueue()
@@ -168,6 +209,7 @@ standardStream: (descriptor) => {
         Runtime.replace(streams, descriptor, stream)
         usesStreams = true
     }
+    Runtime.unlock()
     stream.object
 }
 standardEncoding: (descriptor) => {

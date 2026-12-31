@@ -14,6 +14,10 @@
 ; WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 ; the specific language governing rights and limitations under the License.
 ; Maps of objects, and the slots of objects.
+;
+; Two threads can make maps at once from an object that crossed between them as itself, such as
+; an ActorRef. So a new map is complete before the others can find it. When both make the same one,
+; the objects of the two only have different maps, as if they had got their slots in another order.
 
 ; Where the maps made from an object or a map are: `place`, one of its fields, or a place of
 ; the current domain when every domain has that object or map.
@@ -287,7 +291,7 @@ define internal ptr @extended(ptr %map, ptr %name, i64 %kind, i64 %count) {
 start:
   %field = getelementptr %Map, ptr %map, i32 0, i32 6
   %extended_place = call ptr @maps_place(ptr %field)
-  %first = load ptr, ptr %extended_place
+  %first = load atomic ptr, ptr %extended_place monotonic, align 8
   br label %loop
 loop:
   %next = phi ptr [ %first, %start ], [ %sibling, %other ]
@@ -307,7 +311,7 @@ found:
 create:
   %parent = load i64, ptr %map
   %new = call ptr @new_map(i64 %parent, i64 %kind, ptr %map, ptr %name, i64 %count, ptr %first)
-  store ptr %new, ptr %extended_place
+  store atomic ptr %new, ptr %extended_place release, align 8
   ret ptr %new
 }
 
@@ -334,14 +338,14 @@ object:
   %pointer = inttoptr i64 %parent to ptr
   %field = getelementptr %Object, ptr %pointer, i32 0, i32 3
   %place = call ptr @maps_place(ptr %field)
-  %known = load ptr, ptr %place
+  %known = load atomic ptr, ptr %place monotonic, align 8
   %unknown = icmp eq ptr %known, null
   br i1 %unknown, label %create, label %found
 found:
   ret ptr %known
 create:
   %new = call ptr @new_map(i64 %parent, i64 0, ptr null, ptr null, i64 0, ptr null)
-  store ptr %new, ptr %place
+  store atomic ptr %new, ptr %place release, align 8
   ret ptr %new
 }
 

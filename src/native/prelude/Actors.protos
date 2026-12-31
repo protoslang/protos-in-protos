@@ -15,6 +15,11 @@
 // the specific language governing rights and limitations under the License.
 //! Actors and Groups. This is a part of the prelude, which `Errors.protos` describes, but only in
 //! the programs that name `Actor`.
+//!
+//! The Actors run in several carriers. Any of them can use, with the lock, the Groups, the
+//! deliveries, and of an Actor `status`, `isScheduled`, `mailbox`, `count`, `waiting`, `groups` and
+//! `monitors`. The rest of an Actor is only for the carrier that has it, and what another one needs
+//! there is a job. Each function that needs the lock says it. None of them runs code of the program.
 
 // ---- Actors
 
@@ -29,7 +34,9 @@ ended: 3
 // continue, and `isExclusive` that the other Tasks have to wait in `held`. `mailbox` has the
 // `count` messages that it accepted, and `waiting` those that wait for a place there. `requests` has
 // the states of its own requests, `groups` those that wait until it serves, and `monitors` the
-// states of the Futures of its end. `object` is its ActorRef, the same one in every domain.
+// states of the Futures of its end, with their places. `object` is its ActorRef, the same one in
+// every domain. An Actor is also a place, with its `domain`, which is null when it ended, its
+// `carrier` and its `jobs`.
 //
 // No Actor has a Task, nor a stack, while it has nothing to do.
 actors: {}
@@ -40,6 +47,8 @@ actorReferences: {}
 newActor: (place) => {
     actor: actors {
         domain: place
+        carrier: null
+        jobs: 0
         status: starting
         behavior: null
         first: null
@@ -65,11 +74,6 @@ actorOf: (value) => {
     Runtime.require(actor !== null, "an ActorRef was expected")
     actor
 }
-// A state is in the map while it is pending.
-keepPending: (map, state) => {
-    map[state] = true
-    enqueue(state.waiters, () => map.remove(state))
-}
 // The states in a map, which loses them while they are used.
 statesIn: (map) => {
     found: newQueue()
@@ -83,19 +87,16 @@ mailboxSize: 256
 // What crosses between Actors. A resolved reference crosses only when one is created.
 messageRules: { closures: false; kept: [actors, groups, processes] }
 creationRules: { closures: false; kept: [actors, groups, processes, references] }
-// The arguments, as they are now, for another domain. Those without contents need no copy.
-snapshot: (domain, rules) => (values) => {
+// Whether some value has contents, so it needs a copy.
+haveContents: (values) => {
     index: Runtime.length(values) - 1
     while((index >= 0) && !Runtime.constructs(Runtime.element(values, index))) { index = index - 1 }
-    if(index < 0) {
-        values
-    } else {
-        transfer: copyTo(domain, rules)
-        copies: transfer(values)
-        if(copies === null) { signal(NonTransferableValue {}) }
-        copies
-    }
+    index >= 0
 }
+// The values as they are now, for the current domain, or null when one of them cannot cross. A message
+// is copied twice: who sends it does it then, so later changes do not reach it, and who receives it
+// does it in its own domain, which no other carrier can use.
+copied: (values, rules) => if(haveContents(values)) { copyGraph(values, rules) } else { values }
 
 // ---- Deliveries
 
@@ -106,36 +107,34 @@ failure: 2
 concluded: 3
 
 // A message for an Actor, or for a Group, which chooses one. `values` are its arguments as they
-// were when it was sent, and `given` those that the Actor receives. `reply` is the state of the
-// Future of a request, in `domain`, or null.
+// were when it was sent. `reply` is the state of the Future of a request, for the place `origin`, or
+// null.
 deliveries: {}
 Runtime.share(deliveries)
 newDelivery: (receiver, selector) => (arguments) => (deliveries {
     target: receiver
     name: selector
     values: arguments
-    given: null
     status: undelivered
     reply: null
-    domain: Runtime.domain()
+    origin: Runtime.task().place
 })
 isForGroup: (delivery) => Runtime.parent(delivery.target) === groups
 
 // The message is copied and checked before anything else happens.
 prepareMessage: (reference, name) => (values) => {
     target: recordIn(reference, actors)
-    domain: Runtime.domain()
     if(target === null) {
         target = recordIn(reference, groups)
         Runtime.require(target !== null, "an ActorRef or a GroupRef was expected")
-    } else {
-        if(target.domain !== null) { domain = target.domain }
     }
     Runtime.require(Runtime.isString(name), "a String was expected")
-    take: snapshot(domain, messageRules)
+    copies: copied(values, messageRules)
+    if(copies === null) { signal(NonTransferableValue {}) }
     create: newDelivery(target, name)
-    create(take(values))
+    create(copies)
 }
+// With the lock, as the others up to `answerRequest`.
 dispatch: (delivery) => {
     if(isForGroup(delivery)) { route(delivery) } else { post(delivery.target, delivery) }
 }
@@ -149,12 +148,6 @@ admit: (actor) => {
     while((actor.count < mailboxSize) && (actor.waiting.first !== null)) {
         delivery: dequeue(actor.waiting)
         if(delivery.status == undelivered) {
-            delivery.given = delivery.values
-            // What can be sent again keeps its own copy, which the Actor cannot change.
-            if(isForGroup(delivery) || (delivery.reply === null)) {
-                take: snapshot(actor.domain, messageRules)
-                delivery.given = take(delivery.values)
-            }
             delivery.status = accepted
             enqueue(actor.mailbox, delivery)
             actor.count = actor.count + 1
@@ -164,12 +157,7 @@ admit: (actor) => {
 }
 rejectRequest: (delivery, prototype) => {
     state: delivery.reply
-    if((state !== null) && state.isPending) {
-        origin: Runtime.domain()
-        Runtime.enter(delivery.domain)
-        reject(state, prototype {})
-        Runtime.enter(origin)
-    }
+    if(state !== null) { send(delivery.origin, () => if(state.isPending) { reject(state, prototype {}) }) }
 }
 // The Actor did not accept the message, and will not. A Group chooses another one.
 miss: (delivery) => {
@@ -184,29 +172,38 @@ lose: (delivery) => {
     delivery.status = failure
     rejectRequest(delivery, RequestOutcomeUncertain)
 }
+// Without the lock, in the domain of the Actor.
 answerRequest: (delivery, value) => {
-    delivery.status = concluded
     state: delivery.reply
-    if((state !== null) && state.isPending) {
-        origin: Runtime.domain()
-        Runtime.enter(delivery.domain)
-        copies: copyGraph([value], messageRules)
-        if(copies === null) {
-            reject(state, NonTransferableValue {})
-        } else {
-            resolve(state, Runtime.element(copies, 0))
-        }
-        Runtime.enter(origin)
+    if(state !== null) {
+        copies: copied([value], messageRules)
+        sendJob(delivery.origin, () => if(state.isPending) {
+            if(copies === null) {
+                reject(state, NonTransferableValue {})
+            } else {
+                resolve(state, Runtime.element(copied(copies, messageRules), 0))
+            }
+        })
     }
 }
 
 // ---- Turns
 
-// Lets the Actor begin its next message after the Tasks that are ready now.
+// Lets the Actor begin its next message after the Tasks that are ready now. This needs the lock.
 schedule: (actor) => {
     if((actor.status == serving) && !actor.isScheduled && (actor.count > 0)) {
         actor.isScheduled = true
-        enqueue(ready, newTurn(actor))
+        send(actor, () => makeReady(newTurn(actor)))
+    }
+}
+// An Actor without Tasks can continue in another carrier, when this one has no job for it.
+leavePlace = (place) => {
+    if((Runtime.parent(place) === actors) && (place !== programActor)) {
+        if(!place.isStarting && (place.turns.size() == 0) && (place.first.children.size() == 0)) {
+            Runtime.lock()
+            if(!place.isScheduled && (place.jobs == 0)) { place.carrier = null }
+            Runtime.unlock()
+        }
     }
 }
 // A Task of an Actor that has no owner. `conclude` receives how it ended.
@@ -215,6 +212,7 @@ newActorTask: (actor, conclude) => (work) => {
     // An Error that nothing handles leaves the Task for null, so the state cannot be null.
     task.state = newState(task)
     task.actor = actor
+    task.place = actor
     task.domain = actor.domain
     // In an Array, because a Closure that is read from a slot gets another `this`.
     task.conclusion: [conclude]
@@ -227,7 +225,9 @@ newTurn: (actor) => {
         if(delivery !== null) {
             actor.turns.remove(Runtime.task())
             if(Runtime.element(outcome, 0) || (Runtime.element(outcome, 1) !== null)) {
+                Runtime.lock()
                 lose(delivery)
+                Runtime.unlock()
                 terminate(actor)
             } else {
                 answerRequest(delivery, Runtime.element(outcome, 2))
@@ -236,18 +236,20 @@ newTurn: (actor) => {
         }
     })
     create(() => {
+        Runtime.lock()
         actor.isScheduled = false
         // It can have stopped meanwhile, and then it has no messages.
         if(actor.count > 0) {
             delivery = dequeue(actor.mailbox)
             actor.count = actor.count - 1
+            admit(actor)
+        }
+        Runtime.unlock()
+        if(delivery !== null) {
             turns: actor.turns
             turns[Runtime.task()] = true
-            admit(actor)
-            values: delivery.given
-            delivery.given = null
             perform: messageFor(actor.behavior, delivery.name)
-            perform(values)
+            perform(copied(delivery.values, messageRules))
         }
     })
 }
@@ -296,20 +298,25 @@ releaseHeld: (actor) => {
     actor.isExclusive = false
     task: dequeue(actor.held)
     while(task !== null) {
-        enqueue(ready, task)
+        makeReady(task)
         task = dequeue(actor.held)
     }
 }
 serve: (actor, behavior) => {
     actor.behavior = behavior
-    actor.status = serving
     releaseHeld(actor)
-    group: dequeue(actor.groups)
-    while(group !== null) {
-        routeWaiting(group)
-        group = dequeue(actor.groups)
+    Runtime.lock()
+    // Another Actor can have stopped it meanwhile.
+    if(actor.status == starting) {
+        actor.status = serving
+        group: dequeue(actor.groups)
+        while(group !== null) {
+            routeWaiting(group)
+            group = dequeue(actor.groups)
+        }
+        schedule(actor)
     }
-    schedule(actor)
+    Runtime.unlock()
 }
 // The Task that starts the Actor will not run again.
 endStart: (actor) => {
@@ -317,34 +324,46 @@ endStart: (actor) => {
     complete(actor)
 }
 // Its Task is dropped where it waits, without its cleanups. When it is the one that runs, it
-// continues until it waits or ends.
+// continues until it waits or ends. When it is waiting for this job, `wait` drops it.
 dropStart: (actor) => {
     task: actor.first
     actor.isDropped = true
     if(task !== Runtime.task()) {
         if(task.fiber !== null) { recycle(task.fiber) }
         actor.isStarting = false
+    } else {
+        if(Runtime.carrier().runsJob) { actor.isStarting = false }
     }
 }
 requestTree: (task) => {
-    request(task)
+    if(task.isIsolated) { runAt(task.place, () => requestAllOf(task)) } else { requestAllOf(task) }
+}
+requestAllOf: (task) => {
+    interruptWait(task)
     task.children.each((child, known) => requestTree(child))
 }
 // From here the Actor accepts and begins nothing, and its Tasks are cancelled.
 terminate: (actor) => {
-    if(actor.status >= stopping) { return null }
-    actor.status = stopping
-    actor.count = 0
-    delivery: dequeue(actor.mailbox)
-    while(delivery !== null) {
-        lose(delivery)
-        delivery = dequeue(actor.mailbox)
-    }
-    delivery = dequeue(actor.waiting)
-    while(delivery !== null) {
-        miss(delivery)
+    Runtime.lock()
+    isFirst: actor.status < stopping
+    if(isFirst) {
+        actor.status = stopping
+        actor.count = 0
+        delivery: dequeue(actor.mailbox)
+        while(delivery !== null) {
+            lose(delivery)
+            delivery = dequeue(actor.mailbox)
+        }
         delivery = dequeue(actor.waiting)
+        while(delivery !== null) {
+            miss(delivery)
+            delivery = dequeue(actor.waiting)
+        }
     }
+    Runtime.unlock()
+    if(isFirst) { runAt(actor, () => cancelTasks(actor)) }
+}
+cancelTasks: (actor) => {
     asked: statesIn(actor.requests)
     state: dequeue(asked)
     while(state !== null) {
@@ -365,15 +384,15 @@ complete: (actor) => {
         enqueue(actor.first.emptied, () => complete(actor))
         return null
     }
-    actor.status = ended
     actor.behavior = null
+    Runtime.lock()
+    actor.status = ended
     actor.domain = null
-    observed: statesIn(actor.monitors)
-    state: dequeue(observed)
-    while(state !== null) {
-        resolve(state, actor.object)
-        state = dequeue(observed)
-    }
+    actor.monitors.each((state, place) => {
+        send(place, () => if(state.isPending) { resolve(state, actor.object) })
+    })
+    actor.monitors = null
+    Runtime.unlock()
 }
 
 Actor.spawn: (source, name, ...given) => {
@@ -383,15 +402,16 @@ Actor.spawn: (source, name, ...given) => {
     Runtime.require(reference !== null, "a String or a resolved reference was expected")
     Runtime.require(Runtime.isString(name), "a String was expected")
     domain: Runtime.newDomain()
-    take: snapshot(domain, creationRules)
-    values: take(given)
+    transfer: copyTo(domain, creationRules)
+    values: if(haveContents(given)) { transfer(given) } else { given }
+    if(values === null) { signal(NonTransferableValue {}) }
     actor: newActor(domain)
     begin: startWith(reference.module, name)
     create: newActorTask(actor, (outcome) => {
         if(Runtime.element(outcome, 0) || (Runtime.element(outcome, 1) !== null)) {
             terminate(actor)
         } else {
-            if(actor.status == starting) { serve(actor, Runtime.element(outcome, 2)) }
+            serve(actor, Runtime.element(outcome, 2))
         }
         endStart(actor)
     })
@@ -399,7 +419,7 @@ Actor.spawn: (source, name, ...given) => {
     actor.first = task
     actor.isStarting = true
     actor.isExclusive = true
-    enqueue(ready, task)
+    sendJob(actor, () => makeReady(task))
     actor.object
 }
 Actor.current: () => {
@@ -429,14 +449,16 @@ Actor.group: (...given) => {
     }
     group: groups { members: found; next: 0; waiting: newQueue() }
     index = 0
+    Runtime.lock()
     while(index < Runtime.length(found)) {
         actor: Runtime.element(found, index)
         if(actor.status == starting) { enqueue(actor.groups, group) }
         index = index + 1
     }
+    Runtime.unlock()
     Runtime.freeze(Runtime.attach(groupReferences {}, group))
 }
-// The next member that serves, or null.
+// The next member that serves, or null. This and the next two functions need the lock.
 chooseMember: (group) => {
     size: Runtime.length(group.members)
     left: size
@@ -467,7 +489,9 @@ routeWaiting: (group) => {
 
 sendOperations: {}
 operationFor: (delivery) => {
+    Runtime.lock()
     dispatch(delivery)
+    Runtime.unlock()
     Runtime.attach(sendOperations {}, delivery)
 }
 sendMessage: (name, ...given) => {
@@ -481,15 +505,29 @@ requestMessage: (name, ...given) => {
     // The Actor can have the message already, but then nothing waits for its answer.
     state.task = {
         isRequested: false
+        isIsolated: false
         wake: () => {
-            if(delivery.status == undelivered) { delivery.status = concluded }
+            conclude(delivery)
             abandon(state)
         }
     }
     delivery.reply = state
-    keepPending(Runtime.task().actor.requests, state)
+    // A state is there while it is pending.
+    requests: Runtime.task().actor.requests
+    requests[state] = true
+    enqueue(state.waiters, () => requests.remove(state))
+    Runtime.lock()
     dispatch(delivery)
+    Runtime.unlock()
     newFuture(state)
+}
+// Whether a delivery that nothing had accepted will not happen now.
+conclude: (delivery) => {
+    Runtime.lock()
+    isUndelivered: delivery.status == undelivered
+    if(isUndelivered) { delivery.status = concluded }
+    Runtime.unlock()
+    isUndelivered
 }
 deliveryOf: (value) => {
     delivery: recordIn(value, deliveries)
@@ -498,10 +536,7 @@ deliveryOf: (value) => {
 }
 sendOperations.cancel: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-    delivery: deliveryOf(this)
-    if(delivery.status != undelivered) { return false }
-    delivery.status = concluded
-    true
+    conclude(deliveryOf(this))
 }
 sendOperations.retry: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
@@ -522,9 +557,21 @@ actorReferences.stop: () => {
 actorReferences.termination: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
     actor: actorOf(this)
-    if(actor.status == ended) { return resolved(actor.object) }
     state: newState(null)
-    keepPending(actor.monitors, state)
+    Runtime.lock()
+    hasEnded: actor.status == ended
+    if(!hasEnded) {
+        monitors: actor.monitors
+        monitors[state] = Runtime.task().place
+    }
+    Runtime.unlock()
+    if(hasEnded) { return resolved(actor.object) }
+    // A Future that is cancelled is not there any more.
+    enqueue(state.waiters, () => {
+        Runtime.lock()
+        if(actor.monitors !== null) { actor.monitors.remove(state) }
+        Runtime.unlock()
+    })
     newFuture(state)
 }
 groupReferences.send: sendMessage
@@ -535,5 +582,6 @@ Runtime.share(sendOperations)
 Runtime.share(Actor)
 
 programActor = newActor(Runtime.domain())
+programActor.carrier = mainCarrier
 programActor.first = programTask
 programTask.actor = programActor

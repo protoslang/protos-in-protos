@@ -72,12 +72,21 @@ and the places where its code remembers slots. The code, its constants and the f
 of the prelude are the same in every domain. The handlers, and what an Error or a `^` carries,
 belong to the Task that runs. `parallel` runs a Closure in a new domain, with copies of what
 crosses. The same compiled code runs there, but with an empty context, so nothing that the
-Closure captured exists. All the domains take turns in one thread: a Task runs until it waits,
-so `parallel` isolates work, but does not make it faster yet. Each Actor has a domain too, and
-takes turns in the same thread. It has a Task, with its stack, only while it starts or answers a
-message. But its domain has its own places where the code of the prelude remembers slots, so an
-Actor that does nothing uses about 77 KB. It accepts 256 messages before it begins them. The
-others wait in order, each one in its operation or its request, and nothing limits how many a
+Closure captured exists.
+
+The domains run in several threads, which [Carriers](src/native/prelude/Carriers.protos) calls
+carriers. A program starts with one, and others start when there is work for them, up to one for
+each processor that the process can use. A Task runs until it waits, and never changes its thread,
+so the code of a domain never runs in two threads at once and needs no locks. `parallel` makes a
+program faster when each computation takes longer than the copy of what crosses: a very small one
+takes about 10 microseconds. What fills the memory with new objects gains less than what only
+computes, because all the threads have the same memory, with one collector that stops them all. Only
+the first thread uses the standard streams.
+
+Each Actor has a domain too. It has a Task, with its stack, only while it starts or answers a
+message, and it can continue in another thread after that. But its domain has its own places where
+the code of the prelude remembers slots, so an Actor that does nothing uses about 93 KB. It
+accepts 256 messages before it begins them. The others wait in order, each one in its operation or its request, and nothing limits how many a
 program can leave waiting. Only the programs that name `Actor` have the code of Actors.
 
 ```text
@@ -219,7 +228,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   without `integer` and, for Strings with a different scalar, `precedes`, and of
   `std:source/parser` and `std:source/lexer`. They are the files of the distribution.
 - `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
-  runs at a time, until it waits, and the program ends when its Tasks do.
+  of a domain runs at a time, until it waits, and the program ends when its Tasks do.
 - `parallel` of a Closure, with any arguments. Arrays, Maps, Bytes, Paths, Errors, Closures and other
   objects cross as copies of one graph, with its cycles, prototypes and frozen objects. A Future,
   a context, a module, a file, a stream or something else of the system signals `NonParallelValue`.
@@ -234,8 +243,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `open` of a Filesystem, and `read`, `write` and `close` of a File, and so
   `readBytes`, `readText`, `writeBytes` and `writeText` of `std:io/host_files`,
   `readAllBytes`, `readAllText`, `writeAllBytes` and `writeAllText` of `std:io/files`, and
-  `std:io/paths`. Each operation ends before its Future is answered, so other Tasks do not run
-  during it.
+  `std:io/paths`. Each operation ends before its Future is answered, so other Tasks of
+  its thread do not run during it.
 - `TextReader`, with `readText`, `readLine` and its limit, and `TextWriter`, with `writeText`,
   `writeLine` and `flush`, over any object with `read` or `write`, in the four encodings, and
   `BufferedReader` and `BufferedWriter` of `std:io/buffered_reader` and `std:io/buffered_writer`.
@@ -273,7 +282,7 @@ derived from `TextReader` or the other readers and writers. The writes that wait
 so `IOCapacityExhausted` is missing. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB
 of addresses, and uses memory only as it grows. It exists since the Task starts to run, and up to
-16 stacks of Tasks that ended are kept for others.
+16 stacks of Tasks that ended are kept in each thread for others.
 
 #### Computed names
 
@@ -302,7 +311,8 @@ names contains the paths of its modules, relative to the program.
 streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
 must end with an Error, use little memory, also with Tasks that wait, use the standard
-streams, or run in two domains of the same process. When all pass, its last line is
+streams, run in two domains of the same process, or run in several threads, also with only one
+processor. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
@@ -313,6 +323,7 @@ native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Object
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos`, `Futures.protos` and `Parallel.protos` measure what
 their names say, and so do `Library.protos`, `Parser.protos` and `Files.protos`, which need `LIBRARY`.
+`Carriers.protos` gives work to all the processors.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

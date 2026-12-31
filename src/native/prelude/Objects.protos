@@ -125,9 +125,17 @@ requireComplete: (object) => {
     Runtime.support(Runtime.length(lacking(object)) == 0, "the slots of a standard object are not supported yet")
 }
 // The number that identifies each name, by its String, and the String by the number. This
-// starts with those that the code has.
+// starts with those that the code has. Every domain has the same ones, and even finding one
+// changes the Map while it compares, so only what has the lock uses it.
 names: null
+// The number of a name, or null, and the name of a number.
 findName: (name) => {
+    Runtime.lock()
+    found: knownName(name)
+    Runtime.unlock()
+    found
+}
+knownName: (name) => {
     if(names === null) {
         names = Map()
         known: Runtime.knownNames()
@@ -156,7 +164,7 @@ Object.hasSlot: (name) => {
 Object.slotValue: (name) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     Runtime.require(holds(this, name), "the object does not have this slot")
-    Runtime.stored(this, names[name])
+    Runtime.stored(this, findName(name))
 }
 isBefore: (first, second) => {
     size: Runtime.octets(first)
@@ -186,9 +194,8 @@ sort: (texts) => {
 Object.slotNames: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
     requireComplete(this)
-    findName("")
     found: Runtime.slotNames(this)
-    for(index, 0, Runtime.length(found)) { found[index] = names[found[index]] }
+    for(index, 0, Runtime.length(found)) { found[index] = findName(found[index]) }
     sort(found)
 }
 requireOrdinary: (object) => {
@@ -202,12 +209,15 @@ Object.close: () => {
 }
 // The number of the name of a new slot.
 newName: (name) => {
-    number: findName(name)
-    if(number !== null) { ^number }
-    added: Runtime.newName(name)
-    names[name] = added
-    names[added] = name
-    added
+    Runtime.lock()
+    number: knownName(name)
+    if(number === null) {
+        number = Runtime.newName(name)
+        names[name] = number
+        names[number] = name
+    }
+    Runtime.unlock()
+    number
 }
 Object.createSlot: (name, value) => {
     Runtime.acceptNames("name", "value")
@@ -226,7 +236,7 @@ Object.updateSlot: (name, value) => {
     requireOrdinary(this)
     Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
     Runtime.require(holds(this, name), "the object does not have this slot")
-    Runtime.changeSlot(this, names[name], value)
+    Runtime.changeSlot(this, findName(name), value)
 }
 Object.removeSlot: (name) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
@@ -234,7 +244,7 @@ Object.removeSlot: (name) => {
     requireOrdinary(this)
     Runtime.require(Runtime.isOpen(this), "this object cannot lose slots")
     Runtime.require(holds(this, name), "the object does not have this slot")
-    Runtime.removeSlot(this, names[name])
+    Runtime.removeSlot(this, findName(name))
 }
 // A new object with the slots of another one, except `left`.
 copyWithout: (object, left) => {
@@ -252,7 +262,7 @@ Object.without: (name) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     Runtime.require(holds(this, name), "the object does not have this slot")
     requireComplete(this)
-    copyWithout(this, names[name])
+    copyWithout(this, findName(name))
 }
 Object.alias: (sourceName, aliasName) => {
     Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
@@ -261,7 +271,7 @@ Object.alias: (sourceName, aliasName) => {
     requireComplete(this)
     Runtime.require(!holds(this, aliasName), "the slot already exists")
     copy: copyWithout(this, null)
-    Runtime.addSlot(copy, newName(aliasName), Runtime.stored(this, names[sourceName]))
+    Runtime.addSlot(copy, newName(aliasName), Runtime.stored(this, findName(sourceName)))
     copy
 }
 // Runs the Closure in a new Task.

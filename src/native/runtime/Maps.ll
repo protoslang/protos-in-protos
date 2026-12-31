@@ -168,7 +168,7 @@ same:
 derived:
   %children = call ptr @child_map(i64 %factory)
   %place = getelementptr %Map, ptr %children, i32 0, i32 5
-  %known = load ptr, ptr %place
+  %known = load atomic ptr, ptr %place monotonic, align 8
   %unknown = icmp eq ptr %known, null
   br i1 %unknown, label %create, label %found
 found:
@@ -177,7 +177,7 @@ create:
   %kind_place = getelementptr %Map, ptr %standard, i32 0, i32 1
   %kind = load i64, ptr %kind_place
   %new = call ptr @new_map(i64 %factory, i64 %kind, ptr null, ptr null, i64 0, ptr null)
-  store ptr %new, ptr %place
+  store atomic ptr %new, ptr %place release, align 8
   ret ptr %new
 }
 

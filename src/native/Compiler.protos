@@ -236,8 +236,8 @@ runtimeFiles: [
 ]
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
-    "Collections.protos", "Futures.protos", "Parallel.protos", "Unicode.protos", "Strings.protos", "Ranges.protos",
-    "Files.protos", "Streams.protos", "References.protos"
+    "Collections.protos", "Carriers.protos", "Futures.protos", "Parallel.protos", "Unicode.protos",
+    "Strings.protos", "Ranges.protos", "Files.protos", "Streams.protos", "References.protos"
 ]
 // The last one, which is only in the programs that name `Actor`. Every domain has a place for
 // each site of the prelude, so the others would pay for it.
@@ -829,6 +829,7 @@ moduleText: () => {
         installedText("@finish", "@finisher", ["%error"]),
         installedText("@spell", "@speller", ["%number"]),
         installedText("@seek", "@seeker", ["%map", "%key"]),
+        installedText("@carry", "@carrying", []),
         applyText(),
         calling,
         operateText(),
@@ -2450,6 +2451,7 @@ primitives["install"] = (node) => {
     emit("store i64 " + given[3] + ", ptr @finisher")
     emit("store i64 " + given[4] + ", ptr @speller")
     emit("store i64 " + given[5] + ", ptr @seeker")
+    emit("store i64 " + given[6] + ", ptr @carrying")
     nullWord
 }
 
@@ -2504,6 +2506,14 @@ setFiberWord: (node, position) => {
     word
 }
 primitives["fiber"] = (node) => result("ptrtoint ptr " + result("load ptr, ptr @active") + " to i64")
+// The record of the prelude for the thread that runs this.
+carrierRecord: () => field("%Carrier", result("load ptr, ptr @carrier"), 4)
+primitives["carrier"] = (node) => result("load i64, ptr " + carrierRecord())
+primitives["setCarrier"] = (node) => {
+    word: compileNode(node.arguments[0])
+    emit("store i64 " + word + ", ptr " + carrierRecord())
+    word
+}
 primitives["domain"] = (node) => result("ptrtoint ptr " + domainRegister() + " to i64")
 primitives["newDomain"] = (node) => result("ptrtoint ptr " + result("call ptr @new_domain()") + " to i64")
 // The functions that are called from here run in another domain. The function that has this

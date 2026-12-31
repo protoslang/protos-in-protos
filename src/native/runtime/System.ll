@@ -15,13 +15,16 @@
 ; the specific language governing rights and limitations under the License.
 ; `print`, Tasks, files, and the start of the program.
 
-; Prints a String, which can have the scalar 0, and the end of the line.
+; Prints a String, which can have the scalar 0, and the end of the line. No other thread prints
+; inside the line.
 define internal void @print_string(i64 %word) {
 start:
   %string = inttoptr i64 %word to ptr
   %octets_place = getelementptr %String, ptr %string, i32 0, i32 1
   %octets = load i64, ptr %octets_place
   %text = getelementptr %String, ptr %string, i32 1
+  %output = load ptr, ptr @stdout
+  call void @flockfile(ptr %output)
   br label %loop
 loop:
   %position = phi i64 [ 0, %start ], [ %next, %write ]
@@ -31,11 +34,12 @@ write:
   %place = getelementptr i8, ptr %text, i64 %position
   %octet = load i8, ptr %place
   %character = zext i8 %octet to i32
-  call i32 @putchar(i32 %character)
+  call i32 @putchar_unlocked(i32 %character)
   %next = add i64 %position, 1
   br label %loop
 end:
-  call i32 @putchar(i32 10)
+  call i32 @putchar_unlocked(i32 10)
+  call void @funlockfile(ptr %output)
   ret void
 }
 
@@ -95,8 +99,59 @@ define internal ptr @add_fiber(ptr %end) {
   ret ptr %fiber
 }
 
+; The collector cannot start between these two, because the stacks of this thread change.
+define internal void @begin_change() {
+start:
+  br label %wait
+wait:
+  %collecting = load atomic i32, ptr @collecting monotonic, align 4
+  %free = icmp eq i32 %collecting, 0
+  br i1 %free, label %enter, label %pause
+pause:
+  call void @llvm.x86.sse2.pause()
+  br label %wait
+enter:
+  call i32 @add_changing(i32 1)
+  %late = load atomic i32, ptr @collecting seq_cst, align 4
+  %entered = icmp eq i32 %late, 0
+  br i1 %entered, label %done, label %return
+return:
+  call i32 @add_changing(i32 -1)
+  br label %wait
+done:
+  ret void
+}
+
+define internal i32 @add_changing(i32 %difference) alwaysinline {
+  %old = atomicrmw add ptr @changing, i32 %difference seq_cst
+  ret i32 %old
+}
+
+define internal void @end_change() {
+  call i32 @add_changing(i32 -1)
+  ret void
+}
+
+; The collector calls this before it stops the other threads.
+define internal void @begin_collection() {
+start:
+  store atomic i32 1, ptr @collecting seq_cst, align 4
+  br label %wait
+wait:
+  %changing = load atomic i32, ptr @changing seq_cst, align 4
+  %free = icmp eq i32 %changing, 0
+  br i1 %free, label %done, label %pause
+pause:
+  call void @llvm.x86.sse2.pause()
+  br label %wait
+done:
+  ret void
+}
+
 ; Gives a fiber a Task, and its stack to the collector.
 define internal void @register(ptr %fiber, ptr %domain, i64 %task) {
+  %carrier = load ptr, ptr @carrier
+  %fibers = getelementptr %Carrier, ptr %carrier, i32 0, i32 3
   %top_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 1
   %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
   %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
@@ -104,13 +159,14 @@ define internal void @register(ptr %fiber, ptr %domain, i64 %task) {
   %task_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 7
   %handler_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 8
   %end = load ptr, ptr %end_place
-  %next = load ptr, ptr @fibers
+  %next = load ptr, ptr %fibers
+  call void @begin_change()
   store ptr %end, ptr %top_place
   store ptr %next, ptr %next_place
   store ptr %domain, ptr %domain_place
   store i64 %task, ptr %task_place
   store i64 ptrtoint (ptr @null to i64), ptr %handler_place
-  store ptr %fiber, ptr @fibers
+  store ptr %fiber, ptr %fibers
   %alone = icmp eq ptr %next, null
   br i1 %alone, label %done, label %join
 join:
@@ -118,6 +174,7 @@ join:
   store ptr %fiber, ptr %previous_place
   br label %done
 done:
+  call void @end_change()
   ret void
 }
 
@@ -128,12 +185,15 @@ define internal i64 @retire_fiber(i64 %word) {
   %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
   %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
   %previous_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 5
+  %carrier = load ptr, ptr @carrier
+  %fibers = getelementptr %Carrier, ptr %carrier, i32 0, i32 3
   %registers = load ptr, ptr %registers_place
+  call void @begin_change()
   %next = load ptr, ptr %next_place
   %previous = load ptr, ptr %previous_place
   %is_first = icmp eq ptr %previous, null
   %following_place = getelementptr %Fiber, ptr %previous, i32 0, i32 4
-  %place = select i1 %is_first, ptr @fibers, ptr %following_place
+  %place = select i1 %is_first, ptr %fibers, ptr %following_place
   store ptr %next, ptr %place
   %is_last = icmp eq ptr %next, null
   br i1 %is_last, label %clear, label %join
@@ -148,41 +208,150 @@ clear:
   ; next Task of the fiber.
   %general = getelementptr %Registers, ptr %registers, i32 0, i32 5
   call void @llvm.memset.p0.i64(ptr %general, i8 0, i64 184, i1 false)
+  call void @end_change()
   ret i64 ptrtoint (ptr @null to i64)
 }
 
-; The fiber that runs since the start of the program.
-define internal void @start_main_fiber() {
+; Makes the thread that runs this a carrier, with a fiber for the stack that it has.
+define internal void @add_carrier(i64 %record) {
   %base = alloca ptr
-  call i32 @GC_get_stack_base(ptr %base)
+  %thread = call ptr @GC_get_my_stackbottom(ptr %base)
   %end = load ptr, ptr %base
   %domain = call ptr @new_domain()
   %fiber = call ptr @add_fiber(ptr %end)
-  call void @register(ptr %fiber, ptr %domain, i64 ptrtoint (ptr @null to i64))
+  %carrier = call ptr @allocate(i64 40)
+  %thread_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 1
+  %active_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 2
+  %record_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 4
+  store ptr %thread, ptr %thread_place
+  store ptr %fiber, ptr %active_place
+  store i64 %record, ptr %record_place
+  store ptr %carrier, ptr @carrier
   store ptr %fiber, ptr @active
   store ptr %domain, ptr @domain
-  %roots = call ptr @GC_get_push_other_roots()
-  store ptr %roots, ptr @other_roots
-  call void @GC_set_push_other_roots(ptr @push_stacks)
+  call i64 @lock()
+  call void @begin_change()
+  %next = load ptr, ptr @carriers
+  store ptr %next, ptr %carrier
+  store ptr %carrier, ptr @carriers
+  call void @end_change()
+  call i64 @unlock()
+  call void @register(ptr %fiber, ptr %domain, i64 ptrtoint (ptr @null to i64))
   ret void
 }
 
+; The first carrier, which runs the program.
+define internal void @start_main_carrier() {
+  call void @add_carrier(i64 ptrtoint (ptr @null to i64))
+  %roots = call ptr @GC_get_push_other_roots()
+  store ptr %roots, ptr @other_roots
+  call void @GC_set_push_other_roots(ptr @push_stacks)
+  call void @GC_set_start_callback(ptr @begin_collection)
+  ret void
+}
+
+; What the thread of another carrier runs, with `@carry` of the prelude, which only a failure of
+; the prelude ends.
+define internal ptr @run_carrier(ptr %record) {
+  %word = ptrtoint ptr %record to i64
+  call void @add_carrier(i64 %word)
+  call i64 @carry()
+  call void @show_failure()
+  call void @exit(i32 1)
+  unreachable
+}
+
+; Starts a thread for a record of the prelude, and answers whether the system could.
+define internal i64 @start_carrier(i64 %word) {
+  %thread_place = alloca i64
+  %record = inttoptr i64 %word to ptr
+  %refused = call i32 @GC_pthread_create(ptr %thread_place, ptr null, ptr @run_carrier, ptr %record)
+  %started = icmp eq i32 %refused, 0
+  br i1 %started, label %detach, label %failed
+detach:
+  %thread = load i64, ptr %thread_place
+  call i32 @GC_pthread_detach(i64 %thread)
+  ret i64 ptrtoint (ptr @true to i64)
+failed:
+  ret i64 ptrtoint (ptr @false to i64)
+}
+
+define internal i64 @lock() {
+  call i32 @pthread_mutex_lock(ptr @mutex)
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
+define internal i64 @unlock() {
+  call i32 @pthread_mutex_unlock(ptr @mutex)
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
+; Lets the other threads of this processor run first.
+define internal i64 @yield() {
+  call i32 @sched_yield()
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
+; How many processors can run the threads of this process.
+define internal i64 @processors() {
+  %set = alloca [128 x i8]
+  call void @llvm.memset.p0.i64(ptr %set, i8 0, i64 128, i1 false)
+  call i32 @sched_getaffinity(i32 0, i64 128, ptr %set)
+  %count = call i32 @__sched_cpucount(i64 128, ptr %set)
+  %wide = sext i32 %count to i64
+  %integer = call i64 @integer_of(i64 %wide)
+  ret i64 %integer
+}
+
+; The number of an open file that can be read after something writes 8 octets in it. It never
+; waits, and a program that takes the place of this one does not have it.
+define internal i64 @new_signal() {
+  %file = call i32 @eventfd(i32 0, i32 526336)
+  %failed = icmp slt i32 %file, 0
+  br i1 %failed, label %full, label %answer
+full:
+  call void @stop(ptr @signal_file_message)
+  unreachable
+answer:
+  %wide = sext i32 %file to i64
+  %integer = call i64 @integer_of(i64 %wide)
+  ret i64 %integer
+}
+
 ; Shows the collector the stacks of the fibers that do not run now. Their registers are in
-; the memory that it reads.
+; the memory that it reads. It reads the others itself, up to the end that this says. All the
+; other threads are stopped, and outside a change of fibers.
 define internal void @push_stacks() {
 start:
-  %first = load ptr, ptr @fibers
-  %active = load ptr, ptr @active
+  %base = alloca ptr
+  %first_carrier = load ptr, ptr @carriers
+  br label %carriers
+carriers:
+  %carrier = phi ptr [ %first_carrier, %start ], [ %next_carrier, %loop ]
+  %all = icmp eq ptr %carrier, null
+  br i1 %all, label %others, label %running
+running:
+  %next_carrier = load ptr, ptr %carrier
+  %thread_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 1
+  %active_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 2
+  %fibers = getelementptr %Carrier, ptr %carrier, i32 0, i32 3
+  %thread = load ptr, ptr %thread_place
+  %active = load ptr, ptr %active_place
+  %active_end_place = getelementptr %Fiber, ptr %active, i32 0, i32 2
+  %active_end = load ptr, ptr %active_end_place
+  store ptr %active_end, ptr %base
+  call void @GC_set_stackbottom(ptr %thread, ptr %base)
+  %first = load ptr, ptr %fibers
   br label %loop
 loop:
-  %fiber = phi ptr [ %first, %start ], [ %next, %continue ]
+  %fiber = phi ptr [ %first, %running ], [ %next, %continue ]
   %ended = icmp eq ptr %fiber, null
-  br i1 %ended, label %others, label %visit
+  br i1 %ended, label %carriers, label %visit
 visit:
   %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
   %next = load ptr, ptr %next_place
-  %running = icmp eq ptr %fiber, %active
-  br i1 %running, label %continue, label %push
+  %runs = icmp eq ptr %fiber, %active
+  br i1 %runs, label %continue, label %push
 push:
   %top_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 1
   %top = load ptr, ptr %top_place
@@ -200,6 +369,7 @@ call:
   call void %roots()
   br label %done
 done:
+  store atomic i32 0, ptr @collecting seq_cst, align 4
   ret void
 }
 
@@ -248,6 +418,15 @@ failed:
   unreachable
 }
 
+; What a fiber runs first. The change to it ends here. Only a failure of the prelude ends `@work`.
+define internal void @run_fiber() {
+  call void @end_change()
+  call i64 @work()
+  call void @show_failure()
+  call void @exit(i32 1)
+  unreachable
+}
+
 ; Prepares a fiber without a Task to run this one, with `@work` of the prelude, when it is
 ; switched to.
 define internal i64 @start_fiber(i64 %word, i64 %domain_word, i64 %task) {
@@ -264,7 +443,7 @@ define internal i64 @start_fiber(i64 %word, i64 %domain_word, i64 %task) {
   store ptr null, ptr %following_place
   store ptr %stack, ptr %stack_place
   store i64 8388608, ptr %size_place
-  call void (ptr, ptr, i32, ...) @makecontext(ptr %registers, ptr @work, i32 0)
+  call void (ptr, ptr, i32, ...) @makecontext(ptr %registers, ptr @run_fiber, i32 0)
   call void @register(ptr %fiber, ptr %domain, i64 %task)
   ret i64 ptrtoint (ptr @null to i64)
 }
@@ -276,20 +455,28 @@ define internal i64 @switch(i64 %to) noinline {
   %new = inttoptr i64 %to to ptr
   %top = call ptr @llvm.stacksave.p0()
   %top_place = getelementptr %Fiber, ptr %old, i32 0, i32 1
+  call void @begin_change()
   store ptr %top, ptr %top_place
   %domain_place = getelementptr %Fiber, ptr %new, i32 0, i32 6
   %domain = load ptr, ptr %domain_place
   store ptr %new, ptr @active
   call void @enter(ptr %domain)
+  %carrier = load ptr, ptr @carrier
+  %active_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 2
+  store ptr %new, ptr %active_place
+  ; With one thread, the collector measures the stack that runs to decide when it starts.
+  %thread_place = getelementptr %Carrier, ptr %carrier, i32 0, i32 1
+  %thread = load ptr, ptr %thread_place
   %end_place = getelementptr %Fiber, ptr %new, i32 0, i32 2
   %end = load ptr, ptr %end_place
   store ptr %end, ptr %base
-  call void @GC_set_stackbottom(ptr null, ptr %base)
+  call void @GC_set_stackbottom(ptr %thread, ptr %base)
   %old_place = getelementptr %Fiber, ptr %old, i32 0, i32 3
   %new_place = getelementptr %Fiber, ptr %new, i32 0, i32 3
   %old_registers = load ptr, ptr %old_place
   %new_registers = load ptr, ptr %new_place
   %refused = call i32 @swapcontext(ptr %old_registers, ptr %new_registers)
+  call void @end_change()
   %switched = icmp eq i32 %refused, 0
   br i1 %switched, label %done, label %failed
 done:
@@ -514,18 +701,37 @@ done:
   ret i64 ptrtoint (ptr @null to i64)
 }
 
+; Prints the Error that leaves the fiber that runs.
+define internal void @show_failure() {
+  %fiber = load ptr, ptr @active
+  %carried_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 10
+  %carried = load i64, ptr %carried_place
+  call void @show_failure_of(i64 %carried)
+  ret void
+}
+
+define internal void @show_failure_of(i64 %carried) {
+  %known = call i64 @own(i64 %carried, ptr @failure_name)
+  %unknown = icmp eq i64 %known, 0
+  %found = inttoptr i64 %known to ptr
+  %failure = select i1 %unknown, ptr @signal_message, ptr %found
+  call void @show(ptr %failure)
+  ret void
+}
+
 ; `@finish` of the prelude waits for the Tasks of the program. It receives its Error, or null.
 define i32 @main(i32 %count, ptr %values) {
   %arguments = zext i32 %count to i64
   store i64 %arguments, ptr @all_arguments
   store ptr %values, ptr @argument_values
   call void @GC_init()
-  ; Without a minimum, a program with few objects would collect after a few KB.
-  call void @GC_set_min_bytes_allocd(i64 1048576)
+  ; Without a minimum, a program with few objects would collect after a few KB, and with several
+  ; threads each collection stops all of them.
+  call void @GC_set_min_bytes_allocd(i64 4194304)
   call void @__gmp_set_memory_functions(ptr @allocate, ptr @reallocate, ptr @release)
   ; Writing to a pipe that nothing reads fails, instead of ending the process with SIGPIPE.
   call i32 @sigaction(i32 13, ptr @ignored, ptr null)
-  call void @start_main_fiber()
+  call void @start_main_carrier()
   call void @create_numbers()
   %ready = call i64 @import(ptr @module0)
   %answer = call i64 @import(ptr @module1)
@@ -540,10 +746,6 @@ error:
   %carried_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 10
   %carried = load i64, ptr %carried_place
   call i64 @finish(i64 %carried)
-  %known = call i64 @own(i64 %carried, ptr @failure_name)
-  %unknown = icmp eq i64 %known, 0
-  %found = inttoptr i64 %known to ptr
-  %failure = select i1 %unknown, ptr @signal_message, ptr %found
-  call void @show(ptr %failure)
+  call void @show_failure_of(i64 %carried)
   ret i32 1
 }

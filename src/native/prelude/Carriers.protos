@@ -1,0 +1,290 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The threads that run the Tasks. This is a part of the prelude, which `Errors.protos` describes.
+
+newQueue: () => ({ first: null; last: null })
+enqueue: (queue, given) => {
+    entry: { item: given; next: null }
+    if(queue.last === null) { queue.first = entry } else { queue.last.next = entry }
+    queue.last = entry
+    null
+}
+// The first element, or null.
+dequeue: (queue) => {
+    entry: queue.first
+    if(entry === null) { return null }
+    queue.first = entry.next
+    if(entry.next === null) { queue.last = null }
+    entry.item
+}
+
+// ---- Carriers
+
+// A carrier is a thread that runs Tasks. The program starts in the first one, and others start when
+// there is work for them, up to one for each processor. A Task never changes its carrier after it
+// starts, so all that a domain has is used by one thread at a time, without locks.
+//
+//     ready        the Tasks that can run in this carrier, of any domain
+//     idle         fibers without a Task, whose stacks are used again, the last one first
+//     idleCount    how many they are. When there is no place for another one, its stack returns
+//                  to the system
+//     finished     a Task that has ended, but whose stack was in use until another fiber runs
+//     inbox        the jobs that others sent for the domains that run here
+//     signal       what wakes the thread, or null while it has never waited
+//     isResting    whether the thread waits until something wakes it
+//     isWatching   whether it waits for a standard stream too
+//     isSearching  whether it looks for a job, because it has been woken or started for that, or
+//                  has nothing to do
+//     runsJob      whether it runs a job now, while the Task that it has waits
+//     turns        how many times it has chosen a Task
+//
+// The lock protects `inbox`, `isResting`, `isWatching` and `isSearching`, and the variables below.
+newCarrier: () => ({
+    ready: newQueue()
+    idle: [
+        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+    ]
+    idleCount: 0
+    finished: null
+    inbox: newQueue()
+    signal: null
+    isResting: false
+    isWatching: false
+    isSearching: false
+    runsJob: false
+    turns: 0
+})
+mainCarrier: newCarrier()
+Runtime.setCarrier(mainCarrier)
+carriers: [mainCarrier]
+// How many there can be, or null while nothing has asked for another one.
+carrierLimit: null
+// Whether one of them is looking for a job, so nothing has to wake another one yet.
+isSearched: false
+// Whether there has been a job. Without them, a program needs neither the lock nor the signals.
+hasJobs: false
+
+// A place is where the code of a domain runs: its `domain`, and its `carrier`, which is null while
+// it has no Task. `jobs` counts those for it that have not ended, and needs the lock. `Actors.protos`
+// gives an Actor these three, and `leavePlace`, which decides whether a place that a carrier has just
+// used can be of another one the next time.
+programPlace: { domain: Runtime.domain(); carrier: mainCarrier; jobs: 0 }
+leavePlace: null
+// The jobs for the places without a carrier.
+unplaced: newQueue()
+
+// A job is a Closure that runs in the domain of a place, while no Task of it runs.
+sendJob: (place, work) => {
+    Runtime.lock()
+    send(place, work)
+    Runtime.unlock()
+}
+// The same for a function that has the lock.
+send: (receiver, work) => {
+    hasJobs = true
+    receiver.jobs = receiver.jobs + 1
+    forward({ place: receiver; work: [work] })
+}
+// Runs a job now when this carrier has its place, or sends it.
+runAt: (place, work) => {
+    if(place.carrier === Runtime.carrier()) {
+        origin: Runtime.domain()
+        Runtime.enter(place.domain)
+        work()
+        Runtime.enter(origin)
+    } else {
+        sendJob(place, work)
+    }
+}
+
+// ---- With the lock
+
+forward: (job) => {
+    carrier: job.place.carrier
+    if(carrier === null) {
+        enqueue(unplaced, job)
+        search()
+    } else {
+        enqueue(carrier.inbox, job)
+        if(carrier.isResting) { wake(carrier) }
+    }
+}
+// What a thread writes to wake another one.
+wakingOctets: Runtime.blank(8)
+octetIndex: 0
+while(octetIndex < 8) {
+    Runtime.write(wakingOctets, octetIndex, if(octetIndex == 0) { 1 } else { 0 })
+    octetIndex = octetIndex + 1
+}
+wake: (carrier) => {
+    carrier.isResting = false
+    Runtime.write_file(carrier.signal.number, wakingOctets, 0, 8)
+}
+// Makes another carrier look for a job, if one can.
+search: () => {
+    if(isSearched) { return null }
+    index: Runtime.length(carriers) - 1
+    while((index >= 0) && !Runtime.element(carriers, index).isResting) { index = index - 1 }
+    if(index >= 0) {
+        carrier: Runtime.element(carriers, index)
+        isSearched = true
+        carrier.isSearching = true
+        wake(carrier)
+    } else {
+        if(carrierLimit === null) { carrierLimit = Runtime.processors() }
+        if(Runtime.length(carriers) < carrierLimit) { addCarrier() }
+    }
+}
+addCarrier: () => {
+    carrier: newCarrier()
+    carrier.isSearching = true
+    if(Runtime.start_carrier(carrier)) {
+        isSearched = true
+        carriers = [...carriers, carrier]
+    } else {
+        // The system does not give more threads, and those that there are do the work.
+        carrierLimit = Runtime.length(carriers)
+    }
+}
+endSearch: (carrier) => {
+    if(carrier.isSearching) {
+        carrier.isSearching = false
+        isSearched = false
+    }
+}
+// The first job whose place has no carrier, which is this one from now on, or null. The place of
+// some can have got one meanwhile.
+takeUnplaced: (carrier) => {
+    found: null
+    job: dequeue(unplaced)
+    while((found === null) && (job !== null)) {
+        if(job.place.carrier === null) { job.place.carrier = carrier }
+        if(job.place.carrier === carrier) {
+            found = job
+        } else {
+            forward(job)
+            job = dequeue(unplaced)
+        }
+    }
+    if(unplaced.first !== null) { search() }
+    found
+}
+// Whether no carrier can ever have a job again when this one rests.
+isLastAwake: (carrier) => {
+    index: Runtime.length(carriers) - 1
+    while(index >= 0) {
+        other: Runtime.element(carriers, index)
+        if((other !== carrier) && (!other.isResting || other.isWatching)) { return false }
+        index = index - 1
+    }
+    true
+}
+
+// ---- Without the lock
+
+// Runs the jobs for this carrier. A place without a carrier waits until this one has no ready Task,
+// but not for ever.
+runJobs: (carrier) => {
+    Runtime.lock()
+    endSearch(carrier)
+    // Those that are here now, or null, because the others can add more after this.
+    jobs: null
+    if(carrier.inbox.first !== null) {
+        jobs = carrier.inbox
+        carrier.inbox = newQueue()
+    }
+    carrier.turns = carrier.turns + 1
+    job: null
+    if(((carrier.ready.first === null) && (jobs === null)) || ((carrier.turns % 61) == 0)) {
+        job = takeUnplaced(carrier)
+    }
+    Runtime.unlock()
+    if(job !== null) { runJob(carrier, job) }
+    while((jobs !== null) && (jobs.first !== null)) { runJob(carrier, dequeue(jobs)) }
+}
+// The place of a job can have ended, and then it has no domain.
+runJob: (carrier, job) => {
+    place: job.place
+    origin: Runtime.domain()
+    if(place.domain !== null) {
+        carrier.runsJob = true
+        Runtime.enter(place.domain)
+        work: Runtime.element(job.work, 0)
+        work()
+        Runtime.enter(origin)
+        carrier.runsJob = false
+    }
+    Runtime.lock()
+    place.jobs = place.jobs - 1
+    Runtime.unlock()
+    if((leavePlace !== null) && (place.domain !== origin)) { leavePlace(place) }
+}
+// Looks a few times whether another thread has sent something, which is often sooner than the system
+// can wake this one.
+findJob: (carrier) => {
+    attempts: 0
+    while(attempts < 16) {
+        Runtime.lock()
+        isFound: (carrier.inbox.first !== null) || (unplaced.first !== null)
+        if(!isFound && !isSearched) {
+            isSearched = true
+            carrier.isSearching = true
+        }
+        Runtime.unlock()
+        if(isFound) { return true }
+        Runtime.yield()
+        attempts = attempts + 1
+    }
+    false
+}
+// Waits for something to do when no Task is ready, and answers whether there can be something.
+rest: (carrier) => {
+    if(!hasJobs) { return usesStreams && attend(-1, null) }
+    if(findJob(carrier)) {
+        runJobs(carrier)
+        return true
+    }
+    if(carrier.signal === null) { carrier.signal = { number: Runtime.new_signal(); event: 1 } }
+    watches: usesStreams && (carrier === mainCarrier) && hasOperations()
+    Runtime.lock()
+    endSearch(carrier)
+    isNeeded: (carrier.inbox.first !== null) || (unplaced.first !== null)
+    isLast: !isNeeded && !watches && isLastAwake(carrier)
+    if(!isNeeded && !isLast) {
+        carrier.isWatching = watches
+        carrier.isResting = true
+    }
+    Runtime.unlock()
+    if(isLast) { return false }
+    if(!isNeeded) {
+        if(watches) { attend(-1, carrier.signal) } else { poll([carrier.signal], -1) }
+        Runtime.lock()
+        wasWoken: !carrier.isResting
+        carrier.isResting = false
+        Runtime.unlock()
+        if(wasWoken) { Runtime.read_file(carrier.signal.number, Runtime.blank(8), 8) }
+    }
+    runJobs(carrier)
+    true
+}
+// What the thread of a new carrier runs, in a Task that never continues.
+carry: () => {
+    task: newTask(null, null)
+    task.fiber = Runtime.fiber()
+    task.place = { domain: Runtime.domain(); carrier: Runtime.carrier(); jobs: 0 }
+    Runtime.setTask(task)
+    switchTo(choose())
+}

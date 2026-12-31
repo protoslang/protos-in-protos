@@ -1,0 +1,138 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Domains that run at once in several threads, more of them than there are processors. What it
+//! prints does not depend on how many there are.
+
+fails: (prototype, body) => prototype.handle(() => { body(); "it did not fail" }, (error) => "failed")
+crowd: import.resolve("./modules/Crowd.protos")
+spawn: (...given) => Actor.spawn(crowd, ...given)
+
+// A tree of computations, each one waiting for others, deeper than the threads.
+tree: (depth, self) => {
+    if(depth == 0) { return 1 }
+    left: self.parallel(depth - 1, self)
+    right: self.parallel(depth - 1, self)
+    left.value() + right.value() + 1
+}
+print(tree(9, tree))
+chain: (depth, self) => if(depth == 0) { 0 } else { self.parallel(depth - 1, self).value() + 1 }
+print(chain(200, chain))
+
+// What only the stack of a waiting Task has, while the others fill the memory.
+hold: (n) => {
+    kept: [n, [n, { value: n }]]
+    text: "a" + "b"
+    Range(0, 20).each((index) => {
+        (() => { filled: []; for(i, 0, 40) { filled = [...filled, [i]] }; filled.size() }).future().value()
+    })
+    kept[0] + kept[1][0] + kept[1][1].value + text.size()
+}
+futures: []
+for(index, 0, 200) { futures = [...futures, hold.parallel(index)] }
+total: 0
+for(future in futures) { total = total + future.value() }
+print(total)
+
+// Maps, new names of slots and large Integers in many domains.
+mixed: (n) => {
+    counts: %{}
+    for(i, 0, 200) { counts["key" + (if(i % 2 == 0) { "even" } else { "odd" })] = i }
+    object: {}
+    object.createSlot("slot" + (if(n % 3 == 0) { "a" } else { "b" }), n)
+    object.createSlot("name" + ["0", "1", "2", "3", "4", "5", "6"][n % 7], 1)
+    product: 1
+    for(i, 1, 60) { product = product * i }
+    object.slotNames().size() + counts.size() + product % 1000003
+}
+futures = []
+for(index, 0, 200) { futures = [...futures, mixed.parallel(index)] }
+total = 0
+for(future in futures) { total = total + future.value() }
+print(total)
+
+// The handlers of an Actor never run at once.
+alone: spawn("alone")
+answers: []
+for(index, 0, 100) { answers = [...answers, alone.request("work", index % 12)] }
+total = 0
+for(answer in answers) { total = total + answer.value() }
+print(total)
+report: alone.request("report").value()
+print(report[0])
+print(report[1])
+
+// The messages of each sender keep their order, also when they wait for a place.
+sink: spawn("sink")
+sources: []
+for(index, 0, 20) { sources = [...sources, spawn("source", sink, index)] }
+answers = []
+for(source in sources) { answers = [...answers, source.request("run", 500)] }
+total = 0
+for(answer in answers) { total = total + answer.value() }
+print(total)
+report = sink.request("report").value()
+print(report[0])
+print(report[1])
+
+// Long rings of Actors that wait for each other.
+ring: spawn("end")
+for(index, 0, 50) { ring = spawn("link", ring) }
+print(ring.request("pass", [], 50).value())
+answers = []
+for(index, 0, 40) { answers = [...answers, ring.request("pass", [], 50)] }
+total = 0
+for(answer in answers) { total = total + answer.value() }
+print(total)
+
+// Actors that stop while they compute, start or receive messages.
+rounds: 0
+ends: 0
+for(round, 0, 100) {
+    actor: spawn("busy")
+    first: actor.request("compute", round % 10)
+    second: actor.request("never")
+    if(round % 2 == 0) { first.value() }
+    end: actor.termination()
+    another: spawn("busy")
+    (() => { another.stop() }).future()
+    actor.stop()
+    actor.stop()
+    if(end.value() === actor) { ends = ends + 1 }
+    if(another.termination().value() === another) { ends = ends + 1 }
+    if(fails(Error, () => second.value()) == "failed") { rounds = rounds + 1 }
+}
+print(rounds)
+print(ends)
+// The members of a Group end while it has messages.
+members: []
+for(index, 0, 8) { members = [...members, spawn("busy")] }
+group: Actor.group(...members)
+answers = []
+for(index, 0, 200) {
+    answers = [...answers, group.request("compute", 10)]
+    if(index % 40 == 20) { members[index.div(40)].stop() }
+}
+ended: 0
+for(answer in answers) { Error.handle(() => answer.value(), (error) => 55); ended = ended + 1 }
+print(ended)
+
+// Cancelling reaches computations of other threads.
+futures = []
+for(index, 0, 100) { futures = [...futures, (() => { (() => while(true) { (() => null).future().value() }).parallel().value() }).parallel()] }
+for(future in futures) { future.cancel() }
+ended = 0
+for(future in futures) { if(fails(Cancelled, () => future.value()) == "failed") { ended = ended + 1 } }
+print(ended)

@@ -60,7 +60,9 @@ return:
   br i1 %is_kept, label %stacks, label %wrong_module
 stacks:
   ; The collector knows only the stack of the program, and few others are left.
-  %only = load ptr, ptr @fibers
+  %carrier = load ptr, ptr @carrier
+  %fibers = getelementptr %Carrier, ptr %carrier, i32 0, i32 3
+  %only = load ptr, ptr %fibers
   %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
   %next = load ptr, ptr %next_place
   %is_first = icmp eq ptr %only, %fiber
