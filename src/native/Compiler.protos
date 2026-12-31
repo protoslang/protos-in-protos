@@ -216,7 +216,8 @@ runtimeFiles: [
 ]
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
-    "Collections.protos", "Futures.protos", "Unicode.protos", "Strings.protos", "Ranges.protos", "Files.protos"
+    "Collections.protos", "Futures.protos", "Unicode.protos", "Strings.protos", "Ranges.protos", "Files.protos",
+    "Streams.protos"
 ]
 
 joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
@@ -235,6 +236,8 @@ facilities: %{
     }
     "io/paths/module.protos": %{ "_pathKernel": "pathKernel" }
     "io/files/module.protos": %{ "_filesystemLibraryBridge": "filesystemBridge" }
+    "io/buffered_reader/module.protos": %{ "BufferedReader": "bufferedReader" }
+    "io/buffered_writer/module.protos": %{ "BufferedWriter": "bufferedWriter" }
 }
 
 // The variables that the program finds, but not the files that it imports.
@@ -1322,6 +1325,9 @@ standardWords: %{
     "Cancelled": wordOf("@cancelled")
     "FutureResolutionCycle": wordOf("@future_resolution_cycle")
     "Future": wordOf("@future")
+    "LineTooLong": wordOf("@line_too_long")
+    "TextReader": wordOf("@text_reader")
+    "TextWriter": wordOf("@text_writer")
     "Path": wordOf("@path")
     "Process": wordOf("@process")
     "Any": wordOf("@any")

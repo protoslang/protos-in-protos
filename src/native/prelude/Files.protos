@@ -299,5 +299,3 @@ Process.construct: () => {
     Runtime.require(false, "a Process cannot be created")
     null
 }
-Runtime.freeze(Process)
-process: Runtime.freeze(Runtime.attach(Process {}, processes {}))

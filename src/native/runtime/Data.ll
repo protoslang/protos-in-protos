@@ -176,11 +176,14 @@
 @encoding_error = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
 @invalid_io_argument = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
 @io_lifecycle_error = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
+@line_too_long = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
 @cancelled = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @future_resolution_cycle = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @future = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @path = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @process = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@text_reader = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@text_writer = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @any = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @capture = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @epoch = internal global i64 1
@@ -232,7 +235,9 @@
 @names_message = private constant { %Failure, [46 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [46 x i8] c"this function does not accept named arguments\00" }
 @label_message = private constant { %Failure, [41 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [41 x i8] c"a named argument has no parameter for it\00" }
 @forwarding = private constant i64 0
-@failure_format = private constant [11 x i8] c"Error: %s\0A\00"
+; What `sigaction` receives to ignore a signal.
+@ignored = private constant { i64, [144 x i8] } { i64 1, [144 x i8] zeroinitializer }
+@failure_format =private constant [11 x i8] c"Error: %s\0A\00"
 !0 = !{!"branch_weights", i32 100000, i32 1}
 
 declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)
@@ -273,6 +278,9 @@ declare i32 @fstat(i32, ptr)
 declare i64 @read(i32, ptr, i64)
 declare i64 @write(i32, ptr, i64)
 declare i32 @close(i32)
+declare i32 @poll(ptr, i64, i32)
+declare i32 @fflush(ptr)
+declare i32 @sigaction(i32, ptr, ptr)
 declare void @__gmp_set_memory_functions(ptr, ptr, ptr)
 declare void @__gmpz_init(ptr)
 declare void @__gmpz_init_set_si(ptr, i64)

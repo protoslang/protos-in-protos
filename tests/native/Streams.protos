@@ -1,0 +1,202 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! TextReader and TextWriter over objects of the program. Each check prints a line, and
+//! `make test-native` compares what this prints directly in Protos and as native code.
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+// The name of the prototype of the Error that leaves `body`.
+kindOf: (body) => {
+    Error.handle(() => { body(); "none" }, (error) => {
+        found: "other"
+        for(pair in [
+            ["Error", Error], ["IOError", IOError], ["EncodingError", EncodingError], ["LineTooLong", LineTooLong],
+            ["InvalidIOArgument", InvalidIOArgument], ["IOLifecycleError", IOLifecycleError], ["Cancelled", Cancelled]
+        ]) { if(error.parent() === pair[1]) { found = pair[0] } }
+        found
+    })
+}
+fails: (name, prototype, body) => check(name, kindOf(body), prototype)
+
+bytes: (...octets) => {
+    result: Encoding.UTF8.encode("")
+    for(octet in octets) { result.add(octet) }
+    result
+}
+// A source that answers each part, and then its end. A part that is an Error fails.
+newSource: (...parts) => {
+    index: 0
+    source: {
+        closes: 0
+        read: (maximum) => (() => {
+            part: null
+            if(index < parts.size()) { part = parts[index] }
+            index = index + 1
+            if(part === IOError) { IOError.signal() }
+            part
+        }).future()
+        close: () => {
+            source.closes = source.closes + 1
+            (() => null).future()
+        }
+    }
+    source
+}
+readerOf: (...parts) => TextReader(newSource(...parts), Encoding.UTF8)
+utf8: (text) => Encoding.UTF8.encode(text)
+
+// ---- readLine --------------------------------------------------------------------
+
+lines: readerOf(utf8("one\ntwo\r"), utf8("\nthree\rfo"), utf8("ur\n\nñ€"), utf8("end"))
+for(expected in ["one", "two", "three", "four", "", "ñ€end"]) { check("a line", lines.readLine().value(), expected) }
+check("the end of the lines", lines.readLine().value(), null)
+check("the end again", lines.readText().value(), null)
+check("an empty source", readerOf().readLine().value(), null)
+check("the last line has its end", readerOf(utf8("a\r\n")).readLine().value(), "a")
+split: readerOf(bytes(65, 195), bytes(177, 10))
+check("a scalar in two parts", split.readLine().value(), "Añ")
+marked: readerOf(bytes(239, 187), bytes(191, 239, 187, 191, 65, 10))
+check("only the first mark is ignored", marked.readLine().value(), "\u{feff}A")
+
+mixed: readerOf(utf8("a\r\nb\nc"))
+check("a line first", mixed.readLine().value(), "a")
+check("and then text", mixed.readText().value(), "b\nc")
+check("and the end", mixed.readText().value(), null)
+
+several: readerOf(utf8("1\n2\n3\n"))
+pending: [several.readLine(), several.readLine(), several.readLine(), several.readLine()]
+check("several operations", Future.all(...pending).value() == null, false)
+check("the first", pending[0].value(), "1")
+check("the last", pending[3].value(), null)
+
+cancelled: readerOf(utf8("x\ny\n"))
+dropped: cancelled.readLine()
+dropped.cancel()
+fails("a cancelled line", "Cancelled", () => dropped.value())
+check("takes nothing", cancelled.readLine().value(), "x")
+
+// ---- Limits and failures ------------------------------------------------------------
+
+check("the exact limit", readerOf(utf8("abc\n")).readLine(3).value(), "abc")
+check("the limit counts octets", readerOf(utf8("ñ\n")).readLine(2).value(), "ñ")
+long: readerOf(utf8("ñ\nb\n"))
+fails("a line that is too long", "LineTooLong", () => long.readLine(1).value())
+fails("ends the reader", "LineTooLong", () => long.readLine().value())
+fails("a limit of 0", "InvalidIOArgument", () => readerOf().readLine(0).value())
+fails("a limit that is not a number", "InvalidIOArgument", () => readerOf().readLine("1").value())
+wrong: readerOf(bytes(65, 10, 66, 255, 10))
+check("the line before invalid text", wrong.readLine().value(), "A")
+fails("invalid text", "EncodingError", () => wrong.readLine().value())
+later: readerOf(bytes(65, 192))
+check("the text before invalid text", later.readText().value(), "A")
+fails("and then its failure", "EncodingError", () => later.readText().value())
+fails("which repeats", "EncodingError", () => later.readLine().value())
+fails("a scalar without its end", "EncodingError", () => readerOf(bytes(240, 159)).readText().value())
+broken: readerOf(utf8("a\nb"), IOError)
+check("the line before a failure", broken.readLine().value(), "a")
+fails("a failure of the source", "Error", () => broken.readLine().value())
+fails("something that is not Bytes", "IOError", () => readerOf(5).readText().value())
+
+// ---- Other encodings ------------------------------------------------------------------
+
+wide: TextReader(newSource(bytes(255), bytes(254, 65, 0, 10), bytes(0, 61, 216), bytes(0, 222)), Encoding.UTF16LE)
+check("a line of UTF-16", wide.readLine().value(), "A")
+check("a scalar of two units", wide.readLine().value(), "\u{1f600}")
+kept: TextReader(newSource(bytes(0, 65), bytes(254, 255, 0, 66)), Encoding.UTF16BE)
+check("text of UTF-16", kept.readText().value(), "A")
+check("a mark that is text", kept.readText().value(), "\u{feff}B")
+alone: TextReader(newSource(bytes(0, 220)), Encoding.UTF16LE)
+fails("a unit that is alone", "EncodingError", () => alone.readText().value())
+narrow: TextReader(newSource(bytes(241, 13, 10, 233)), Encoding.Latin1)
+check("a line of Latin-1", narrow.readLine().value(), "ñ")
+check("and its text", narrow.readText().value(), "é")
+
+// ---- Lifecycle ------------------------------------------------------------------------
+
+source: newSource(utf8("a"))
+borrowed: TextReader(source, Encoding.UTF8)
+check("close", borrowed.close().value() === borrowed, true)
+check("does not close the source", source.closes, 0)
+fails("a closed reader", "IOLifecycleError", () => borrowed.readText().value())
+owner: TextReader.owning(source, Encoding.UTF8)
+unread: owner.readLine()
+closes: [owner.close(), owner.close()]
+check("another Future each time", closes[0] === closes[1], false)
+check("the end of the first", closes[0].value() === owner, true)
+check("the end of the second", closes[1].value() === owner, true)
+check("closes the source once", source.closes, 1)
+fails("the operation that it interrupts", "IOLifecycleError", () => unread.value())
+fails("an object that delegates to a reader", "Error", () => (owner {}).readText())
+fails("a source without read", "InvalidIOArgument", () => TextReader({}, Encoding.UTF8))
+fails("a source without its own close", "InvalidIOArgument", () => TextReader.owning({ read: (maximum) => null }, Encoding.UTF8))
+fails("a factory without its encoding", "InvalidIOArgument", () => TextReader(source))
+fails("something that is not an encoding", "InvalidIOArgument", () => TextReader(source, "UTF8"))
+
+// ---- TextWriter -------------------------------------------------------------------------
+
+newTarget: () => {
+    target: {
+        written: Encoding.UTF8.encode("")
+        writes: 0
+        flushes: 0
+        fails: false
+        write: (part) => (() => {
+            target.writes = target.writes + 1
+            if(target.fails) { IOError.signal() }
+            target.written.addRange(part, 0, part.size())
+            target
+        }).future()
+        flush: () => (() => {
+            target.flushes = target.flushes + 1
+            target
+        }).future()
+    }
+    target
+}
+target: newTarget()
+writer: TextWriter(target, Encoding.UTF8)
+check("writeText", writer.writeText("ñ").value() === writer, true)
+check("writeLine", writer.writeLine("x").value() === writer, true)
+check("writes the text", Encoding.UTF8.decode(target.written), "ñx\n")
+check("each one at once", target.writes, 2)
+check("nothing", writer.writeText("").value() === writer, true)
+check("writes nothing", target.writes, 2)
+check("flush", writer.flush().value() === writer, true)
+check("reaches the target", target.flushes, 1)
+fails("a text that is not a String", "InvalidIOArgument", () => writer.writeText(1).value())
+fails("no text", "InvalidIOArgument", () => writer.writeLine().value())
+
+small: newTarget()
+latin: TextWriter(small, Encoding.Latin1)
+fails("a text without encoding", "EncodingError", () => latin.writeText("a€").value())
+check("writes nothing then", small.writes, 0)
+check("and the writer goes on", latin.writeText("ñ").value() === latin, true)
+check("with one octet", small.written.size(), 1)
+
+order: [writer.writeText("1"), writer.writeText("2"), writer.writeText("3")]
+Future.all(...order).value()
+check("the order", Encoding.UTF8.decode(target.written), "ñx\n123")
+target.fails = true
+fails("a failure of the target", "Error", () => writer.writeText("4").value())
+target.fails = false
+fails("ends the writer", "Error", () => writer.writeText("5").value())
+check("without writing", Encoding.UTF8.decode(target.written), "ñx\n123")
+
+last: newTarget()
+closing: TextWriter(last, Encoding.UTF8)
+check("close of a writer", closing.close().value() === closing, true)
+fails("a closed writer", "IOLifecycleError", () => closing.writeText("a").value())

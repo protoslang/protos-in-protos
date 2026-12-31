@@ -119,9 +119,7 @@ bytes: Runtime.bytes()
 lacking: (object) => {
     if(object === Object) { return ["parallel"] }
     if((object === Range) || (object === InvertedRange)) { return ["invert", "reverse"] }
-    if(object === Process) {
-        return ["environment", "stderr", "stderrEncoding", "stdin", "stdinEncoding", "stdout", "stdoutEncoding"]
-    }
+    if(object === Process) { return ["environment"] }
     []
 }
 requireComplete: (object) => {

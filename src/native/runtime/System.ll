@@ -171,7 +171,7 @@ define internal i64 @switch(i64 %from, i64 %to) noinline {
   ret i64 ptrtoint (ptr @null to i64)
 }
 
-; The functions from here to `@close_file` are the operations of the system. A text for them
+; The functions from here to `@flush_printed` are the operations of the system. A text for them
 ; ends with the octet 0, and a failure answers -1.
 
 define internal ptr @text_of(i64 %word) {
@@ -311,6 +311,27 @@ define internal i64 @close_file(i64 %file) {
   ret i64 %integer
 }
 
+; Waits up to `time` milliseconds, or without a limit when it is negative, until one of the
+; open files in a buffer is ready. Each one has 8 octets there, as `poll` describes.
+define internal i64 @poll_files(i64 %buffer, i64 %time) {
+  %text = call ptr @text_of(i64 %buffer)
+  %octets = call i64 @octets(i64 %buffer)
+  %size = call i64 @number_of(i64 %octets)
+  %count = udiv i64 %size, 8
+  %number = call i64 @number_of(i64 %time)
+  %limit = trunc i64 %number to i32
+  %ready = call i32 @poll(ptr %text, i64 %count, i32 %limit)
+  %wide = sext i32 %ready to i64
+  %integer = call i64 @integer_of(i64 %wide)
+  ret i64 %integer
+}
+
+; Writes what `print` has kept, so that what is written directly comes after it.
+define internal i64 @flush_printed() {
+  call i32 @fflush(ptr null)
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
 define internal i64 @print(i64 %value) {
   %bit = and i64 %value, 1
   %integer = icmp ne i64 %bit, 0
@@ -374,6 +395,8 @@ define i32 @main(i32 %count, ptr %values) {
   ; Without a minimum, a program with few objects would collect after a few KB.
   call void @GC_set_min_bytes_allocd(i64 1048576)
   call void @__gmp_set_memory_functions(ptr @allocate, ptr @reallocate, ptr @release)
+  ; Writing to a pipe that nothing reads fails, instead of ending the process with SIGPIPE.
+  call i32 @sigaction(i32 13, ptr @ignored, ptr null)
   call void @create_numbers()
   %ready = call i64 @import(ptr @module0)
   %answer = call i64 @import(ptr @module1)

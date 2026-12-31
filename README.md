@@ -170,8 +170,14 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   `readAllBytes`, `readAllText`, `writeAllBytes` and `writeAllText` of `std:io/files`, and
   `std:io/paths`. Each operation ends before its Future is answered, so other Tasks do not run
   during it.
+- `TextReader`, with `readText`, `readLine` and its limit, and `TextWriter`, with `writeText`,
+  `writeLine` and `flush`, over any object with `read` or `write`, in the four encodings, and
+  `BufferedReader` and `BufferedWriter` of `std:io/buffered_reader` and `std:io/buffered_writer`.
+  All of them have `close`, and `owning`, which also closes what they use.
+- `process.stdin()`, `process.stdout()` and `process.stderr()`, whose encodings are always UTF-8.
+  While one of them has to wait, other Tasks run. A pipe that nothing reads gives an `IOError`.
 - `Error`, `SlotNotFound`, `IOError`, `EncodingError`, `InvalidIOArgument`, `IOLifecycleError`,
-  `Cancelled`, `FutureResolutionCycle`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
+  `LineTooLong`, `Cancelled`, `FutureResolutionCycle`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
   `InvalidComparatorResult`, `InvalidComparatorOrder` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
@@ -196,7 +202,9 @@ slot of a module created from outside or, inside a block or a function, with
 `slotNames`, `alias` and `without` of `Object`, `Range`, `InvertedRange` and `Process`, which do
 not have all their slots here, and `hasSlot` of one of them for a missing slot. So does a wait
 for a Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
-other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`. A recursion
+other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`, and a factory
+derived from `TextReader` or the other readers and writers. The writes that wait have no limit,
+so `IOCapacityExhausted` is missing. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB.
 
 ## Development
@@ -208,7 +216,8 @@ that is too deep ends the process without an Error. The stack of each Task has 8
 `make test-files LIBRARY=...` runs [another one](tests/Files.protos) that uses files,
 streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
-must end with an Error or use little memory, also with Tasks that wait. When all pass, its last line is
+must end with an Error, use little memory, also with Tasks that wait, or use the standard
+streams. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
@@ -235,8 +244,8 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1263 pass, 200 have no support, 2 give another result, because they need `Vector` and
-`Matrix`, and 4 files do not load. It needs about 500 MB in `target`.
+Now 1326 pass, 141 have no support, 2 give another result, because they need `Vector` and
+`Matrix`, and 2 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

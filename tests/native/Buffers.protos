@@ -1,0 +1,110 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `BufferedReader` and `BufferedWriter`. `make test-native-library` compares what this prints
+//! directly in Protos and as native code.
+
+BufferedReader: import("std:io/buffered_reader").BufferedReader
+BufferedWriter: import("std:io/buffered_writer").BufferedWriter
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+fails: (name, prototype, body) => {
+    check(name, prototype.handle(() => { body(); false }, (error) => error.parent() === prototype), true)
+}
+encode: (text) => Encoding.UTF8.encode(text)
+decode: (part) => Encoding.UTF8.decode(part)
+
+// A null is an end that more parts can follow.
+parts: [encode("abc"), null, encode("de")]
+index: 0
+source: {
+    closes: 0
+    read: (maximum) => (() => {
+        part: null
+        if(index < parts.size()) { part = parts[index] }
+        index = index + 1
+        part
+    }).future()
+    close: () => {
+        source.closes = source.closes + 1
+        (() => null).future()
+    }
+}
+reader: BufferedReader.owning(source)
+check("a part of what there is", decode(reader.read(2).value()), "ab")
+check("the rest", decode(reader.read(2).value()), "c")
+check("asks once", index, 1)
+check("an end", reader.read(1).value(), null)
+check("and more after it", decode(reader.read(9).value()), "de")
+fails("a size of 0", InvalidIOArgument, () => reader.read(0).value())
+check("close", reader.close().value() === reader, true)
+check("closes the source", source.closes, 1)
+fails("a closed reader", IOLifecycleError, () => reader.read(1).value())
+
+written: encode("")
+target: {
+    writes: 0
+    flushes: 0
+    closes: 0
+    write: (part) => (() => {
+        target.writes = target.writes + 1
+        written.addRange(part, 0, part.size())
+        target
+    }).future()
+    flush: () => (() => {
+        target.flushes = target.flushes + 1
+        target
+    }).future()
+    close: () => {
+        target.closes = target.closes + 1
+        (() => null).future()
+    }
+}
+writer: BufferedWriter.owning(target)
+given: encode("ab")
+pending: writer.write(given)
+given.add(99)
+check("write", pending.value() === writer, true)
+check("flush", writer.flush().value() === writer, true)
+check("writes what was given", decode(written), "ab")
+check("flushes the target", target.flushes, 1)
+large: encode("")
+for(count, 0, 100000) { large.add(120) }
+writer.write(encode("c")).value()
+writer.write(large).value()
+writer.write(encode("d")).value()
+fails("something that is not Bytes", InvalidIOArgument, () => writer.write("a").value())
+check("close of the writer", writer.close().value() === writer, true)
+check("writes everything", written.size(), 100004)
+check("in order", (written[2] == 99) && (written[3] == 120) && (written[100003] == 100), true)
+check("closes the target", target.closes, 1)
+fails("a closed writer", IOLifecycleError, () => writer.write(large).value())
+
+// Text over Bytes: each one uses the other as an ordinary object.
+rest: [encode("one\ntw"), encode("o\n")]
+place: 0
+texts: TextReader(BufferedReader({
+    read: (maximum) => (() => {
+        part: null
+        if(place < rest.size()) { part = rest[place] }
+        place = place + 1
+        part
+    }).future()
+}), Encoding.UTF8)
+check("the first line", texts.readLine().value(), "one")
+check("the second line", texts.readLine().value(), "two")
+check("the end", texts.readLine().value(), null)

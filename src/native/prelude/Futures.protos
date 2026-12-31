@@ -118,6 +118,7 @@ newTask: (work, starter) => ({
 // The Task of the program has no state.
 running: newTask(null, null)
 running.fiber = Runtime.main_fiber()
+programTask: running
 ready: newQueue()
 // The fibers without a Task, whose stacks are used again.
 idle: newQueue()
@@ -129,8 +130,15 @@ start: (work) => {
     enqueue(ready, task)
     newFuture(task.state)
 }
-// The next Task that can run. Only another Task can make one continue.
+// Whether the program has used a standard stream, whose operations `attend` continues.
+usesStreams: false
+// The next Task that can run. Only another Task or a standard stream can make one continue, so
+// the process waits for the streams when no Task is ready.
 choose: () => {
+    if(usesStreams) {
+        if(ready.first !== null) { attend(0) }
+        while((ready.first === null) && attend(-1)) { null }
+    }
     next: dequeue(ready)
     Runtime.support(next !== null, "waiting for a Task that never ends is not supported yet")
     next
@@ -246,6 +254,7 @@ work: () => {
 finish: (error) => {
     handlers = null
     endScope(error !== null)
+    if(usesStreams) { finishOutput() }
 }
 Runtime.install(signal, fail, work, finish, numberText, seek)
 
