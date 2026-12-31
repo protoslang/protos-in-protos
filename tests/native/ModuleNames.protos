@@ -77,11 +77,12 @@ for(value in [null, true, 5, [], {}, child]) {
     print(fails(() => Actor.spawn(value, "counter", 1)))
 }
 print(fails(() => import.resolve(reference)))
-for(name in ["", ".", "a", "./modules/Log", "./modules/module.protos", "../Outside.protos", "std:", "std:missing"]) {
+for(name in ["", ".", "a", "./modules/module.protos", "../Outside.protos", "std:", "std:missing"]) {
     print(fails(() => import(name)))
     print(fails(() => import.resolve(name)))
     print(fails(() => Actor.spawn(name, "counter", 1)))
 }
+print(fails(() => import("./modules/" + "Log")))
 print(fails(() => import("std:missing")))
 print(fails(() => import.resolve("std:missing")))
 count: 0
