@@ -69,7 +69,12 @@ of the prelude are the same in every domain. The handlers, and what an Error or 
 belong to the Task that runs. `parallel` runs a Closure in a new domain, with copies of what
 crosses. The same compiled code runs there, but with an empty context, so nothing that the
 Closure captured exists. All the domains take turns in one thread: a Task runs until it waits,
-so `parallel` isolates work, but does not make it faster yet. Actors are missing.
+so `parallel` isolates work, but does not make it faster yet. Each Actor has a domain too, and
+takes turns in the same thread. It has a Task, with its stack, only while it starts or answers a
+message. But its domain has its own places where the code of the prelude remembers slots, so an
+Actor that does nothing uses about 77 KB. It accepts 256 messages before it begins them. The
+others wait in order, each one in its operation or its request, and nothing limits how many a
+program can leave waiting.
 
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> opt -> llc -> cc -> executable
@@ -213,6 +218,10 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   objects cross as copies of one graph, with its cycles, prototypes and frozen objects. A Future,
   a context, a module, a file, a stream or something else of the system signals `NonParallelValue`.
   The `^` of a copied Closure that is not called as a method ends the whole computation.
+- `Actor.spawn`, `Actor.current` and `Actor.group`, with `send`, `request`, `stop` and `termination`,
+  and `cancel` and `retry` of what `send` answers. `import.resolve` and `import.isReference`, and
+  `import` and `Actor.spawn` of a resolved reference. The specifiers have to be written in the
+  program. An Actor cannot run the file of the program, nor can the Actor of the program stop.
 - `process.args()` and `process.setExitCode(status)`.
 - `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
@@ -228,18 +237,18 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `process.stdin()`, `process.stdout()` and `process.stderr()`, whose encodings are always UTF-8.
   While one of them has to wait, other Tasks run. A pipe that nothing reads gives an `IOError`.
 - `Error`, `SlotNotFound`, `IOError`, `EncodingError`, `InvalidIOArgument`, `IOLifecycleError`,
-  `LineTooLong`, `Cancelled`, `FutureResolutionCycle`, `NonParallelValue`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
+  `LineTooLong`, `Cancelled`, `FutureResolutionCycle`, `NonParallelValue`, `NonTransferableValue`, `RequestOutcomeUncertain`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
   `InvalidComparatorResult`, `InvalidComparatorOrder` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
 the library works only as far as its functions do. `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
-`import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
+a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
 other standard messages, such as `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads with a point or sends. A variable that nothing creates fails with `SlotNotFound` when
-it is read or assigned, unless it is a standard name without support, such as `Actor`, which
+it is read or assigned, unless it is a standard name without support, such as `Context` when it is assigned, which
 the compiler rejects. In a function or a module that uses `context`, a name that the program
 can create in a context while it runs is also found.
 

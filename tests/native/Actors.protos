@@ -1,0 +1,158 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Actors, Groups and the references to modules.
+
+fails: (prototype, body) => prototype.handle(() => { body(); "it did not fail" }, (error) => "failed")
+workers: import.resolve("./modules/Workers.protos")
+spawn: (...given) => Actor.spawn(workers, ...given)
+
+// References to modules.
+print(import.isReference(workers))
+print(import.isReference({}))
+print(import.isReference("./modules/Workers.protos"))
+print(import(workers) === import("./modules/Workers.protos"))
+print(fails(Error, () => import(1)))
+print(fails(Error, () => import({})))
+print(fails(Error, () => import.resolve(1)))
+holder: spawn("holder", workers, workers)
+print(holder.request("check").value())
+print(holder.request("runs").value())
+
+// An Actor has its own modules, and answers in order.
+first: Actor.spawn("./modules/Workers.protos", "counter", 10)
+second: spawn("counter", 20)
+print(first.request("add", 1).value())
+print(second.request("add", 1).value())
+print(first.request("runs").value())
+first.send("add", 5)
+first.send("add", 5)
+print(first.request("read").value())
+print(first.request("child", 6).value())
+print(first.request("lost").value())
+print(first.request("ownError").value())
+
+// The references keep their identity.
+print(first.request("me").value() === first)
+print(first.request("echo", second).value() === second)
+print(first == second)
+known: %{}
+known[first] = 1
+print(known[first.request("me").value()])
+print(Actor.current() === Actor.current())
+print(first.request("echo", Actor.current()).value() === Actor.current())
+
+// What crosses is copied when it is sent.
+box: { value: 1 }
+box.itself: box
+changed: first.request("change", box)
+box.value = 50
+print(changed.value())
+print(box.value)
+print(first.request("same", box, box).value())
+print(first.request("same", box, { value: 1 }).value())
+copy: first.request("echo", box).value()
+print(copy === box)
+print(copy.itself === copy)
+print(first.request("echo", [1, "a", null, 2.5]).value()[1])
+
+// What does not cross fails before it is sent.
+print(fails(NonTransferableValue, () => first.send("echo", () => 1)))
+print(fails(NonTransferableValue, () => first.request("echo", [(() => 1).future()])))
+print(fails(NonTransferableValue, () => first.send("echo", workers)))
+print(fails(NonTransferableValue, () => spawn("counter", () => 1)))
+print(fails(NonTransferableValue, () => first.request("closure").value()))
+print(fails(NonTransferableValue, () => first.request("future").value()))
+print(first.request("read").value())
+print(fails(Error, () => Actor.spawn(7, "counter")))
+print(fails(Error, () => spawn(7)))
+print(fails(Error, () => Actor.spawn(workers)))
+
+// A handler that waits lets others begin.
+relay: spawn("relay", first)
+asked: relay.request("ask", "add", 1)
+relay.send("note", "later")
+print(asked.value())
+log: relay.request("log").value()
+print(log.size())
+slow: spawn("slow", first)
+print(slow.request("answer").value())
+
+// More messages than an Actor accepts at once keep their order.
+many: spawn("counter", 0)
+operations: []
+for(index, 0, 600) { operations = [...operations, many.send("add", 1)] }
+print(many.request("read").value())
+print(operations[599].cancel())
+print(fails(Error, () => operations[599].retry()))
+waits: spawn("counter", 0)
+operations = []
+for(index, 0, 600) { operations = [...operations, waits.send("add", 1)] }
+kept: operations[599].cancel()
+dropped: waits.request("read")
+dropped.cancel()
+print(fails(Cancelled, () => dropped.value()))
+print(waits.request("read").value() == (if(kept) { 599 } else { 600 }))
+
+// Ends.
+ended: first.termination()
+unseen: first.termination()
+unseen.cancel()
+print(first.stop() === null)
+print(first.stop() === null)
+print(ended.value() === first)
+print(first.termination().value() === first)
+print(fails(Error, () => first.request("read").value()))
+print(second.request("end").value())
+print(second.termination().value() === second)
+broken: spawn("counter", 1)
+crash: broken.request("crash")
+print(fails(RequestOutcomeUncertain, () => crash.value()))
+print(broken.termination().value() === broken)
+missing: spawn("counter", 1)
+print(fails(RequestOutcomeUncertain, () => missing.request("nobody").value()))
+for(name in ["wrong", "nothing", "fails", "value", "absent"]) {
+    bad: spawn(name)
+    print(bad.termination().value() === bad)
+}
+// Stopping an Actor that starts runs none of its cleanups.
+never: spawn("waiting")
+stuck: spawn("stuck", never)
+print(never.request("read").value())
+stuck.stop()
+print(stuck.termination().value() === stuck)
+print(never.request("read").value())
+forever: never.request("never")
+print(never.request("read").value())
+never.stop()
+print(never.termination().value() === never)
+print(fails(RequestOutcomeUncertain, () => forever.value()))
+
+// Groups.
+one: spawn("counter", 1)
+two: spawn("counter", 2)
+group: Actor.group(one, two, one)
+print(group === Actor.group(one, two))
+print(one.request("read").value() + two.request("read").value())
+total: 0
+for(index, 0, 4) { total = total + group.request("read").value() }
+print(total)
+print(one.request("echo", group).value() === group)
+one.stop()
+one.termination().value()
+print(group.request("read").value())
+print(group.request("read").value())
+print(fails(Error, () => Actor.group()))
+print(fails(Error, () => Actor.group(two, 1)))

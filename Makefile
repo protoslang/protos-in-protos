@@ -74,7 +74,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Contexts Streams)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Contexts Streams)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -132,6 +132,10 @@ test-native-limits:
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/Tasks > target/native/Tasks.printed
 	@printf '500\n100000\n' | cmp - target/native/Tasks.printed
 	@echo "passed: tests/native/Tasks.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/IdleActors.protos
+	@ulimit -v 4194304 && GC_MAXIMUM_HEAP_SIZE=268435456 target/native/IdleActors > target/native/IdleActors.printed
+	@printf '499500\n100999\n' | cmp - target/native/IdleActors.printed
+	@echo "passed: tests/native/IdleActors.protos"
 
 # The same program runs in two domains of one process, one after the other, and each time it
 # must print what it prints directly in Protos. At the end, few of its stacks can be left.
@@ -272,7 +276,8 @@ test-conformance-native-file-%:
 	@mkdir -p $(SUITES)/$* $(SUITES)/library/suites/$*
 	@echo 'this.tests: import("../../conformance/$(subst +,/,$*).protos").tests' > $(SUITES)/library/suites/$*/module.protos
 	@sed 's|suites/SUITE|suites/$*|' tests/conformance/Native.protos > $(SUITES)/$*/Main.protos
-	@cd $(SUITES)/$* && if { ../../NativeMain "$(abspath src/native)" Main.protos Main.ll ../library && \
+	@cd $(SUITES)/$* && if { ../../NativeMain "$(abspath src/native)" Main.protos Main.ll ../library \
+		../library/conformance/$(firstword $(subst +, ,$*))/modules && \
 		opt -S -passes='default<O2>' Main.ll -o Main.opt.ll && \
 		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && cc Main.o -lgc -lgmp -o Main && \
 		timeout 10 ./Main > names; } > log 2>&1; then \

@@ -17,8 +17,19 @@
 //! which `Errors.protos` describes.
 
 // A graph that is being copied. `copies` has the copy of each object, and `found` those whose
-// contents are not copied yet, with their copies. No code of the program runs meanwhile.
-newGraph: () => ({ copies: IdentityMap(); found: newQueue(); isRefused: false })
+// contents are not copied yet, with their copies. No code of the program runs meanwhile. The rules
+// say whether Closures cross, and the kinds of the records of the objects that cross as themselves.
+newGraph: (chosen) => ({ copies: IdentityMap(); found: newQueue(); isRefused: false; rules: chosen })
+parallelRules: { closures: true; kept: [] }
+
+isKept: (rules, object) => {
+    record: Runtime.attached(object)
+    if(record === null) { return false }
+    kind: Runtime.parent(record)
+    index: Runtime.length(rules.kept) - 1
+    while((index >= 0) && (Runtime.element(rules.kept, index) !== kind)) { index = index - 1 }
+    index >= 0
+}
 
 // Whether an object can go to another domain. Of those that have a record, only a Path is not a
 // Future or something of the system. What delegates to one that cannot go cannot either.
@@ -30,7 +41,8 @@ canCross: (object) => {
 // objects of the prelude.
 copyOf: (graph, value) => {
     if(!Runtime.constructs(value) || (value === fail)) { return value }
-    if(!canCross(value)) {
+    if(isKept(graph.rules, value)) { return value }
+    if(!canCross(value) || (Runtime.isClosure(value) && !graph.rules.closures)) {
         graph.isRefused = true
         return null
     }
@@ -105,16 +117,16 @@ copyEntries: (graph, pair) => {
 }
 // The copy of an Array in the current domain, with all that it reaches, or null when something
 // cannot cross. The objects wait in a queue, so a long chain of them does not need a deep stack.
-copyGraph: (values) => {
-    graph: newGraph()
+copyGraph: (values, rules) => {
+    graph: newGraph(rules)
     copy: copyOf(graph, values)
     while(!graph.isRefused && (graph.found.first !== null)) { fillCopy(graph, dequeue(graph.found)) }
     if(graph.isRefused) { null } else { copy }
 }
-copyTo: (domain, values) => {
+copyTo: (domain, rules) => (values) => {
     origin: Runtime.domain()
     Runtime.enter(domain)
-    copy: copyGraph(values)
+    copy: copyGraph(values, rules)
     Runtime.enter(origin)
     copy
 }
@@ -122,11 +134,17 @@ copyTo: (domain, values) => {
 // The arguments are copied before the Future is answered, so later changes do not reach them.
 isolate: (closure, given) => {
     domain: Runtime.newDomain()
-    copies: copyTo(domain, [closure, given])
+    transfer: copyTo(domain, parallelRules)
+    copies: transfer([closure, given])
     if(copies === null) { signal(NonParallelValue {}) }
     task: newTask(() => Runtime.run(Runtime.element(copies, 0), Runtime.element(copies, 1)), Runtime.task())
     task.domain = domain
     task.isIsolated = true
+    task.conclusion = [(outcome) => {
+        Runtime.enter(task.owner.domain)
+        concludeIsolated(task, outcome)
+        Runtime.enter(task.domain)
+    }]
     launch(task)
 }
 // What `^` does in a copied Closure that is not called as a method: the domain ends with this
@@ -140,7 +158,7 @@ completeDomain: (value) => {
 concludeIsolated: (task, outcome) => {
     leaveOwner(task)
     if(Runtime.element(outcome, 0)) { return abandon(task.state) }
-    copies: copyGraph(outcome)
+    copies: copyGraph(outcome, parallelRules)
     if(copies === null) { return reject(task.state, NonParallelValue {}) }
     error: Runtime.element(copies, 1)
     if(error === null) { resolve(task.state, Runtime.element(copies, 2)) } else { reject(task.state, error) }

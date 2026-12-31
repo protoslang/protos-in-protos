@@ -82,6 +82,15 @@ done:
   ret i64 %known
 }
 
+; The same for the module in a position of `@modules`, an Integer.
+define internal i64 @import_module(i64 %position) {
+  %index = call i64 @number_of(i64 %position)
+  %place = getelementptr ptr, ptr @modules, i64 %index
+  %module = load ptr, ptr %place
+  %object = call i64 @import(ptr %module)
+  ret i64 %object
+}
+
 ; What reading a slot of `owner` with this value answers: a Closure becomes a new
 ; one for `receiver`, with the same slots.
 define internal i64 @read_value(i64 %value, i64 %receiver, i64 %owner) {

@@ -198,7 +198,10 @@
 @cancelled = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @future_resolution_cycle = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @non_parallel_value = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+@non_transferable_value = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+@request_outcome_uncertain = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @future = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@actor = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @path = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @process = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @text_reader = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }

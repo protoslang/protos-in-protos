@@ -16,11 +16,12 @@
 //! Compiles the Protos program in a file, with the files that it imports, to LLVM IR in
 //! another one:
 //!
-//!     protos src/NativeMain.protos native program.protos program.ll [library]
+//!     protos src/NativeMain.protos native program.protos program.ll [library [modules]]
 //!
 //! `native` is the directory of the runtime and the prelude, which is `src/native`.
 //! `library` is the directory of the Standard Library, for programs that import it. A
-//! distribution of Protos has it in `protos/lib`.
+//! distribution of Protos has it in `protos/lib`. `modules` is the directory of the files that are
+//! named without a path, which the conformance tests have.
 //!
 //! `opt`, `llc` and `cc` make an executable of it, as `make native` does.
 
@@ -53,6 +54,10 @@ read: (owner, path) => {
     if(owner == "std") {
         if(arguments.size() < 4) { return null }
         return IOError.handle(() => readText(arguments[3] + "/" + path), (error) => null)
+    }
+    if(owner == "modules") {
+        if(arguments.size() < 5) { return null }
+        return IOError.handle(() => readText(arguments[4] + "/" + path), (error) => null)
     }
     if(path == name) { return readText(directory + path) }
     IOError.handle(() => readText(directory + path), (error) => null)

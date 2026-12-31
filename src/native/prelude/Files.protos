@@ -296,6 +296,7 @@ Process.setExitCode: (code) => {
     requireProcess(this)
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
     Runtime.require(isOctet(code), "an Integer from 0 to 255 was expected")
+    Runtime.require(Runtime.task().actor === programActor, "only the Actor of the program chooses its status")
     Runtime.end_with(code)
 }
 Process.construct: () => {
