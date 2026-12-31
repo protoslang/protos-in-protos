@@ -204,6 +204,9 @@
 @non_parallel_value = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @non_transferable_value = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @request_outcome_uncertain = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+@deadline_exceeded = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+@foreign_error = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+@io_capacity_exhausted = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
 @future = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @actor = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @path = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }

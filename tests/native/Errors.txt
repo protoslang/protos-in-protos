@@ -75,9 +75,8 @@ a Number was expected|4611686018427387904 + null
 print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
 print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
 there is no slot x|x: 1; (() => x).parallel().value()
-the standard reverse is not supported yet|a: { reverse: 1 }; Error.handle(() => Range(1, 2).reverse(), (e) => 1)
 new slots of a module from outside are not supported yet|f: () => this; Error.handle(() => { f().x: 1 }, (e) => 1)
-the standard reverse is not supported yet|a: { reverse: 1 }; f: () => { (() => Range(1, 2).reverse()).ensure(() => { ^1 }) }; f()
+the slots of a standard object are not supported yet|f: () => { (() => Process.slotNames()).ensure(() => { ^1 }) }; f()
 the Map does not have this key|m: %{ "a": 1 }; m["b"]
 the Map does not have this key|m: %{}; m.remove(1)
 the Map already has this key|%{ 1: 2; 1: 3 }
@@ -118,7 +117,7 @@ this value cannot be called|null.construct()
 an Array was expected|f: (a) => a; f(..."a")
 there is no slot b|a: { b: 1 }; o: {}; o.b(...[1])
 a Closure cannot construct|(() => 1).construct()
-this slot of a standard object is not supported yet|Error.handle(() => Range.hasSlot("reverse"), (e) => 1)
+this slot of a standard object is not supported yet|Error.handle(() => Process.hasSlot("environment"), (e) => 1)
 the parent of a module is not supported yet|Error.handle(() => this.parent(), (e) => 1)
 only an object with slots can be composed|a: { ...5 }
 the slot already exists|b: { c: 1 }; a: { ...b; ...b }
@@ -126,7 +125,7 @@ Object has no parent|Object.parent()
 the object does not have this slot|{}.slotValue("a")
 a String was expected|"a".concat(1)
 new slots of a module from outside are not supported yet|if(true) { this.b: 1 }
-the standard recognizes is not supported yet|Error.handle(() => ({}).recognizes(1), (e) => 1)
+there is no slot recognizes|({}).recognizes(1)
 a frozen object cannot change|m: %{}; m.freeze(); m[1] = 2
 this value cannot be frozen|1.freeze()
 this value cannot be frozen|"a".freeze()
@@ -208,7 +207,7 @@ this function does not accept named arguments|Object(x: 1)
 this value cannot construct an Array|a: { construct: Array.slotValue("construct") }; a()
 this value cannot construct a Bytes|a: { construct: Encoding.UTF8.encode("").parent().slotValue("construct") }; a()
 this value cannot be called|null.call()
-the slots of a standard object are not supported yet|Error.handle(() => Range.slotNames(), (e) => 1)
+the slots of a standard object are not supported yet|Error.handle(() => Process.slotNames(), (e) => 1)
 the divisor is zero|f: () => ((g) => { g(); 2 }).parallel(() => { ^1 }).value(); 1 / (f() - 1)
 nothing handled an Error of the program|((g) => { g.future().value(); 2 }).parallel(() => { ^1 }).value()
 the file of this module is not in the program|a: "./a" + ".protos"; import(a)
@@ -218,3 +217,6 @@ there is no module "\|import.resolve("\"\\")
 a String for Actor.spawn through another name is not supported yet|A: Actor; Error.handle(() => A.spawn("./a.protos", "a"), (e) => 1)
 stopping the Actor of the program is not supported yet|Actor.current().stop()
 a Group needs a member|Actor.group()
+the slot already exists|x: 1; x: 2
+the slot already exists|f: (a: (b: 1), b) => a; f()
+a frozen object cannot change|Range = 7

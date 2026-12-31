@@ -72,7 +72,7 @@ tests: [
     Test("rejects the standard names without support", () => {
         rejects("f: import", "the name import")
         rejects("f: print", "the name print")
-        rejects("Context = 1", "the name Context")
+        rejects("print = 1", "the name print")
     }),
     Test("knows the names of the prelude", () => {
         names: Closures.Standard.prelude.slots
@@ -161,18 +161,6 @@ tests: [
         error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (owner, path) => ""))
         Assertions.require(error.what == "a module.protos")
     }),
-    Test("rejects changing the standard names", () => {
-        rejects("Array = 1", "the name Array")
-        rejects("Map = 1", "the name Map")
-        rejects("Error = 1", "the name Error")
-        rejects("fail = 1", "the name fail")
-        rejects("f: () => { Range = 1 }; Range: 2", "the name Range")
-    }),
-    Test("rejects creating a variable twice", () => {
-        rejects("x: 1; x: 2", "creating x twice")
-        rejects("f: (x) => { x: 2 }", "creating x twice")
-        rejects("process: 1", "creating process twice")
-    }),
     Test("rejects names of slots that the program does not create", () => {
         rejects("a: {}; a.x", "the slot x")
         rejects("a: {}; a.x = 1", "the slot x")
@@ -197,14 +185,11 @@ tests: [
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
-        rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("print(1, 2)", "this number of arguments for print")
-        rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")
         rejects("print(...[1])", "Spread")
         rejects("print(value: 1)", "Named")
         rejects("Encoding.UTF16", "the slot UTF16")
         rejects("^ 1", "^ outside a function")
-        rejects("if(true) { ^ 1 }", "^ outside a function")
         rejects("a: { b: ^ 1 }", "^ outside a function")
     })
 ]

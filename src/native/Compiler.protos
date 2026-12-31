@@ -628,10 +628,18 @@ isRemoval: (node) => {
 }
 
 // Whether the code of a Closure uses its context, and not that of another Closure inside it.
+// A default that creates a variable can create that of a later parameter, and then the Closure
+// uses its context too, where creating it again fails.
 usesContext: (closure) => {
-    if(!contextUses.containsKey(closure)) { contextUses[closure] = Variables.of(closure).usesContext }
+    if(!contextUses.containsKey(closure)) {
+        contextUses[closure] = Variables.of(closure).usesContext || createsInDefaults(closure)
+    }
     contextUses[closure]
 }
+
+createsInDefaults: (closure) => Arrays.any(closure.parameters, (formal) => {
+    (formal.default !== null) && (namesIn(formal.default).size() > 0)
+})
 
 // The same for the code of a module with a private context, without what only removes one of
 // its variables by a written name.
@@ -642,7 +650,12 @@ exposes: (node) => {
     Arrays.any(childrenOf(node), exposes)
 }
 
-isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0) && !usesContext(node)
+// A block of the code of a module that has a `^` is an ordinary Closure, which the `^` returns from.
+isBlock: (node) => (node.kind == "Closure") && (node.parameters.size() == 0) && !usesContext(node) &&
+    ((current.parameters !== null) || !hasReturn(node))
+
+// Whether `node` has a `^`, also inside the Closures and objects that it has.
+hasReturn: (node) => (node.kind == "Return") || Arrays.any(childrenOf(node), hasReturn)
 
 // Whether the blocks of the message `node` run without being created. Any other value can only
 // be the argument of the method of the prelude.
@@ -1172,7 +1185,6 @@ stateRegister: () => {
 // fewer arguments, or a call with names left 0 in its place.
 compileParameter: (formal, index) => {
     if(formal.default === null) { return receivedWord(index) }
-    if(namesIn(formal.default).size() > 0) { unsupported("a default value that creates a variable") }
     isReached: result("icmp ugt i64 %count, " + countWord(index, 1))
     isPresent: result("icmp ne i64 " + receivedWord(index) + ", 0")
     isGiven: result("and i1 " + isReached + ", " + isPresent)
@@ -1430,7 +1442,8 @@ createVariable: (name, assigned) => {
         return null
     }
     if(scope.variables.containsKey(name) || scope.created.containsKey(name)) {
-        unsupported("creating " + name + " twice")
+        check("false", failure("the slot already exists"))
+        return null
     }
     if(scope.cells.containsKey(name)) {
         emit("store i64 " + assigned + ", ptr " + cellOf(scope, name))
@@ -1571,6 +1584,9 @@ standardWords: %{
     "NonParallelValue": wordOf("@non_parallel_value")
     "NonTransferableValue": wordOf("@non_transferable_value")
     "RequestOutcomeUncertain": wordOf("@request_outcome_uncertain")
+    "DeadlineExceeded": wordOf("@deadline_exceeded")
+    "ForeignError": wordOf("@foreign_error")
+    "IOCapacityExhausted": wordOf("@io_capacity_exhausted")
     "Future": wordOf("@future")
     "Actor": wordOf("@actor")
     "LineTooLong": wordOf("@line_too_long")
@@ -1677,18 +1693,21 @@ readProjected: (name) => {
     continueWith(result("call i64 @read_slot(i64 " + current.receiver + ", ptr " + slotNamed(name) + ")"))
 }
 
+// The word of the object of a place, or the address of its cell with its last bit set.
+destinationOf: (place) => {
+    if(place.address !== null) {
+        result("or i64 " + result("ptrtoint ptr " + place.address + " to i64") + ", 1")
+    } else {
+        if(place.holder === null) { current.receiver } else { result("load i64, ptr " + place.holder) }
+    }
+}
+
 // Chooses which of `places` an assignment changes, when some are slots of an object that is
 // not `this`. Answers the word of the object, or the address of a cell with its last bit set.
 chooseDestination: (places, name) => {
     place: newPlace(false, null, null)
     if(places.size() > 0) { place = places[0] }
-    destination: () => {
-        if(place.address !== null) {
-            result("or i64 " + result("ptrtoint ptr " + place.address + " to i64") + ", 1")
-        } else {
-            if(place.holder === null) { current.receiver } else { result("load i64, ptr " + place.holder) }
-        }
-    }
+    destination: () => destinationOf(place)
     if(place.certain && !place.crosses) { return destination() }
     exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
     if((places.size() == 0) || isLast(places, name)) {
@@ -1702,7 +1721,10 @@ chooseDestination: (places, name) => {
 // meanwhile. The last bit of the chosen word says whether it is a cell.
 assignChosen: (places, name, node) => {
     destination: chooseDestination(places, name)
-    word: compileNode(node)
+    storeChosen(destination, name, compileNode(node))
+}
+
+storeChosen: (destination, name, word) => {
     choose(
         result("icmp ne i64 " + result("and i64 " + destination + ", 1") + ", 0"),
         "i64",
@@ -1715,6 +1737,27 @@ assignChosen: (places, name, node) => {
             word
         }
     )
+}
+
+// The same for a name that is also standard. Answers 0 when none of `places` exists.
+chooseStandard: (places, name) => {
+    if(places.size() == 0) { return "0" }
+    exists: result("icmp ne i64 " + wordIn(places[0], name) + ", 0")
+    choose(exists, "i64", () => destinationOf(places[0]), () => chooseStandard(Arrays.drop(places, 1), name))
+}
+
+// Assigns to a name that is also standard. What is standard is frozen, so this fails after the
+// value runs, unless a variable hides it.
+assignStandard: (places, name, node) => {
+    destination: chooseStandard(places, name)
+    word: compileNode(node)
+    frozen: failure("a frozen object cannot change")
+    if(places.size() == 0) {
+        check("false", frozen)
+        return word
+    }
+    check(result("icmp ne i64 " + destination + ", 0"), frozen)
+    storeChosen(destination, name, word)
 }
 
 // Chooses which of `places` an assignment changes. Answers its address, or "null" for a
@@ -1752,8 +1795,6 @@ for(name in [
 
 // The failure for a slot that does not exist.
 missing: (name) => {
-    // Only the prototypes have it.
-    if(name == "recognizes") { return limit("the standard recognizes is not supported yet") }
     if(objectSlots.containsKey(name) || (!provided.containsKey(name) && valueSlots.containsKey(name))) {
         limit("the standard " + name + " is not supported yet")
     } else {
@@ -2878,6 +2919,11 @@ rules["Assign"] = (node) => {
         assigned: compileNode(node.value)
         assignSlot(receiver, name, assigned)
         return assigned
+    }
+    // The program receives `print` apart, so it is not one of the standard names that are frozen.
+    if(standardNames.containsKey(name) && (name != "print")) {
+        hidden: placesOf(name)
+        if(!isCertain(hidden)) { return assignStandard(hidden, name, node.value) }
     }
     places: requirePlaces(name)
     if((places.size() > 0) && (places[0].variable !== null)) {

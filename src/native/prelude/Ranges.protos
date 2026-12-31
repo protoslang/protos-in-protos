@@ -45,6 +45,9 @@ Range.eachStep: (step, block) => {
     }
     null
 }
+// The same limits in the other direction, and the same elements in the other order.
+Range.invert: () => InvertedRange.construct(this.stop, this.start)
+Range.reverse: () => InvertedRange.construct(this.stop - 1, this.start - 1)
 Runtime.share(Range)
 
 InvertedRange.construct: (first, last) => {
@@ -77,4 +80,6 @@ InvertedRange.eachStep: (step, block) => {
     }
     null
 }
+InvertedRange.invert: () => Range.construct(this.stop, this.start)
+InvertedRange.reverse: () => Range.construct(this.stop + 1, this.start + 1)
 Runtime.share(InvertedRange)

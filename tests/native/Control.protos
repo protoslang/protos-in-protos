@@ -543,3 +543,44 @@ print(first === second)
 print(first === SlotNotFound)
 first.note: "noted"
 print(Error.handle(() => first.signal(), (error) => error.note))
+
+// ---- Blocks of a module with `^` -----------------------------------------------
+
+print(if(true) { ^"a block of a module"; "never" })
+print(true.and(() => { ^true; false }))
+visits: 0
+print(while(visits < 3) {
+    visits = visits + 1
+    if(visits == 2) { ^visits }
+    visits
+})
+print(if(true) {
+    [1, 2].each((value) => { ^value })
+    "never"
+})
+
+// ---- Creations and assignments that fail -------------------------------------
+
+check("a variable twice", () => { x: 1; x: 2 })
+check("a parameter twice", () => { ((x) => { x: 2 })(1) })
+defaulted: (a: (b: 1), b) => a
+print(defaulted(2))
+check("a default creates a later parameter", () => { defaulted() })
+print(((a: (b: 1), c) => a + b)())
+check("Range = 7", () => { Range = 7 })
+check("fail = 7", () => { fail = 7 })
+assigned: () => {
+    Range: 1
+    change: () => { Range = 2 }
+    change()
+    Range
+}
+print(assigned())
+check("empty.recognizes(1)", () => { empty.recognizes(1) })
+check("Number.recognizes(1)", () => { Number.recognizes(1) })
+check("Map.recognizes(null)", () => { Map.recognizes(null) })
+
+print(DeadlineExceeded.parent() === Error)
+print(ForeignError.parent() === Error)
+print(IOCapacityExhausted.parent() === IOError)
+print(IOError.handle(() => IOCapacityExhausted.signal(), (error) => "handled"))
