@@ -74,7 +74,8 @@ Path.hash: () => {
     for(name in record.components) { total = (31 * total + scalarsHash(name)) % 4294967296 }
     if(total >= 2147483648) { total - 4294967296 } else { total }
 }
-Runtime.freeze(Path)
+Runtime.share(Path)
+Runtime.share(paths)
 pathKernel: {
     componentCount: (path) => {
         record: recordIn(path, paths)
@@ -82,7 +83,7 @@ pathKernel: {
     }
     componentAt: (path, index) => recordIn(path, paths).components[index]
 }
-Runtime.freeze(pathKernel)
+Runtime.share(pathKernel)
 
 missing: () => {
     Runtime.support(false, "this operation of files is not supported yet")
@@ -91,6 +92,7 @@ missing: () => {
 
 // An open File. `number` is that of the system, or -1 when it is closed.
 files: {}
+Runtime.share(files)
 fileOf: (value) => {
     record: recordIn(value, files)
     Runtime.require(record !== null, "a File was expected")
@@ -157,6 +159,7 @@ reader: (values) => (place, other) => {
 
 // `directory` is the text of the directory that it gives access to.
 filesystems: {}
+Runtime.share(filesystems)
 openFile: () => {
     values: Runtime.named("path", "read", "write", "create", "createNew", "truncate")
     record: recordIn(this, filesystems)
@@ -267,7 +270,7 @@ filesystemBridge: {
     commit: missing
     removeOwned: missing
 }
-Runtime.freeze(filesystemBridge)
+Runtime.share(filesystemBridge)
 
 // ---- The process
 

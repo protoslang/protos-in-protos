@@ -65,6 +65,7 @@ define internal void @fail(ptr %failure) cold {
 
 ; Signals a new Error with this prototype. `@signal` is that of the prelude.
 define internal void @fail_as(ptr %failure, i64 %prototype) cold {
+  %step = alloca %Step
   %category = load i64, ptr %failure
   %missing = icmp eq i64 %category, 0
   br i1 %missing, label %limit, label %error
@@ -74,15 +75,19 @@ limit:
 error:
   %new = call i64 @new_object(i64 %prototype, i64 1)
   %word = ptrtoint ptr %failure to i64
-  call i1 @create(ptr @failure_step, i64 %new, ptr @failure_step, i64 %word)
+  store ptr null, ptr %step
+  call i1 @create(ptr %step, i64 %new, ptr @failure_name, i64 %word)
   call i64 @signal(i64 %new)
   ret void
 }
 
 ; Leaves the functions that are running, up to `destination`.
 define internal i64 @leave(i64 %destination, i64 %value) {
-  store i64 %destination, ptr @destination
-  store i64 %value, ptr @carried
+  %fiber = load ptr, ptr @active
+  %destination_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 9
+  %carried_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 10
+  store i64 %destination, ptr %destination_place
+  store i64 %value, ptr %carried_place
   ret i64 0
 }
 

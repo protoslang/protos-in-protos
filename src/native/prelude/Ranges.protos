@@ -45,7 +45,7 @@ Range.eachStep: (step, block) => {
     }
     null
 }
-Runtime.freeze(Range)
+Runtime.share(Range)
 
 InvertedRange.construct: (first, last) => {
     if(this !== InvertedRange) { return super.construct(...Runtime.arguments()) }
@@ -77,4 +77,4 @@ InvertedRange.eachStep: (step, block) => {
     }
     null
 }
-Runtime.freeze(InvertedRange)
+Runtime.share(InvertedRange)

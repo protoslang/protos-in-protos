@@ -34,7 +34,9 @@
 //! which `newName` gives to a String, and `knownNames` answers those of the code. `run` runs a
 //! Closure without looking for its slot `call`. `install` gives
 //! the runtime the functions that it calls. `attach` gives an object a record that no program
-//! can see, which `attached` answers, or null. `named` gives a method more parameters than two,
+//! can see, which `attached` answers, or null. `share` freezes an object of this module, which
+//! every domain has. `task` and `handler` belong to the Task that runs, `fiber` has its stack,
+//! and `domain` is where it runs. `named` gives a method more parameters than two,
 //! which a call can name: it answers an Array, where `received` reads each one and `isLeft`
 //! tells the absent ones. `acceptNames` does it for the parameters of the method. `define`
 //! creates a slot whose name is not that of a variable. `isSmall` is whether a value is an
@@ -56,16 +58,14 @@
 //! than two arguments, because every function of a program receives as many arguments as the
 //! one that has the most. Those of the ranges are ordinary Closures, which accept any other one.
 
-// The handlers that are installed, from the nearest one.
-handlers: null
-
 delegates: (object, prototype) => {
     while((object !== null) && (object !== prototype)) { object = Runtime.parent(object) }
     object !== null
 }
-// The handler is chosen before anything is left, and is not chosen again.
+// The handlers that are installed form a list from the nearest one, which each Task has. The
+// handler is chosen before anything is left, and is not chosen again.
 signal: (error) => {
-    handler: handlers
+    handler: Runtime.handler()
     while((handler !== null) && !(handler.waits && delegates(error, handler.prototype))) {
         handler = handler.outer
     }
@@ -91,30 +91,30 @@ Error.handle: (body, action) => {
     Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
     Runtime.require(Runtime.isClosure(body) && Runtime.isClosure(action), "a Closure was expected")
     handled: this
-    handler: { prototype: handled; outer: handlers; waits: true }
-    handlers = handler
+    handler: { prototype: handled; outer: Runtime.handler(); waits: true }
+    Runtime.setHandler(handler)
     answer: Runtime.attempt(runnable(body))
-    handlers = handler.outer
+    Runtime.setHandler(handler.outer)
     if(!Runtime.isLeft(answer)) { return answer }
     destination: Runtime.destination()
     carried: Runtime.carried()
     if(destination !== handler) { Runtime.leave(destination, carried) }
     action(carried)
 }
-Runtime.freeze(Error)
-Runtime.freeze(SlotNotFound)
-Runtime.freeze(IOError)
-Runtime.freeze(EncodingError)
-Runtime.freeze(InvalidIOArgument)
-Runtime.freeze(IOLifecycleError)
-Runtime.freeze(LineTooLong)
-Runtime.freeze(Cancelled)
-Runtime.freeze(FutureResolutionCycle)
-Runtime.freeze(InvalidReturn)
-Runtime.freeze(InvalidSuper)
-Runtime.freeze(InvalidPredicateResult)
-Runtime.freeze(InvalidComparatorResult)
-Runtime.freeze(InvalidComparatorOrder)
+Runtime.share(Error)
+Runtime.share(SlotNotFound)
+Runtime.share(IOError)
+Runtime.share(EncodingError)
+Runtime.share(InvalidIOArgument)
+Runtime.share(IOLifecycleError)
+Runtime.share(LineTooLong)
+Runtime.share(Cancelled)
+Runtime.share(FutureResolutionCycle)
+Runtime.share(InvalidReturn)
+Runtime.share(InvalidSuper)
+Runtime.share(InvalidPredicateResult)
+Runtime.share(InvalidComparatorResult)
+Runtime.share(InvalidComparatorOrder)
 
 // What leaves `cleanup` replaces what was leaving this Closure.
 Object.ensure: (cleanup) => {

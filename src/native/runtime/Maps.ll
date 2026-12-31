@@ -307,11 +307,14 @@ other:
   %number = call i1 @is_number(i64 %word)
   br i1 %number, label %no, label %object
 object:
-  %hash_owner = call i64 @owner_of(ptr @hash_site, i64 %word, ptr %name)
+  %domain = load ptr, ptr @domain
+  %hash_site = getelementptr %Domain, ptr %domain, i32 0, i32 2
+  %hash_owner = call i64 @owner_of(ptr %hash_site, i64 %word, ptr %name)
   %standard_hash = icmp eq i64 %hash_owner, ptrtoint (ptr @object to i64)
   br i1 %standard_hash, label %equality, label %yes
 equality:
-  %equality_owner = call i64 @owner_of(ptr @equality_site, i64 %word, ptr %equal)
+  %equality_site = getelementptr %Domain, ptr %domain, i32 0, i32 3
+  %equality_owner = call i64 @owner_of(ptr %equality_site, i64 %word, ptr %equal)
   %standard = icmp eq i64 %equality_owner, ptrtoint (ptr @object to i64)
   br i1 %standard, label %no, label %yes
 yes:

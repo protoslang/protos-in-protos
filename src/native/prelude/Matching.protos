@@ -101,5 +101,5 @@ Capture.match: (subject) => {
     Runtime.acceptNames("subject")
     [subject]
 }
-Runtime.freeze(Any)
-Runtime.freeze(Capture)
+Runtime.share(Any)
+Runtime.share(Capture)

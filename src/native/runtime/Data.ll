@@ -53,7 +53,7 @@
 ; free one. A removed entry keeps its place, with the key 0, until there is no place left.
 ;
 ; A function receives `@width` arguments in registers. When a spread gives more, all of them
-; are in `@given`, until another function is called.
+; are in the `given` of the fiber, until another function is called.
 ;
 ; In a program with named arguments, the word before the code of each function is the distance
 ; from the code to its parameters, or 0 when it accepts no names. Each parameter has its name
@@ -70,13 +70,23 @@
 ; What a Future, a Path, a File and the other objects of the system have inside is in a slot
 ; that no program can name, `@record_name`.
 ;
-; Each Task runs in a `%Fiber`, which has its own stack. `@fibers` has all of them, so the
-; collector reads the stacks of those that do not run now. The prelude chooses which one
-; runs. The context of a function with a `^` in its Closures has, after the word of `^`,
-; the Task that runs the function, because `^` cannot return to another one.
+; A `%Domain` has what changes while the code runs, so two domains can run the same code
+; without seeing each other: its epoch, and for each module its object and the places where
+; its code remembers slots, which exist since the module starts there. The code, the
+; Strings, the numbers, and the objects of the prelude, which are frozen, are the same ones in
+; every domain. Their maps cannot remember the maps that a domain makes from them: an odd
+; `children` or `extended`, 2i+1, says that each domain has its own in the position i of its
+; `maps`. `@domain` is that of the code that runs, and `@epoch` its epoch, which is in the domain
+; only while another one runs.
 ;
-; A function that is left answers 0 or false, after storing in `@destination` who stops
-; that, and in `@carried` what it receives: for `^`, the context of the function that
+; Each Task runs in a `%Fiber`, which has its own stack, and what belongs to the Task while it
+; runs. `@active` is the one that runs. `@fibers` has all those with a Task, so the
+; collector reads the stacks of those that do not run now. The prelude chooses which one
+; runs, and which stacks are used again. The context of a function with a `^` in its Closures
+; has, after the word of `^`, the Task that runs the function, because `^` cannot return to another one.
+;
+; A function that is left answers 0 or false, after storing in the `destination` of the fiber
+; who stops that, and in `carried` what it receives: for `^`, the context of the function that
 ; returns and its value, and for an Error, its handler in the prelude, or null, and
 ; the Error. The second word of that context is 0 when the function has ended.
 ;
@@ -117,24 +127,28 @@
 ; prototype
 %Name = type { i64, ptr }
 ; String, address that is the name of the slot
-%Module = type { ptr, i64, %Map }
-; code, the object of the module or 0, map of the module without variables
+%Module = type { ptr, i64, i64 }
+; code, position in the modules of a domain, size of its state there. The state has the object
+; of the module, or 0, and then the places of its code. `Compiler.protos` defines `%Domain`:
+; map, epoch, sites of `hash` and `==` of the keys, maps, states of the modules
 %Parameter = type { i64, i64 }
 ; String with its name, what it receives when it is absent
-%Fiber = type { ptr, ptr, ptr, ptr, ptr }
-; map, the first word in use of its stack, the end of its stack, its registers, next fiber
+%Fiber = type { ptr, ptr, ptr, ptr, ptr, ptr, ptr, i64, i64, i64, i64, ptr, ptr }
+; map, the first word in use of its stack, the end of its stack, its registers, next fiber,
+; previous fiber, domain, Task, nearest handler, destination, carried, given, labels
 %Registers = type { i64, ptr, ptr, i64, i64, [928 x i8] }
-; flags, what runs after it, stack, flags of the stack, size of the stack, the others
+; flags, what runs after it, stack, flags of the stack, size of the stack, and the others, which
+; start with the 23 general ones
 
 @object_map = internal global %Map { i64 0, i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
 @value_map = internal constant %Map { i64 ptrtoint (ptr @object to i64), i64 16, ptr null, ptr null, i64 0, ptr null, ptr null }
 @empty_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
-@closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr null }
-@array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 6, ptr null, ptr null, i64 0, ptr null, ptr null }
+@closure_map = internal global %Map { i64 ptrtoint (ptr @object to i64), i64 1, ptr null, ptr null, i64 0, ptr null, ptr inttoptr (i64 1 to ptr) }
+@array_map = internal global %Map { i64 ptrtoint (ptr @array to i64), i64 6, ptr null, ptr null, i64 0, ptr null, ptr inttoptr (i64 3 to ptr) }
 @frozen_array_map = internal constant %Map { i64 ptrtoint (ptr @array to i64), i64 22, ptr null, ptr null, i64 0, ptr null, ptr null }
-@table_map = internal global %Map { i64 ptrtoint (ptr @table to i64), i64 4, ptr null, ptr null, i64 0, ptr null, ptr null }
-@identity_table_map = internal global %Map { i64 ptrtoint (ptr @identity_table to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr null }
-@bytes_map = internal global %Map { i64 ptrtoint (ptr @bytes to i64), i64 8, ptr null, ptr null, i64 0, ptr null, ptr null }
+@table_map = internal global %Map { i64 ptrtoint (ptr @table to i64), i64 4, ptr null, ptr null, i64 0, ptr null, ptr inttoptr (i64 5 to ptr) }
+@identity_table_map = internal global %Map { i64 ptrtoint (ptr @identity_table to i64), i64 2, ptr null, ptr null, i64 0, ptr null, ptr inttoptr (i64 7 to ptr) }
+@bytes_map = internal global %Map { i64 ptrtoint (ptr @bytes to i64), i64 8, ptr null, ptr null, i64 0, ptr null, ptr inttoptr (i64 9 to ptr) }
 @io_error_map = internal global %Map { i64 ptrtoint (ptr @io_error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
 @error_map = internal global %Map { i64 ptrtoint (ptr @error to i64), i64 0, ptr null, ptr null, i64 0, ptr null, ptr null }
 @string_map = internal constant %Map { i64 ptrtoint (ptr @string to i64), i64 16, ptr null, ptr null, i64 0, ptr null, ptr null }
@@ -186,11 +200,6 @@
 @text_writer = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @any = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @capture = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
-@epoch = internal global i64 1
-@destination = internal global i64 0
-@carried = internal global i64 0
-@given = internal global ptr null
-@labels = internal global ptr null
 @signaler = internal global i64 0
 @failer = internal global i64 0
 @worker = internal global i64 0
@@ -198,16 +207,16 @@
 @speller = internal global i64 0
 @seeker = internal global i64 0
 @fibers = internal global ptr null
-@active = internal global ptr null
+@active = internal thread_local(localexec) global ptr null
+@domain = internal thread_local(localexec) global ptr null
+@epoch = internal thread_local(localexec) global i64 0
 @other_roots = internal global ptr null
 @all_arguments = internal global i64 0
 @argument_values = internal global ptr null
 @exit_status = internal global i32 0
 @record_name = internal constant i64 0
 @closed_name = internal constant i64 2
-@failure_step = internal global %Step zeroinitializer
-@hash_site = internal global %Site zeroinitializer
-@equality_site = internal global %Site zeroinitializer
+@failure_name = internal constant i64 4
 @integer_format = private constant [5 x i8] c"%ld\0A\00"
 @null_text = private constant [5 x i8] c"null\00"
 @true_text = private constant [5 x i8] c"true\00"
@@ -226,6 +235,7 @@
 @module_message = private constant { %Failure, [57 x i8] } { %Failure { i64 0 }, [57 x i8] c"new slots of a module from outside are not supported yet\00" }
 @compose_message = private constant { %Failure, [42 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [42 x i8] c"only an object with slots can be composed\00" }
 @memory_message = private constant { %Failure, [18 x i8] } { %Failure { i64 0 }, [18 x i8] c"no memory is left\00" }
+@stack_message = private constant { %Failure, [27 x i8] } { %Failure { i64 0 }, [27 x i8] c"the stack of a Task failed\00" }
 @value_message = private constant { %Failure, [28 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [28 x i8] c"this value cannot be called\00" }
 @method_message = private constant { %Failure, [48 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [48 x i8] c"only a slot with a Closure can answer a message\00" }
 @large_message = private constant { %Failure, [41 x i8] } { %Failure { i64 0 }, [41 x i8] c"an Integer of up to 63 bits was expected\00" }
@@ -269,6 +279,7 @@ declare void @makecontext(ptr, ptr, i32, ...)
 declare i32 @swapcontext(ptr, ptr)
 declare ptr @mmap(ptr, i64, i32, i32, i32, i64)
 declare i32 @mprotect(ptr, i64, i32)
+declare i32 @munmap(ptr, i64)
 declare i64 @strlen(ptr)
 declare void @free(ptr)
 declare ptr @realpath(ptr, ptr)

@@ -55,36 +55,116 @@ define internal i64 @attached(i64 %word) {
   ret i64 %answer
 }
 
+; A domain where nothing has run. The code of the prelude can run in every one.
+define internal ptr @new_domain() {
+  %end = getelementptr %Domain, ptr null, i32 1
+  %size = ptrtoint ptr %end to i64
+  %domain = call ptr @allocate(i64 %size)
+  store ptr @value_map, ptr %domain
+  call ptr @state_of(ptr %domain, ptr @module0)
+  ret ptr %domain
+}
+
+; Changes the domain of the code that runs.
+define internal void @enter(ptr %domain) {
+  %old = load ptr, ptr @domain
+  %same = icmp eq ptr %old, %domain
+  br i1 %same, label %done, label %change
+change:
+  %epoch = load i64, ptr @epoch
+  %old_place = getelementptr %Domain, ptr %old, i32 0, i32 1
+  %new_place = getelementptr %Domain, ptr %domain, i32 0, i32 1
+  %next = load i64, ptr %new_place
+  store i64 %epoch, ptr %old_place
+  store i64 %next, ptr @epoch
+  store ptr %domain, ptr @domain
+  br label %done
+done:
+  ret void
+}
+
 ; A fiber whose stack ends at `end`.
 define internal ptr @add_fiber(ptr %end) {
-  %fiber = call ptr @allocate(i64 40)
+  %fiber = call ptr @allocate(i64 104)
   %registers = call ptr @allocate(i64 968)
   %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
   %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
-  %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
-  %next = load ptr, ptr @fibers
-  %top_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 1
   store ptr @value_map, ptr %fiber
-  store ptr %end, ptr %top_place
   store ptr %end, ptr %end_place
   store ptr %registers, ptr %registers_place
-  store ptr %next, ptr %next_place
-  store ptr %fiber, ptr @fibers
   ret ptr %fiber
 }
 
+; Gives a fiber a Task, and its stack to the collector.
+define internal void @register(ptr %fiber, ptr %domain, i64 %task) {
+  %top_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 1
+  %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
+  %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
+  %domain_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 6
+  %task_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 7
+  %handler_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 8
+  %end = load ptr, ptr %end_place
+  %next = load ptr, ptr @fibers
+  store ptr %end, ptr %top_place
+  store ptr %next, ptr %next_place
+  store ptr %domain, ptr %domain_place
+  store i64 %task, ptr %task_place
+  store i64 ptrtoint (ptr @null to i64), ptr %handler_place
+  store ptr %fiber, ptr @fibers
+  %alone = icmp eq ptr %next, null
+  br i1 %alone, label %done, label %join
+join:
+  %previous_place = getelementptr %Fiber, ptr %next, i32 0, i32 5
+  store ptr %fiber, ptr %previous_place
+  br label %done
+done:
+  ret void
+}
+
+; Takes the stack of a fiber that does not run, and whose Task ended, from the collector.
+; Nothing that the Task used stays reachable from the fiber.
+define internal i64 @retire_fiber(i64 %word) {
+  %fiber = inttoptr i64 %word to ptr
+  %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
+  %next_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 4
+  %previous_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 5
+  %registers = load ptr, ptr %registers_place
+  %next = load ptr, ptr %next_place
+  %previous = load ptr, ptr %previous_place
+  %is_first = icmp eq ptr %previous, null
+  %following_place = getelementptr %Fiber, ptr %previous, i32 0, i32 4
+  %place = select i1 %is_first, ptr @fibers, ptr %following_place
+  store ptr %next, ptr %place
+  %is_last = icmp eq ptr %next, null
+  br i1 %is_last, label %clear, label %join
+join:
+  %back_place = getelementptr %Fiber, ptr %next, i32 0, i32 5
+  store ptr %previous, ptr %back_place
+  br label %clear
+clear:
+  ; From its next fiber to the end.
+  call void @llvm.memset.p0.i64(ptr %next_place, i8 0, i64 72, i1 false)
+  ; The general registers, the only ones that can have an object. The others are kept for the
+  ; next Task of the fiber.
+  %general = getelementptr %Registers, ptr %registers, i32 0, i32 5
+  call void @llvm.memset.p0.i64(ptr %general, i8 0, i64 184, i1 false)
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
 ; The fiber that runs since the start of the program.
-define internal i64 @main_fiber() {
+define internal void @start_main_fiber() {
   %base = alloca ptr
   call i32 @GC_get_stack_base(ptr %base)
   %end = load ptr, ptr %base
+  %domain = call ptr @new_domain()
   %fiber = call ptr @add_fiber(ptr %end)
+  call void @register(ptr %fiber, ptr %domain, i64 ptrtoint (ptr @null to i64))
   store ptr %fiber, ptr @active
+  store ptr %domain, ptr @domain
   %roots = call ptr @GC_get_push_other_roots()
   store ptr %roots, ptr @other_roots
   call void @GC_set_push_other_roots(ptr @push_stacks)
-  %word = ptrtoint ptr %fiber to i64
-  ret i64 %word
+  ret void
 }
 
 ; Shows the collector the stacks of the fibers that do not run now. Their registers are in
@@ -123,22 +203,61 @@ done:
   ret void
 }
 
-; A fiber with a stack of 8 MB, which runs `@work` of the prelude when it is switched to.
-; Using more ends the process, because the first page cannot be used.
+; A fiber with a stack of 8 MB. Using more ends the process, because the first page cannot be
+; used.
 define internal i64 @new_fiber() {
   %stack = call ptr @mmap(ptr null, i64 8388608, i32 3, i32 34, i32 -1, i64 0)
   %failed = icmp eq ptr %stack, inttoptr (i64 -1 to ptr)
-  br i1 %failed, label %full, label %create
+  br i1 %failed, label %full, label %protect
+protect:
+  %refused = call i32 @mprotect(ptr %stack, i64 4096, i32 0)
+  %protected = icmp eq i32 %refused, 0
+  br i1 %protected, label %create, label %full
 full:
   call void @stop(ptr @memory_message)
   unreachable
 create:
-  call i32 @mprotect(ptr %stack, i64 4096, i32 0)
   %end = getelementptr i8, ptr %stack, i64 8388608
   %fiber = call ptr @add_fiber(ptr %end)
   %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
   %registers = load ptr, ptr %registers_place
-  call i32 @getcontext(ptr %registers) returns_twice
+  %rejected = call i32 @getcontext(ptr %registers) returns_twice
+  %known = icmp eq i32 %rejected, 0
+  br i1 %known, label %answer, label %failure
+answer:
+  %word = ptrtoint ptr %fiber to i64
+  ret i64 %word
+failure:
+  call void @stop(ptr @stack_message)
+  unreachable
+}
+
+; Returns the stack of a retired fiber to the system.
+define internal i64 @free_stack(i64 %word) {
+  %fiber = inttoptr i64 %word to ptr
+  %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
+  %end = load ptr, ptr %end_place
+  %stack = getelementptr i8, ptr %end, i64 -8388608
+  %refused = call i32 @munmap(ptr %stack, i64 8388608)
+  %freed = icmp eq i32 %refused, 0
+  br i1 %freed, label %done, label %failed
+done:
+  ret i64 ptrtoint (ptr @null to i64)
+failed:
+  call void @stop(ptr @stack_message)
+  unreachable
+}
+
+; Prepares a fiber without a Task to run this one, with `@work` of the prelude, when it is
+; switched to.
+define internal i64 @start_fiber(i64 %word, i64 %domain_word, i64 %task) {
+  %fiber = inttoptr i64 %word to ptr
+  %domain = inttoptr i64 %domain_word to ptr
+  %end_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 2
+  %registers_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 3
+  %end = load ptr, ptr %end_place
+  %registers = load ptr, ptr %registers_place
+  %stack = getelementptr i8, ptr %end, i64 -8388608
   %following_place = getelementptr %Registers, ptr %registers, i32 0, i32 1
   %stack_place = getelementptr %Registers, ptr %registers, i32 0, i32 2
   %size_place = getelementptr %Registers, ptr %registers, i32 0, i32 4
@@ -146,19 +265,22 @@ create:
   store ptr %stack, ptr %stack_place
   store i64 8388608, ptr %size_place
   call void (ptr, ptr, i32, ...) @makecontext(ptr %registers, ptr @work, i32 0)
-  %word = ptrtoint ptr %fiber to i64
-  ret i64 %word
+  call void @register(ptr %fiber, ptr %domain, i64 %task)
+  ret i64 ptrtoint (ptr @null to i64)
 }
 
-; Continues the fiber `to`, and returns when something switches to `from` again.
-define internal i64 @switch(i64 %from, i64 %to) noinline {
+; Continues the fiber `to`, and returns when something switches to this one again.
+define internal i64 @switch(i64 %to) noinline {
   %base = alloca ptr
-  %old = inttoptr i64 %from to ptr
+  %old = load ptr, ptr @active
   %new = inttoptr i64 %to to ptr
   %top = call ptr @llvm.stacksave.p0()
   %top_place = getelementptr %Fiber, ptr %old, i32 0, i32 1
   store ptr %top, ptr %top_place
+  %domain_place = getelementptr %Fiber, ptr %new, i32 0, i32 6
+  %domain = load ptr, ptr %domain_place
   store ptr %new, ptr @active
+  call void @enter(ptr %domain)
   %end_place = getelementptr %Fiber, ptr %new, i32 0, i32 2
   %end = load ptr, ptr %end_place
   store ptr %end, ptr %base
@@ -167,8 +289,14 @@ define internal i64 @switch(i64 %from, i64 %to) noinline {
   %new_place = getelementptr %Fiber, ptr %new, i32 0, i32 3
   %old_registers = load ptr, ptr %old_place
   %new_registers = load ptr, ptr %new_place
-  call i32 @swapcontext(ptr %old_registers, ptr %new_registers)
+  %refused = call i32 @swapcontext(ptr %old_registers, ptr %new_registers)
+  %switched = icmp eq i32 %refused, 0
+  br i1 %switched, label %done, label %failed
+done:
   ret i64 ptrtoint (ptr @null to i64)
+failed:
+  call void @stop(ptr @stack_message)
+  unreachable
 }
 
 ; The functions from here to `@flush_printed` are the operations of the system. A text for them
@@ -397,6 +525,7 @@ define i32 @main(i32 %count, ptr %values) {
   call void @__gmp_set_memory_functions(ptr @allocate, ptr @reallocate, ptr @release)
   ; Writing to a pipe that nothing reads fails, instead of ending the process with SIGPIPE.
   call i32 @sigaction(i32 13, ptr @ignored, ptr null)
+  call void @start_main_fiber()
   call void @create_numbers()
   %ready = call i64 @import(ptr @module0)
   %answer = call i64 @import(ptr @module1)
@@ -407,9 +536,11 @@ success:
   %status = load i32, ptr @exit_status
   ret i32 %status
 error:
-  %carried = load i64, ptr @carried
+  %fiber = load ptr, ptr @active
+  %carried_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 10
+  %carried = load i64, ptr %carried_place
   call i64 @finish(i64 %carried)
-  %known = call i64 @own(i64 %carried, ptr @failure_step)
+  %known = call i64 @own(i64 %carried, ptr @failure_name)
   %unknown = icmp eq i64 %known, 0
   %found = inttoptr i64 %known to ptr
   %failure = select i1 %unknown, ptr @signal_message, ptr %found

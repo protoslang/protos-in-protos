@@ -76,8 +76,8 @@ unsupported: (reason) => {
 //               the slots of an object found by name
 //     isPublic  whether its variables are the slots of its object. Those of a `module.protos`
 //               are not
-//     repeats   whether it can run again after it fails. The prelude and the program cannot,
-//               so their contexts have a fixed address
+//     sites     the types of the places where its code remembers where a slot is
+//     repeats   whether it can run again after it fails. The prelude and the program cannot
 modules: null
 
 // The modules by their owner and path, or null for a file that cannot be read. `readText`
@@ -117,8 +117,10 @@ literalReflections: null
 // The code of the prelude, of the program and of each Closure.
 functions: null
 
-// The type of each global where the generated code remembers where a slot is.
-sites: null
+// How many objects and maps of every domain have the maps made from them in each domain. The
+// first ones are the maps of `runtime/Data.ll` with an odd `extended`.
+sharedMaps: 5
+shared: null
 
 // The names of slots, with the globals that identify them.
 slotNames: null
@@ -166,7 +168,7 @@ compile: (path, read) => {
     contextUses = IdentityMap()
     literalReflections = IdentityMap()
     functions = newCollector()
-    sites = newCollector()
+    shared = sharedMaps
     messages = %{}
     slotNames = %{}
     lists = newCollector()
@@ -262,6 +264,7 @@ addModule: (owningName, file, text) => {
         // variables are the slots of an object instead of cells at fixed positions.
         isExposed: if(isPublic) { usesContext(Canonicalizer.closure([], tree)) } else { exposes(tree) }
         isPublic: isPublic
+        sites: newCollector()
         repeats: entry !== null
     }
     // In the object of a module, `this.name: value` creates a variable too.
@@ -313,6 +316,8 @@ compileModule: (chosen) => {
 }
 
 recordOf: (module) => numbered("@module", module.number)
+// The type of what a domain has for a module.
+stateOf: (module) => numbered("%State", module.number)
 
 compileImport: (node) => {
     specifier: specifierOf(node)
@@ -648,21 +653,19 @@ moduleText: () => {
     calling: callValueText()
     codes: Arrays.map(functions.toArray(), functionText)
     texts: newCollector()
+    // LLVM needs the types before the code that uses their fields.
+    for(module in modules) {
+        texts.add(stateOf(module) + " = type { " + Text.join(["i64", ...module.sites.toArray()], ", ") + " }")
+    }
+    states: "[" + Text.decimal(modules.size()) + " x ptr]"
+    texts.add("%Domain = type { ptr, i64, %Site, %Site, [" + Text.decimal(shared) + " x ptr], " + states + " }")
     texts.add(joined("runtime/", runtimeFiles))
     for(module in modules) {
-        code: numbered("{ ptr @body", module.number)
-        map: "%Map { i64 " + contextWord + ", i64 10, ptr null, ptr null, i64 0, ptr null, ptr null }"
-        texts.add(recordOf(module) + " = internal global %Module " + code + ", i64 0, " + map + " }")
-        if(!module.repeats) {
-            cells: if(module.isExposed) { 2 } else { module.names.size() + 1 }
-            type: "[" + Text.decimal(cells) + " x i64]"
-            texts.add(numbered("@context", module.number) + " = internal global " + type + " zeroinitializer")
-        }
+        size: "i64 ptrtoint (ptr getelementptr (" + stateOf(module) + ", ptr null, i32 1) to i64)"
+        record: numbered("{ ptr @body", module.number) + numbered(", i64 ", module.number) + ", " + size + " }"
+        texts.add(recordOf(module) + " = internal constant %Module " + record)
     }
-    siteTypes: sites.toArray()
-    for(index, 0, siteTypes.size()) {
-        texts.add(numbered("@s", index) + " = internal global " + siteTypes[index] + " zeroinitializer")
-    }
+    texts.add("@context0 = internal global [" + Text.decimal(modules[0].names.size() + 1) + " x i64] zeroinitializer")
     constants: lists.toArray()
     for(index, 0, constants.size()) { texts.add(numbered("@l", index) + " = internal constant " + constants[index]) }
     entries: []
@@ -737,7 +740,9 @@ applyText: () => {
         "define internal i64 @apply(ptr %code, i64 %closure, i64 %this, i64 %home, i64 %count, i64 %array) {",
         "  %elements = call ptr @padded(i64 %array)",
         ...loads,
-        "  store ptr %elements, ptr @given",
+        "  %fiber = load ptr, ptr @active",
+        "  %given_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 11",
+        "  store ptr %elements, ptr %given_place",
         callText("  %answer = call i64 %code", ["%closure", "%this", "%home", "%count"], receivedWord),
         "  ret i64 %answer",
         "}"
@@ -888,9 +893,12 @@ functionText: (function) => {
     if(function.ending !== null) {
         // What leaves this function can be a `^` that returns from it.
         left = [
-            "  %destination = load i64, ptr @destination",
+            "  %fiber = load ptr, ptr @active",
+            "  %destination_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 9",
+            "  %carried_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 10",
+            "  %destination = load i64, ptr %destination_place",
             "  %arrives = icmp eq i64 %destination, " + function.identity,
-            "  %carried = load i64, ptr @carried",
+            "  %carried = load i64, ptr %carried_place",
             "  %returned = select i1 %arrives, i64 %carried, i64 0",
             "  " + function.ending,
             "  ret i64 %returned"
@@ -933,6 +941,7 @@ compileFunction: (global, closure, body) => {
         acceptsNames: !inPrelude
         forwarded: null
         labels: null
+        usesDomain: false
     }
     functions.add(function)
     current = function
@@ -960,6 +969,9 @@ compileCode: (closure, body) => {
     formals: current.parameters
     captured: current.outer
     startBlock("start")
+    // Code runs in only one domain until it returns, also when its Task waits. This line gets
+    // the domain and its state, when the code uses them other than in unusual paths.
+    addLine("")
     if(formals === null) {
         enterModule()
     } else {
@@ -979,6 +991,28 @@ compileCode: (closure, body) => {
         if(rest !== null) { createVariable(formals[count].name, rest) }
     }
     returnFrom(compileNode(body))
+    if(current.usesDomain) {
+        current.lines.replace(1, Text.join([
+            "  %domain = load ptr, ptr @domain",
+            "  %state_place = " + statePlace("%domain"),
+            "  %state = load ptr, ptr %state_place"
+        ], "\n"))
+    }
+}
+
+// Where a domain has the address of its state of the current module.
+statePlace: (domain) => {
+    "getelementptr %Domain, ptr " + domain + ", i32 0, i32 5, i64 " + Text.decimal(module.number)
+}
+
+// The registers that the current function gets at its start.
+domainRegister: () => {
+    current.usesDomain = true
+    "%domain"
+}
+stateRegister: () => {
+    current.usesDomain = true
+    "%state"
 }
 
 // The value of a parameter. Its default runs only when the call did not give it: there are
@@ -1025,10 +1059,13 @@ markReturn: () => {
     current.ending = "store i64 " + last + ", ptr " + mark
 }
 
-// The word of the Task that runs now, a variable of the prelude.
-runningTask: () => result("load i64, ptr " + preludeCell("running"))
+// The address of a field of the fiber that runs now.
+fiberField: (position) => field("%Fiber", result("load ptr, ptr @active"), position)
 
-// The address of a variable of the prelude.
+// The word of the Task that runs now.
+runningTask: () => result("load i64, ptr " + fiberField(7))
+
+// The address of a variable of the prelude. Every domain has the same ones.
 preludeCell: (name) => {
     "getelementptr (i64, ptr @context0, i64 " + Text.decimal(modules[0].names[name] + 1) + ")"
 }
@@ -1132,25 +1169,25 @@ enterModule: () => {
         module.names.each((name, position) => { scope.cells[name] = position + 1 })
     }
     if(!module.isPublic) { scope.cells["this"] = scope.cells.size() + 1 }
-    if(module.repeats) {
-        scope.address = newContext(scope)
-    } else {
-        scope.address = numbered("@context", module.number)
+    if(inPrelude) {
+        scope.address = "@context0"
         scope.isFixed = true
+    } else {
+        scope.address = newContext(scope)
     }
     current.scope = scope
     if(module.isExposed) { createHolder(scope, module.names) }
     if(module.isPublic && module.isExposed) {
         current.receiver = scope.holder
-        emit("call void @present(ptr " + recordOf(module) + ", i64 " + current.receiver + ")")
+        emit("store i64 " + current.receiver + ", ptr " + stateRegister())
     }
     if(module.isPublic && !module.isExposed) {
-        current.receiver = result("call i64 @new_module(ptr " + recordOf(module) + ", ptr " + scope.address + ")")
+        current.receiver = result("call i64 @new_module(ptr " + stateRegister() + ", ptr " + scope.address + ")")
     }
     if(!module.isPublic) {
         current.receiver = result("call i64 @new_object(i64 " + objectWord + ", i64 0)")
         emit("store i64 " + current.receiver + ", ptr " + cellOf(scope, "this"))
-        emit("call void @present(ptr " + recordOf(module) + ", i64 " + current.receiver + ")")
+        emit("store i64 " + current.receiver + ", ptr " + stateRegister())
     }
     facilitiesOf(module).each((name, origin) => {
         createVariable(name, result("load i64, ptr " + preludeCell(origin)))
@@ -1501,9 +1538,18 @@ field: (type, address, position) => {
     result("getelementptr " + type + ", ptr " + address + ", i32 0, i32 " + Text.decimal(position))
 }
 
+// The address of a new place in the state of the current module, after its object.
 newSite: (type) => {
-    sites.add(type)
-    numbered("@s", sites.size() - 1)
+    module.sites.add(type)
+    field(stateOf(module), stateRegister(), module.sites.size())
+}
+
+// The same for a path that is unusual, which gets the state itself.
+newUnusualSite: () => {
+    module.sites.add("%Site")
+    domain: result("load ptr, ptr @domain")
+    state: result("load ptr, ptr " + result(statePlace(domain)))
+    field(stateOf(module), state, module.sites.size())
 }
 
 // An Integer in a word has no slots of its own. Only in the prelude can `this` be one.
@@ -1759,7 +1805,7 @@ inPlace: (node, type, operate, convert) => {
     sender: if(node.name == "+") { "@join" } else { if(node.name == "==") { "@equal" } else { "@operate" } }
     convention: if((node.name == "+") || (node.name == "==")) { "" } else { "coldcc " }
     given: if(count == 0) { nullWord } else { right }
-    operands: "ptr " + newSite("%Site") + ", i64 " + left + ", i64 " + given + ", ptr " + slotNamed(node.name)
+    operands: "ptr " + newUnusualSite() + ", i64 " + left + ", i64 " + given + ", ptr " + slotNamed(node.name)
     // Arithmetic slow paths keep registers in the caller. Joining and comparing Strings are
     // frequent and use the ordinary convention, without saving all registers on each one.
     answer: result("call " + convention + "i64 " + sender + "(" + operands + ", i64 " + countWord(count, 1) + ")")
@@ -2072,7 +2118,10 @@ runValue: (target, given) => {
         result("icmp eq ptr " + map + ", @closure_map"),
         "i64",
         () => runFunction(target, given.count, given),
-        () => run("@call_value", target, wordOf(newSite("%Site")), "0", given.count, given)
+        () => {
+            site: result("ptrtoint ptr " + newUnusualSite() + " to i64")
+            run("@call_value", target, site, "0", given.count, given)
+        }
     )
 }
 
@@ -2185,8 +2234,33 @@ primitives["attempt"] = (node) => {
 primitives["run"] = (node) => {
     continueWith(runFunction(compileNode(node.arguments[0]), countWord(0, 0), argumentsOf([])))
 }
-primitives["destination"] = (node) => result("load i64, ptr @destination")
-primitives["carried"] = (node) => result("load i64, ptr @carried")
+
+// What belongs to the Task that runs, by its position in the fiber.
+fiberWords: %{ "task": 7; "handler": 8; "destination": 9; "carried": 10 }
+fiberWords.each((name, position) => {
+    primitives[name] = (node) => result("load i64, ptr " + fiberField(position))
+})
+primitives["setTask"] = (node) => setFiberWord(node, 7)
+primitives["setHandler"] = (node) => setFiberWord(node, 8)
+setFiberWord: (node, position) => {
+    word: compileNode(node.arguments[0])
+    emit("store i64 " + word + ", ptr " + fiberField(position))
+    word
+}
+primitives["fiber"] = (node) => result("ptrtoint ptr " + result("load ptr, ptr @active") + " to i64")
+primitives["domain"] = (node) => result("ptrtoint ptr " + domainRegister() + " to i64")
+
+// Freezes an object that every domain has, and gives it a place in each one for the map of
+// its children. Each use is for one object, so it is only in the code of the module.
+primitives["share"] = (node) => {
+    if(!inModule()) { unsupported("sharing an object inside a function") }
+    object: compileNode(node.arguments[0])
+    callRuntime("freeze", ["i64 " + object])
+    mark: Text.decimal(shared * 2 + 1)
+    emit("store ptr inttoptr (i64 " + mark + " to ptr), ptr " + field("%Object", pointer(object), 3))
+    shared = shared + 1
+    object
+}
 
 // Defines a question about the word of a value.
 question: (name, test) => {
@@ -2261,10 +2335,11 @@ primitives["acceptNames"] = (node) => {
 primitives["received"] = (node) => result("call i64 @element(" + Text.join(operandsOf(node), ", ") + ")")
 
 // This method gives the arguments that it receives to another one, with their names. This has
-// to run before anything else, because any other call with names changes `@labels`.
+// to run before anything else, because any other call with names changes `labels`.
 primitives["forward"] = (node) => {
-    names: result("load ptr, ptr @labels")
-    emit("store ptr null, ptr @labels")
+    place: fiberField(12)
+    names: result("load ptr, ptr " + place)
+    emit("store ptr null, ptr " + place)
     named: result("icmp ne ptr " + names + ", null")
     current.acceptsNames = false
     current.forwarded = {

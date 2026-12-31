@@ -31,6 +31,7 @@ available: [Runtime.file_mode(0) >= 0, Runtime.file_mode(1) >= 0, Runtime.file_m
 // The records of those that the program uses, or null.
 streams: [null, null, null]
 standardStreams: {}
+Runtime.share(standardStreams)
 
 // Forgets the cancelled operations, and answers whether one is left.
 isBusy: (stream) => {
@@ -201,8 +202,9 @@ Process.stderrEncoding: () => {
     requireAccess(this, Runtime.count() == 0)
     standardEncoding(2)
 }
-Runtime.freeze(Process)
-process: Runtime.freeze(Runtime.attach(Process {}, processes {}))
+Runtime.share(Process)
+process: Runtime.attach(Process {}, processes {})
+Runtime.share(process)
 
 // ---- Readers and writers
 
@@ -214,6 +216,10 @@ textReaders: { needed: "read" }
 textWriters: { needed: "write" }
 byteReaders: { needed: "read" }
 byteWriters: { needed: "write" }
+Runtime.share(textReaders)
+Runtime.share(textWriters)
+Runtime.share(byteReaders)
+Runtime.share(byteWriters)
 
 // Whether a value has a method of its own for a message. Every object has the `close` of
 // `Object`, which is another one.
@@ -299,10 +305,10 @@ submit: (record, work) => {
 ask: (record, action) => (receive) => {
     expected: record.turn
     record.isWaiting = true
-    current: running
-    running = programTask
+    current: Runtime.task()
+    Runtime.setTask(programTask)
     state: stateOf(start(action))
-    running = current
+    Runtime.setTask(current)
     enqueue(state.waiters, () => {
         if(record.turn == expected) {
             record.isWaiting = false
@@ -629,7 +635,7 @@ TextReader.close: () => {
     if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
     closeWrapper(record)
 }
-Runtime.freeze(TextReader)
+Runtime.share(TextReader)
 
 // An operation that writes a text. A text that cannot be encoded writes nothing, and the writer
 // can continue.
@@ -701,7 +707,7 @@ TextWriter.close: () => {
     if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
     closeWrapper(record)
 }
-Runtime.freeze(TextWriter)
+Runtime.share(TextWriter)
 
 // ---- Bytes
 
@@ -753,7 +759,7 @@ bufferedReader.close: () => {
     if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
     closeWrapper(record)
 }
-Runtime.freeze(bufferedReader)
+Runtime.share(bufferedReader)
 
 newByteWriter: newWrapper(bufferedWriter, byteWriters)
 bufferedWriter.construct: (target) => {
@@ -795,4 +801,4 @@ bufferedWriter.close: () => {
     if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
     closeWrapper(record)
 }
-Runtime.freeze(bufferedWriter)
+Runtime.share(bufferedWriter)

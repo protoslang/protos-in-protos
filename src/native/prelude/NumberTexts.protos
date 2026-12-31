@@ -111,9 +111,9 @@ fractionKernel: {
     numerator: (value) => Runtime.first_part(value)
     denominator: (value) => Runtime.second_part(value)
 }
-Runtime.freeze(fractionKernel)
+Runtime.share(fractionKernel)
 complexKernel: {
     real: (value) => Runtime.first_part(value)
     imaginary: (value) => Runtime.second_part(value)
 }
-Runtime.freeze(complexKernel)
+Runtime.share(complexKernel)

@@ -280,5 +280,8 @@ Object.hash: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
     Runtime.hash(this)
 }
-Runtime.freeze(Object)
-Runtime.freeze(Context)
+Runtime.share(Object)
+Runtime.share(Context)
+Runtime.share(null)
+Runtime.share(true)
+Runtime.share(false)

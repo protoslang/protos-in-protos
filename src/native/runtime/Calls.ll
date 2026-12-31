@@ -15,23 +15,34 @@
 ; the specific language governing rights and limitations under the License.
 ; Modules, the methods that a message finds, Arrays, and the arguments of a call.
 
-; The object of a module with a private context starts to be that of the module.
-define internal void @present(ptr %module, i64 %word) {
-  %instance_place = getelementptr %Module, ptr %module, i32 0, i32 1
-  store i64 %word, ptr %instance_place
-  ret void
-}
-
 ; The object of a module that starts, whose slots are the variables in `context`.
-define internal i64 @new_module(ptr %module, ptr %context) {
+define internal i64 @new_module(ptr %state, ptr %context) {
   %object = call ptr @allocate(i64 32)
   %slots_place = getelementptr %Object, ptr %object, i32 0, i32 1
-  %map = getelementptr %Module, ptr %module, i32 0, i32 2
+  %map = call ptr @new_map(i64 ptrtoint (ptr @execution_context to i64), i64 10, ptr null, ptr null, i64 0, ptr null)
   store ptr %map, ptr %object
   store ptr %context, ptr %slots_place
   %word = ptrtoint ptr %object to i64
-  call void @present(ptr %module, i64 %word)
+  store i64 %word, ptr %state
   ret i64 %word
+}
+
+; The state of a module in a domain, which exists since the first time.
+define internal ptr @state_of(ptr %domain, ptr %module) {
+  %number_place = getelementptr %Module, ptr %module, i32 0, i32 1
+  %number = load i64, ptr %number_place
+  %place = getelementptr %Domain, ptr %domain, i32 0, i32 5, i64 %number
+  %known = load ptr, ptr %place
+  %absent = icmp eq ptr %known, null
+  br i1 %absent, label %create, label %done
+create:
+  %size_place = getelementptr %Module, ptr %module, i32 0, i32 2
+  %size = load i64, ptr %size_place
+  %new = call ptr @allocate(i64 %size)
+  store ptr %new, ptr %place
+  ret ptr %new
+done:
+  ret ptr %known
 }
 
 ; Makes a variable that a module has just created a slot of its object. `position` is
@@ -48,11 +59,12 @@ define internal void @publish(i64 %word, ptr %name, i64 %position) {
   ret void
 }
 
-; The object of a module, which runs when it has none. The code stores the object
-; before anything else, and a module that is left loses it.
+; The object of a module in this domain, where it runs when it has none. The code stores the
+; object before anything else, and a module that is left loses it.
 define internal i64 @import(ptr %module) {
-  %instance_place = getelementptr %Module, ptr %module, i32 0, i32 1
-  %known = load i64, ptr %instance_place
+  %domain = load ptr, ptr @domain
+  %state = call ptr @state_of(ptr %domain, ptr %module)
+  %known = load i64, ptr %state
   %absent = icmp eq i64 %known, 0
   br i1 %absent, label %start, label %done
 start:
@@ -61,10 +73,10 @@ start:
   %left = icmp eq i64 %answer, 0
   br i1 %left, label %forget, label %ready
 forget:
-  store i64 0, ptr %instance_place
+  store i64 0, ptr %state
   ret i64 0
 ready:
-  %instance = load i64, ptr %instance_place
+  %instance = load i64, ptr %state
   ret i64 %instance
 done:
   ret i64 %known
@@ -304,7 +316,9 @@ define internal i64 @array_of(i64 %length, ptr %registers, i64 %skipped) {
   %all = lshr i64 %length, 1
   %width = load i64, ptr @width
   %fits = icmp ule i64 %all, %width
-  %memory = load ptr, ptr @given
+  %fiber = load ptr, ptr @active
+  %given_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 11
+  %memory = load ptr, ptr %given_place
   %source = select i1 %fits, ptr %registers, ptr %memory
   %first = getelementptr i64, ptr %source, i64 %skipped
   %left = sub i64 %all, %skipped
@@ -360,7 +374,7 @@ padded:
 ; An Array with the arguments of a call in the order of the parameters of `code`. The last
 ; ones of `given` have the names in `labels`. Names are the same String when they are equal.
 ; Code that forwards its arguments receives them as they are, and takes the names from
-; `@labels` before anything else.
+; the `labels` of the fiber before anything else.
 define internal i64 @arrange(ptr %code, i64 %given, ptr %labels) {
   %before = getelementptr i64, ptr %code, i64 -1
   %distance = load i64, ptr %before
@@ -374,7 +388,9 @@ known:
   %forwards = icmp eq ptr %parameters, @forwarding
   br i1 %forwards, label %keep, label %measure
 keep:
-  store ptr %labels, ptr @labels
+  %fiber = load ptr, ptr @active
+  %labels_place = getelementptr %Fiber, ptr %fiber, i32 0, i32 12
+  store ptr %labels, ptr %labels_place
   ret i64 %given
 measure:
   %count = load i64, ptr %parameters

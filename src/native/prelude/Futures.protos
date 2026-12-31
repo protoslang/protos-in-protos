@@ -35,6 +35,7 @@ dequeue: (queue) => {
 // `task` is the Task that it waits for, and `adopted` the state that it will copy. `value`
 // is in an Array, because a Closure that is read from a slot gets another `this`.
 states: {}
+Runtime.share(states)
 newState: (work) => (states {
     isPending: true
     isCancelled: false
@@ -102,13 +103,13 @@ adopt: (state, source) => {
 // A Task. `body` has its Closure in an Array, for the same reason. `owner` is the one that
 // started it, and `children` has those that it started and have not ended. `wake` makes it
 // continue while it waits for something that a cancellation interrupts. `isLeaving` says
-// that a cancellation has interrupted it already. `fiber` is null until it runs.
+// that a cancellation has interrupted it already. `fiber` is null until it runs, in `domain`.
 newTask: (work, starter) => ({
     body: [work]
     owner: starter
     state: null
     children: IdentityMap()
-    handlers: null
+    domain: Runtime.domain()
     fiber: null
     wake: null
     isRequested: false
@@ -116,17 +117,26 @@ newTask: (work, starter) => ({
     emptied: newQueue()
 })
 // The Task of the program has no state.
-running: newTask(null, null)
-running.fiber = Runtime.main_fiber()
-programTask: running
+programTask: newTask(null, null)
+programTask.fiber = Runtime.fiber()
+Runtime.setTask(programTask)
+
+// The Tasks that can run, of any domain.
 ready: newQueue()
-// The fibers without a Task, whose stacks are used again.
-idle: newQueue()
+// The fibers without a Task, whose stacks are used again, the last one first. When there is no
+// place here for another one, its stack returns to the system.
+idle: [
+    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+]
+idleCount: 0
+// A fiber whose Task has ended, but whose stack was in use until another fiber runs.
+finished: null
 
 start: (work) => {
-    task: newTask(work, running)
+    starter: Runtime.task()
+    task: newTask(work, starter)
     task.state = newState(task)
-    running.children[task] = true
+    starter.children[task] = true
     enqueue(ready, task)
     newFuture(task.state)
 }
@@ -143,15 +153,39 @@ choose: () => {
     Runtime.support(next !== null, "waiting for a Task that never ends is not supported yet")
     next
 }
+// Gives a Task that has not started a stack.
+prepare: (task) => {
+    if(idleCount == 0) {
+        task.fiber = Runtime.new_fiber()
+    } else {
+        idleCount = idleCount - 1
+        task.fiber = Runtime.element(idle, idleCount)
+    }
+    Runtime.start_fiber(task.fiber, task.domain, task)
+}
+// Every fiber does this when it starts to run and when it continues.
+retire: () => {
+    retired: finished
+    if(retired !== null) {
+        finished = null
+        Runtime.retire_fiber(retired)
+        if(idleCount < Runtime.length(idle)) {
+            Runtime.replace(idle, idleCount, retired)
+            idleCount = idleCount + 1
+        } else {
+            Runtime.free_stack(retired)
+        }
+    }
+}
 switchTo: (next) => {
-    fiber: running.fiber
-    running = next
-    Runtime.switch(fiber, next.fiber)
+    if(next.fiber === null) { prepare(next) }
+    Runtime.switch(next.fiber)
+    retire()
 }
 // Runs other Tasks until something calls one of the Closures that are added to `waiters`.
 // A cancellation also ends the wait when `isInterruptible`.
 wait: (waiters, isInterruptible) => {
-    task: running
+    task: Runtime.task()
     waits: true
     wake: () => {
         if(waits) {
@@ -161,16 +195,8 @@ wait: (waiters, isInterruptible) => {
     }
     enqueue(waiters, wake)
     if(isInterruptible && !task.isLeaving) { task.wake = wake }
-    task.handlers = handlers
     next: choose()
-    if(next !== task) {
-        if(next.fiber === null) {
-            next.fiber = dequeue(idle)
-            if(next.fiber === null) { next.fiber = Runtime.new_fiber() }
-        }
-        switchTo(next)
-    }
-    handlers = task.handlers
+    if(next !== task) { switchTo(next) }
     task.wake = null
 }
 request: (task) => {
@@ -182,12 +208,14 @@ requestAll: (task) => { task.children.each((child, known) => request(child)) }
 // Leaves the current Task if its cancellation was requested. This happens once, so its
 // cleanups can wait.
 observe: () => {
-    if(running.isRequested && !running.isLeaving) { interrupt() }
+    task: Runtime.task()
+    if(task.isRequested && !task.isLeaving) { interrupt() }
 }
 interrupt: () => {
-    running.isLeaving = true
-    requestAll(running)
-    Runtime.leave(running, null)
+    task: Runtime.task()
+    task.isLeaving = true
+    requestAll(task)
+    Runtime.leave(task, null)
 }
 // Waits until the state is not pending.
 waitFor: (state) => {
@@ -199,12 +227,12 @@ waitFor: (state) => {
 }
 // Waits for the Tasks that the current one started, after cancelling them if it failed.
 endScope: (isFailed) => {
-    task: running
+    task: Runtime.task()
     if(isFailed) { requestAll(task) }
     while(task.children.size() > 0) { wait(task.emptied, false) }
 }
 execute: (task) => {
-    handlers = null
+    Runtime.setHandler(null)
     isCancelled: task.isRequested
     error: null
     value: null
@@ -235,24 +263,26 @@ execute: (task) => {
         }
     }
 }
-// What each new fiber runs. A Task that has not started can use the fiber of the last one.
+// What each new fiber runs. A Task that has not started can use the fiber of the last one, when
+// both are of the domain where this runs.
 work: () => {
+    retire()
     while(true) {
-        task: running
+        task: Runtime.task()
         execute(task)
         next: choose()
-        if(next.fiber === null) {
+        if((next.fiber === null) && (next.domain === task.domain)) {
             next.fiber = task.fiber
-            running = next
+            Runtime.setTask(next)
         } else {
-            enqueue(idle, task.fiber)
+            finished = task.fiber
             switchTo(next)
         }
     }
 }
 // What the program does last. It receives the Error that nothing handled, or null.
 finish: (error) => {
-    handlers = null
+    Runtime.setHandler(null)
     endScope(error !== null)
     if(usesStreams) { finishOutput() }
 }
@@ -315,7 +345,7 @@ Future.all: (...sources) => {
     advance()
     newFuture(state)
 }
-Runtime.freeze(Future)
+Runtime.share(Future)
 
 // Futures of operations of the system, which end before they are answered.
 resolved: (value) => {

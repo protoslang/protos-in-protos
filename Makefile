@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native test test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -49,7 +49,7 @@ test:
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
 # Each test prints a line when it passes, and the last line says that all of them did.
-test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams
+test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
@@ -114,6 +114,21 @@ test-native-limits:
 	@GC_MAXIMUM_HEAP_SIZE=16777216 target/native/Tasks > target/native/Tasks.printed
 	@printf '500\n100000\n' | cmp - target/native/Tasks.printed
 	@echo "passed: tests/native/Tasks.protos"
+
+# The same program runs in two domains of one process, one after the other, and each time it
+# must print what it prints directly in Protos. At the end, few of its stacks can be left.
+test-native-domains:
+	@mkdir -p target/native
+	@$(PROTOS) src/NativeMain.protos src/native tests/native/Domains.protos target/native/DomainsOnce.ll
+	@sed 's/^define i32 @main(/define internal i32 @first(/' target/native/DomainsOnce.ll | \
+		cat - tests/native/Domains.ll > target/native/Domains.ll
+	@opt -S -passes='default<O2>' target/native/Domains.ll -o target/native/Domains.opt.ll
+	@llc -O2 -relocation-model=pic -filetype=obj target/native/Domains.opt.ll -o target/native/Domains.o
+	@cc target/native/Domains.o -lgc -lgmp -o target/native/Domains
+	@$(PROTOS) tests/native/Domains.protos > target/native/Domains.direct
+	@target/native/Domains > target/native/Domains.compiled 2> target/native/Domains.size
+	@cat target/native/Domains.direct target/native/Domains.direct | cmp - target/native/Domains.compiled
+	@echo "passed: tests/native/Domains.protos"
 
 # Programs that use the standard streams: a copy of the input, an input that comes late, and an
 # output that nothing reads, without an input.

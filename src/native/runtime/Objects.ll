@@ -15,6 +15,22 @@
 ; the specific language governing rights and limitations under the License.
 ; Maps of objects, and the slots of objects.
 
+; Where the maps made from an object or a map are: `place`, one of its fields, or a place of
+; the current domain when every domain has that object or map.
+define internal ptr @maps_place(ptr %place) {
+  %word = load i64, ptr %place
+  %bit = and i64 %word, 1
+  %shared = icmp ne i64 %bit, 0
+  br i1 %shared, label %private, label %own
+own:
+  ret ptr %place
+private:
+  %index = lshr i64 %word, 1
+  %domain = load ptr, ptr @domain
+  %other = getelementptr %Domain, ptr %domain, i32 0, i32 4, i64 %index
+  ret ptr %other
+}
+
 ; The map of any value.
 define internal ptr @map_of(i64 %word) {
   %bit = and i64 %word, 1
@@ -269,7 +285,8 @@ define internal ptr @new_map(i64 %parent, i64 %kind, ptr %previous, ptr %name, i
 ; The map with one more slot, and this kind and count.
 define internal ptr @extended(ptr %map, ptr %name, i64 %kind, i64 %count) {
 start:
-  %extended_place = getelementptr %Map, ptr %map, i32 0, i32 6
+  %field = getelementptr %Map, ptr %map, i32 0, i32 6
+  %extended_place = call ptr @maps_place(ptr %field)
   %first = load ptr, ptr %extended_place
   br label %loop
 loop:
@@ -315,7 +332,8 @@ value:
   ret ptr %other
 object:
   %pointer = inttoptr i64 %parent to ptr
-  %place = getelementptr %Object, ptr %pointer, i32 0, i32 3
+  %field = getelementptr %Object, ptr %pointer, i32 0, i32 3
+  %place = call ptr @maps_place(ptr %field)
   %known = load ptr, ptr %place
   %unknown = icmp eq ptr %known, null
   br i1 %unknown, label %create, label %found

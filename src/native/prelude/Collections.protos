@@ -56,7 +56,7 @@ Array.each: (block) => {
     }
     this
 }
-Runtime.freeze(Array)
+Runtime.share(Array)
 
 Map.construct: () => {
     Runtime.require(delegates(this, Map), "this value cannot construct a Map")
@@ -138,7 +138,8 @@ createKeyed: (prototype, kind) => {
         }
         this
     }
-    Runtime.freeze(prototype)
 }
 createKeyed(Map, 4)
 createKeyed(IdentityMap, 2)
+Runtime.share(Map)
+Runtime.share(IdentityMap)

@@ -62,6 +62,12 @@ Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, Paths an
 written in Protos and compiled with the program. The compiler reads the files of both each time it
 runs, so its executable needs them too.
 
+What a program changes while it runs belongs to a domain: its modules, the maps of its objects
+and the places where its code remembers slots. The code, its constants and the frozen objects
+of the prelude are the same in every domain. The handlers, and what an Error or a `^` carries,
+belong to the Task that runs. Programs have only one domain and one thread now, because
+`parallel` and Actors are missing.
+
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> opt -> llc -> cc -> executable
 ```
@@ -205,7 +211,9 @@ for a Task that can never end, `open` of a Path with several components, `hostPa
 other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`, and a factory
 derived from `TextReader` or the other readers and writers. The writes that wait have no limit,
 so `IOCapacityExhausted` is missing. A recursion
-that is too deep ends the process without an Error. The stack of each Task has 8 MB.
+that is too deep ends the process without an Error. The stack of each Task has 8 MB
+of addresses, and uses memory only as it grows. It exists since the Task starts to run, and up to
+16 stacks of Tasks that ended are kept for others.
 
 ## Development
 
@@ -216,8 +224,8 @@ that is too deep ends the process without an Error. The stack of each Task has 8
 `make test-files LIBRARY=...` runs [another one](tests/Files.protos) that uses files,
 streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
-must end with an Error, use little memory, also with Tasks that wait, or use the standard
-streams. When all pass, its last line is
+must end with an Error, use little memory, also with Tasks that wait, use the standard
+streams, or run in two domains of the same process. When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
