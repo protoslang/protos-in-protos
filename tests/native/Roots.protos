@@ -1,0 +1,72 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Uses `std:math/math`. What this prints directly in Protos and as native code is the same.
+
+Math: import("std:math/math")
+
+check: (name, value, expected) => {
+    if(value === expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+parts: (name, value, expected) => {
+    check(name, value.real(), expected[0])
+    check(name, value.imaginary(), expected[1])
+}
+refused: (body) => Error.handle(() => { body(); false }, (error) => true)
+
+nan: 0.0 / 0.0
+inf: 1.0 / 0.0
+one: 1
+large: one.shiftLeft(600)
+huge: one.shiftLeft(1200)
+
+check("without arguments", refused(() => Math.sqrt()), true)
+check("two arguments", refused(() => Math.sqrt(4, 4)), true)
+check("a String", refused(() => Math.sqrt("4")), true)
+check("a prototype", refused(() => Math.sqrt(Integer)), true)
+check("an Integer", Math.sqrt(4), 2)
+check("zero", Math.sqrt(0), 0)
+check("a Fraction", Math.sqrt(1 / 4), 1 / 2)
+check("a large square", Math.sqrt(huge), large)
+check("an irrational root", Math.sqrt(2), 1.4142135623730951)
+check("a root of a Fraction", Math.sqrt(4 / 3), 1.1547005383792515)
+check("a large irrational root", Math.sqrt(huge + 1) == large, true)
+check("a root below the Floats", Math.sqrt(2 / (huge * huge)), 0.0)
+parts("a negative Integer", Math.sqrt(-4), [0, 2])
+parts("a negative irrational", Math.sqrt(-2), [0, 1.4142135623730951])
+parts("an exact Complex", Math.sqrt(Complex(3, 4)), [2, 1])
+parts("an exact conjugate", Math.sqrt(Complex(3, -4)), [2, -1])
+parts("a negative real part", Math.sqrt(Complex(-3, 4)), [1, 2])
+parts("Fraction parts", Math.sqrt(Complex(3 / 4, 1)), [1, 1 / 2])
+parts("an irrational Complex", Math.sqrt(Complex(4, 3)), [2.1213203435596424, 0.7071067811865476])
+check("NaN", Math.sqrt(nan), nan)
+check("infinity", Math.sqrt(inf), inf)
+check("negative zero", Math.sqrt(-0.0), -0.0)
+check("a Float", Math.sqrt(4.0), 2.0)
+parts("a negative Float", Math.sqrt(-4.0), [0.0, 2.0])
+parts("negative infinity", Math.sqrt(0.0 - inf), [0.0, inf])
+parts("NaN and infinity", Math.sqrt(Complex(nan, inf)), [inf, inf])
+parts("NaN and a number", Math.sqrt(Complex(nan, 1.0)), [nan, nan])
+parts("infinity and a negative", Math.sqrt(Complex(inf, -1)), [inf, -0.0])
+parts("infinity and NaN", Math.sqrt(Complex(inf, nan)), [inf, nan])
+parts("negative infinity and a number", Math.sqrt(Complex(0.0 - inf, -1.0)), [0.0, 0.0 - inf])
+parts("negative infinity and NaN", Math.sqrt(Complex(0.0 - inf, nan)), [nan, inf])
+parts("a number and NaN", Math.sqrt(Complex(1.0, nan)), [nan, nan])
+parts("Float zero imaginary", Math.sqrt(Complex(-4.0, 0.0)), [0.0, 2.0])
+parts("negative zero imaginary", Math.sqrt(Complex(-4.0, -0.0)), [0.0, -2.0])
+parts("positive real part", Math.sqrt(Complex(4.0, -0.0)), [2.0, -0.0])
+parts("mixed parts", Math.sqrt(Complex(3, 4.0)), [2.0, 1.0])
+parts("zero parts", Math.sqrt(Complex(0.0, -0.0)), [0.0, -0.0])
+check("a large Complex", Math.sqrt(Complex(huge, 1.0)).real() == large, true)

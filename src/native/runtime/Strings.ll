@@ -228,15 +228,63 @@ done:
   ret i64 %answer
 }
 
-; A String with place for its octets, which the collector does not read.
+; A String with place for its octets, which the collector does not read. One that is not ASCII
+; has after them, aligned to 8, a word for each 64 scalars, where 0 means not known.
 define internal ptr @new_string(i64 %octets, i64 %scalars) {
+start:
   %size = add i64 %octets, 24
-  %memory = call ptr @GC_malloc_atomic(i64 %size)
+  %mixed = icmp ne i64 %octets, %scalars
+  %long = icmp uge i64 %scalars, 64
+  %indexed = and i1 %mixed, %long
+  %rounded = add i64 %size, 7
+  %words_at = and i64 %rounded, -8
+  %words = lshr i64 %scalars, 6
+  %words_size = shl i64 %words, 3
+  %total = add i64 %words_at, %words_size
+  %needed = select i1 %indexed, i64 %total, i64 %size
+  %memory = call ptr @GC_malloc_atomic(i64 %needed)
   %string = call ptr @require_memory(ptr %memory)
   %octets_place = getelementptr %String, ptr %string, i32 0, i32 1
   %scalars_place = getelementptr %String, ptr %string, i32 0, i32 2
   store ptr @string_map, ptr %string
   store i64 %octets, ptr %octets_place
   store i64 %scalars, ptr %scalars_place
+  br i1 %indexed, label %clear, label %done
+clear:
+  %first = getelementptr i8, ptr %string, i64 %words_at
+  call void @llvm.memset.p0.i64(ptr %first, i8 0, i64 %words_size, i1 false)
+  br label %done
+done:
   ret ptr %string
+}
+
+; The word `index` of those after the octets.
+define internal ptr @start_place(i64 %word, i64 %index) {
+  %string = inttoptr i64 %word to ptr
+  %octets_place = getelementptr %String, ptr %string, i32 0, i32 1
+  %octets = load i64, ptr %octets_place
+  %rounded = add i64 %octets, 7
+  %padded = and i64 %rounded, -8
+  %text = getelementptr %String, ptr %string, i32 1
+  %words = getelementptr i8, ptr %text, i64 %padded
+  %number = call i64 @number_of(i64 %index)
+  %place = getelementptr i64, ptr %words, i64 %number
+  ret ptr %place
+}
+
+; The octet where the scalar 64 * (index + 1) begins, or 0. Several threads can read and write
+; it, and all of them write the same.
+define internal i64 @known_start(i64 %word, i64 %index) {
+  %place = call ptr @start_place(i64 %word, i64 %index)
+  %position = load atomic i64, ptr %place monotonic, align 8
+  %twice = shl i64 %position, 1
+  %integer = or i64 %twice, 1
+  ret i64 %integer
+}
+
+define internal i64 @keep_start(i64 %word, i64 %index, i64 %position) {
+  %place = call ptr @start_place(i64 %word, i64 %index)
+  %number = call i64 @number_of(i64 %position)
+  store atomic i64 %number, ptr %place monotonic, align 8
+  ret i64 %position
 }

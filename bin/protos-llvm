@@ -53,6 +53,11 @@ work=$(mktemp -d) || fail 'cannot create a temporary directory' 1
 # The compiler says why it fails. The standard input and output are only for the program.
 "$root/libexec/protos-llvm" "$root/native" "$1" "$work/program.ll" "$root/protos/lib" < /dev/null >&2 || exit 1
 {
+	# The programs that import `std:runtime` read the version of LLVM.
+	version=$(opt --version) &&
+	version=${version#*LLVM version } &&
+	version=${version%%[!0-9A-Za-z.+-]*} &&
+	printf '@llvm_version = internal constant [%d x i8] c"%s\\00"\n' $((${#version} + 1)) "$version" >> "$work/program.ll" &&
 	opt -S -passes='default<O2>' "$work/program.ll" -o "$work/program.opt.ll" &&
 	llc -O2 -relocation-model=pic -filetype=obj "$work/program.opt.ll" -o "$work/program.o" &&
 	cc "$work/program.o" -lgc -lgmp -o "$work/program"

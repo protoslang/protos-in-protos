@@ -1,0 +1,142 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The square roots of the numbers. This is a part of the prelude, which `Errors.protos`
+//! describes.
+
+// The largest Integer whose square is not more than a non-negative Integer. Newton's method goes
+// down to it from a power of 2 that is above the root.
+integerRoot: (number) => {
+    if(number < 2) { return number }
+    root: Runtime.shiftLeft(1, Runtime.shiftRight(Runtime.bit_count(number) + 1, 1))
+    next: Runtime.shiftRight(root + Runtime.divide(number, root), 1)
+    while(next < root) {
+        root = next
+        next = Runtime.shiftRight(root + Runtime.divide(number, root), 1)
+    }
+    root
+}
+// The Integer whose square is this one, or null.
+wholeRoot: (number) => {
+    root: integerRoot(number)
+    if(root * root == number) { root } else { null }
+}
+// The same for a non-negative Integer or Fraction.
+exactRoot: (value) => {
+    above: wholeRoot(numeratorOf(value))
+    below: wholeRoot(denominatorOf(value))
+    if((above === null) || (below === null)) { null } else { normalize(above, below) }
+}
+// An Integer or a Fraction next to the root of a positive one that has no exact root. The Integer
+// part of the root by 2^k has more than 128 bits, the root is between it and the next one, and the
+// answer is in the middle. So rounding the answer once gives the Float nearest to the root.
+approximateRoot: (value) => {
+    above: numeratorOf(value)
+    below: denominatorOf(value)
+    k: Runtime.shiftRight(258 - Runtime.bit_count(above) + Runtime.bit_count(below), 1)
+    if(k < 0) {
+        below = Runtime.shiftLeft(below, 0 - 2 * k)
+    } else {
+        above = Runtime.shiftLeft(above, 2 * k)
+    }
+    middle: 2 * integerRoot(Runtime.divide(above, below)) + 1
+    if(k < 0) {
+        Runtime.shiftLeft(middle, -1 - k)
+    } else {
+        normalize(middle, Runtime.shiftLeft(1, k + 1))
+    }
+}
+// The exact root, or one that is near.
+closeRoot: (value) => {
+    root: exactRoot(value)
+    if(root === null) { approximateRoot(value) } else { root }
+}
+// The exact root, or the nearest Float.
+realRoot: (value) => {
+    root: exactRoot(value)
+    if(root === null) { toFloat(approximateRoot(value)) } else { root }
+}
+floatRoot: (value) => {
+    if(isNaN(value) || (value == zero)) { return value }
+    if(value < zero) { return newComplex(zero, floatRoot(Runtime.negateFloat(value))) }
+    if(isInfinite(value)) { return value }
+    toFloat(realRoot(Runtime.exact(value)))
+}
+
+// Whether a number that is not NaN is negative, or is the Float -0.0.
+hasMinus: (value) => {
+    if(Runtime.isFloat(value) && (value == zero)) { return Runtime.divideFloats(one, value) < zero }
+    value < zero
+}
+signedAs: (value, isNegative) => if(isNegative) { negateNumber(value) } else { value }
+magnitudeOf: (value) => signedAs(value, value < 0)
+
+// The root of a finite Complex as two Floats. `parts` has its parts, which are exact, and
+// `isNegative` the sign of the imaginary one, which a zero also has.
+finiteComplexRoot: (parts, isNegative) => {
+    a: Runtime.element(parts, 0)
+    b: Runtime.element(parts, 1)
+    norm: a * a + b * b
+    if(norm == 0) { return newComplex(zero, signedAs(zero, isNegative)) }
+    // The larger of the two parts of the root has no subtraction, and gives the other one.
+    big: closeRoot((closeRoot(norm) + magnitudeOf(a)) / 2)
+    large: toFloat(big)
+    little: toFloat(magnitudeOf(b) / (2 * big))
+    if(a < 0) {
+        newComplex(little, signedAs(large, isNegative))
+    } else {
+        newComplex(large, signedAs(little, isNegative))
+    }
+}
+// Each part of the root is exact when it is rational, and then both are.
+exactComplexRoot: (a, b) => {
+    modulus: exactRoot(a * a + b * b)
+    if(modulus !== null) {
+        u: exactRoot((modulus + a) / 2)
+        if(u !== null) { return newComplex(u, b / (2 * u)) }
+    }
+    finiteComplexRoot([a, b], b < 0)
+}
+// A Complex with a Float part. The first case that matches decides.
+floatComplexRoot: (real, imaginary) => {
+    isNegative: hasMinus(imaginary)
+    if(!isNaN(imaginary) && isInfinite(imaginary)) { return newComplex(infinity, imaginary) }
+    if(isNaN(real)) { return newComplex(notANumber, notANumber) }
+    if(isInfinite(real)) {
+        if(real > zero) {
+            other: if(isNaN(imaginary)) { notANumber } else { signedAs(zero, isNegative) }
+            return newComplex(infinity, other)
+        }
+        if(isNaN(imaginary)) { return newComplex(notANumber, infinity) }
+        return newComplex(zero, signedAs(infinity, isNegative))
+    }
+    if(isNaN(imaginary)) { return newComplex(notANumber, notANumber) }
+    finiteComplexRoot([Runtime.exact(real), Runtime.exact(imaginary)], isNegative)
+}
+
+squareRoots: {}
+squareRoots.sqrt: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(value), "a Number was expected")
+    if(Runtime.isFloat(value)) { return floatRoot(value) }
+    if(Runtime.isComplex(value)) {
+        real: Runtime.real_part(value)
+        imaginary: Runtime.imaginary_part(value)
+        if(hasExactParts(value)) { return exactComplexRoot(real, imaginary) }
+        return floatComplexRoot(real, imaginary)
+    }
+    if(value < 0) { newComplex(0, realRoot(negateNumber(value))) } else { realRoot(value) }
+}
+Runtime.share(squareRoots)

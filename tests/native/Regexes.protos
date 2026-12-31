@@ -1,0 +1,55 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The standard objects that every native program has, written in Protos. They are
+//! Regular expressions, with all the categories and properties of Unicode that have support.
+//! `make test-native-library` compares what Protos and the native code print.
+
+Regex: import("std:regex/regex")
+Text: import("std:text")
+
+// One of each 37 scalars.
+sample: ""
+scalar: 0
+while(scalar < 131072) {
+    if((scalar < 55296) || (scalar > 57343)) {
+        units: if(scalar < 65536) { [scalar] } else {
+            [55296 + (scalar - 65536).div(1024), 56320 + (scalar - 65536).mod(1024)]
+        }
+        octets: Encoding.UTF16LE.encode("")
+        for(unit in units) {
+            octets.add(unit.mod(256))
+            octets.add(unit.div(256))
+        }
+        sample = sample + Encoding.UTF16LE.decode(octets)
+    }
+    scalar = scalar + 37
+}
+count: (source) => Regex.compile(source).findAll(sample).size()
+for(name in ["C", "Cc", "Cf", "Cn", "Co", "L", "LC", "Ll", "Lm", "Lo", "Lt", "Lu", "M", "Mc", "Me", "Mn", "N", "Nd",
+    "Nl", "No", "P", "Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Ps", "S", "Sc", "Sk", "Sm", "So", "Z", "Zl", "Zp", "Zs",
+    "Alphabetic", "Uppercase", "Lowercase", "White_Space", "Noncharacter_Code_Point", "Default_Ignorable_Code_Point",
+    "uppercase letter", "gc=nd"]) {
+    print(name)
+    print(count("\\p{" + name + "}"))
+}
+for(source in ["\\d", "\\s", "\\w", "\\W", ".", "[\\p{L}--\\p{Lu}]", "\\p{Any}"]) { print(count(source)) }
+date: Regex.compile("(?<year>\\d{4})-(?<month>\\d\\d)")
+found: date.search("on 2026-12, ñ")
+print(found.group("year"))
+print(found.start("month"))
+print(date.replaceAll("2026-12 2027-01", "${month}/${year}"))
+print(Text.join(Regex.compile("\\s*,\\s*").split("a , b,ñ"), "|"))
+print(Error.handle(() => { Regex.compile("(") ; "it did not fail" }, (error) => "failed"))

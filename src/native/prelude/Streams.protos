@@ -757,6 +757,12 @@ TextWriter.close: () => {
 }
 Runtime.share(TextWriter)
 
+// Whether a Closure was read from a reader or writer, which does not cross.
+isStreamOperation: (closure) => {
+    home: Runtime.home(closure)
+    (home === TextReader) || (home === TextWriter) || (home === bufferedReader) || (home === bufferedWriter)
+}
+
 // ---- Bytes
 
 // What `std:io/buffered_reader` and `std:io/buffered_writer` receive.

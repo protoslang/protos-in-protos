@@ -1,0 +1,176 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! This file is part of the prelude, which `Errors.protos` describes. It has what
+//! `std:regex/regex` receives, with the data of `UnicodeTables.protos`. It is only in the programs
+//! that import that module.
+
+// Reads the words of a line, which spaces separate. Each one is a hexadecimal number, with what
+// `prefix` octets say before it.
+newWords: (line, prefix) => ({ text: line; position: 0; size: prefix; number: 0 })
+// Goes to the next word and reads its number. Answers whether there is one.
+nextWord: (words) => {
+    end: Runtime.octets(words.text)
+    if(words.position >= end) { ^false }
+    position: words.position + words.size
+    number: 0
+    octet: 0
+    while((position < end) && (octet != 32)) {
+        octet = Runtime.octet(words.text, position)
+        if(octet != 32) { number = number * 16 + (if(octet < 65) { octet - 48 } else { octet - 55 }) }
+        position = position + 1
+    }
+    words.number = number
+    words.position = position
+    true
+}
+
+// An Array with place for the ranges of some lines, where each end takes one octet or more.
+newRanges: (lines) => {
+    size: 0
+    for(line in lines) { size = size + Runtime.octets(line) }
+    Runtime.newArray(size)
+}
+// Adds a range to some others that go before it, and joins it with the last one when they touch.
+addRange: (found, range) => {
+    size: Runtime.length(found)
+    first: Runtime.element(range, 0)
+    last: Runtime.element(range, 1)
+    if((size > 0) && (Runtime.element(found, size - 1) == first - 1)) {
+        found[size - 1] = last
+    } else {
+        Runtime.append(found, first)
+        Runtime.append(found, last)
+    }
+}
+
+// The scalars whose category `accepts` wants, by the octets of its two letters. The surrogates,
+// which are the category Cs, are not scalars.
+categoryRanges: (accepts) => {
+    found: newRanges(categoryStarts)
+    start: 0
+    isWanted: false
+    for(line in categoryStarts) {
+        words: newWords(line, 2)
+        position: 0
+        while(nextWord(words)) {
+            if(isWanted) { addRange(found, [start, words.number - 1]) }
+            start = words.number
+            big: Runtime.octet(line, position)
+            small: Runtime.octet(line, position + 1)
+            isWanted = !((big == 67) && (small == 115)) && accepts(big, small)
+            position = words.position
+        }
+    }
+    if(isWanted) { addRange(found, [start, 1114111]) }
+    Runtime.freeze([...found])
+}
+listedRanges: (lines) => {
+    found: newRanges(lines)
+    for(line in lines) {
+        words: newWords(line, 0)
+        while(nextWord(words)) {
+            first: words.number
+            nextWord(words)
+            addRange(found, [first, words.number])
+        }
+    }
+    Runtime.freeze([...found])
+}
+
+// The names of a category or a property are equal without their capitals, spaces, `_` and `-`.
+looseName: (text) => {
+    size: Runtime.octets(text)
+    buffer: Runtime.blank(size)
+    count: 0
+    for(index, 0, size) {
+        octet: Runtime.octet(text, index)
+        if((octet >= 65) && (octet <= 90)) { octet = octet + 32 }
+        if((octet != 32) && (octet != 45) && (octet != 95)) {
+            Runtime.write(buffer, count, octet)
+            count = count + 1
+        }
+    }
+    textIn(Runtime.part(buffer, 0, count, 0))
+}
+// The first name of the group that has `name`, or null.
+firstName: (groups, name) => {
+    wanted: looseName(name)
+    for(group in groups) {
+        for(known in group) { if(looseName(known) == wanted) { ^group[0] } }
+    }
+    null
+}
+propertyNames: [
+    ["General_Category", "gc"], ["Script", "sc"], ["Script_Extensions", "scx"], ["Alphabetic", "Alpha"],
+    ["Uppercase", "Upper"], ["Lowercase", "Lower"], ["White_Space", "WSpace", "space"],
+    ["Noncharacter_Code_Point", "NChar"], ["Default_Ignorable_Code_Point", "DI"], ["Join_Control", "Join_C"]
+]
+// A name of one letter has all the categories that start with it.
+categoryNames: [
+    ["C", "Other"], ["Cc", "Control", "cntrl"], ["Cf", "Format"], ["Cn", "Unassigned"], ["Co", "Private_Use"],
+    ["Cs", "Surrogate"], ["L", "Letter"], ["LC", "Cased_Letter"], ["Ll", "Lowercase_Letter"],
+    ["Lm", "Modifier_Letter"], ["Lo", "Other_Letter"], ["Lt", "Titlecase_Letter"], ["Lu", "Uppercase_Letter"],
+    ["M", "Mark", "Combining_Mark"], ["Mc", "Spacing_Mark"], ["Me", "Enclosing_Mark"], ["Mn", "Nonspacing_Mark"],
+    ["N", "Number"], ["Nd", "Decimal_Number", "digit"], ["Nl", "Letter_Number"], ["No", "Other_Number"],
+    ["P", "Punctuation", "punct"], ["Pc", "Connector_Punctuation"], ["Pd", "Dash_Punctuation"],
+    ["Pe", "Close_Punctuation"], ["Pf", "Final_Punctuation"], ["Pi", "Initial_Punctuation"],
+    ["Po", "Other_Punctuation"], ["Ps", "Open_Punctuation"], ["S", "Symbol"], ["Sc", "Currency_Symbol"],
+    ["Sk", "Modifier_Symbol"], ["Sm", "Math_Symbol"], ["So", "Other_Symbol"], ["Z", "Separator"],
+    ["Zl", "Line_Separator"], ["Zp", "Paragraph_Separator"], ["Zs", "Space_Separator"]
+]
+acceptsCategory: (name) => {
+    first: Runtime.octet(name, 0)
+    if(Runtime.octets(name) == 1) { return (big, small) => big == first }
+    second: Runtime.octet(name, 1)
+    // LC is Ll, Lt and Lu.
+    if(second == 67) { return (big, small) => (big == 76) && ((small == 108) || (small == 116) || (small == 117)) }
+    (big, small) => (big == first) && (small == second)
+}
+
+unicodeProperties: {
+    propertyName: (alias) => firstName(propertyNames, alias)
+    ranges: (property, value) => {
+        if(property == "General_Category") {
+            category: firstName(categoryNames, value)
+            return if(category === null) { null } else { categoryRanges(acceptsCategory(category)) }
+        }
+        lines: null
+        if(property == "Alphabetic") { lines = alphabeticRanges }
+        if(property == "Uppercase") { lines = uppercaseRanges }
+        if(property == "Lowercase") { lines = lowercaseRanges }
+        if(property == "Default_Ignorable_Code_Point") { lines = ignorableRanges }
+        if(property == "White_Space") { lines = spaceRanges }
+        if(property == "Join_Control") { lines = joinRanges }
+        if(property == "Noncharacter_Code_Point") { lines = noncharacterRanges }
+        Runtime.support(lines !== null, "the scripts of Unicode are not supported yet")
+        listedRanges(lines)
+    }
+    caseClosure: (ranges) => {
+        Runtime.support(false, "matching without case is not supported yet")
+        null
+    }
+}
+Runtime.share(unicodeProperties)
+
+// What a module makes of a regular expression. It cannot go to another domain yet.
+expressions: {}
+Runtime.share(expressions)
+expressionMaker: {
+    mintPattern: (template) => Runtime.freeze(Runtime.attach(template, expressions {}))
+    mintMatch: (...given) => Runtime.freeze(Runtime.attach(Runtime.element(given, 0), expressions {}))
+    installFactory: (factory) => null
+}
+Runtime.share(expressionMaker)

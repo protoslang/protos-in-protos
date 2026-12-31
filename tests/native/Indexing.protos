@@ -1,0 +1,79 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// Strings read by index. It must print the same directly in Protos and compiled to an executable.
+
+// Scalars of 1, 2, 3 and 4 octets. Its 7 scalars move against the blocks of 64.
+unit: "aé€\u{1f600}é€z"
+repeated: (times) => {
+    made: unit
+    for(index, 0, times) { made = made + made }
+    made
+}
+expected: (index) => unit.at(index % 7)
+// How many scalars read by index differ from those that `each` gives.
+forward: (text) => {
+    index: 0
+    wrong: 0
+    text.each((scalar) => {
+        if(text.at(index) != scalar) { wrong = wrong + 1 }
+        index = index + 1
+    })
+    wrong
+}
+backward: (text) => {
+    index: text.size() - 1
+    wrong: 0
+    while(index >= 0) {
+        if(text.at(index) != expected(index)) { wrong = wrong + 1 }
+        index = index - 1
+    }
+    wrong
+}
+borders: (text) => {
+    last: text.size() - 1
+    for(index in [last, 128, 63, 127, 64, 0, 65, last]) { print(text.at(index)) }
+}
+
+long: repeated(14)
+print(long.size())
+borders(long)
+print(forward(long))
+print(backward(long))
+// Nothing is known of a new one, so it starts from the end.
+print(backward(repeated(14)))
+borders(repeated(14))
+
+eight: "aé€\u{1f600}bcdé"
+short: eight + eight
+short = short + short
+short = short + short
+print(short.size())
+print(short.at(63))
+print(short.at(0))
+print(forward(short))
+double: short + short
+print(double.size())
+print(double.at(127))
+print(double.at(64))
+print(double.at(63))
+print(forward(double))
+
+literal: "año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 año €uro 😀 fin"
+print(literal.size())
+print(literal.at(literal.size() - 1))
+for(index in [128, 63, 127, 64, 65]) { print(literal.at(index)) }
+print(forward(literal))
+print(forward(literal))

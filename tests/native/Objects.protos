@@ -236,3 +236,9 @@ many: { sum: (a, b, c, d, e, g, h) => a + b * 2 + c * 3 + d * 4 + e * 5 + g * 6 
 print(many.sum(1, 2, 3, 4, 5, 6, 7))
 print(many.second(1))
 print(many.second(1, 2, 3))
+
+// Standard objects that a program can read: `Network`, and `import` as a value.
+print(Network.parent() === Object)
+print(Network().parent() === Network)
+importer: import
+print(importer === import)

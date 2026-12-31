@@ -532,6 +532,21 @@ define internal i64 @argument(i64 %index) {
   ret i64 %buffer
 }
 
+; A buffer with an entry of the environment of the process, or null after the last one.
+define internal i64 @environment_entry(i64 %index) {
+  %position = call i64 @number_of(i64 %index)
+  %values = load ptr, ptr @environ
+  %place = getelementptr ptr, ptr %values, i64 %position
+  %text = load ptr, ptr %place
+  %ended = icmp eq ptr %text, null
+  br i1 %ended, label %none, label %copy
+copy:
+  %buffer = call i64 @buffer_of(ptr %text)
+  ret i64 %buffer
+none:
+  ret i64 ptrtoint (ptr @null to i64)
+}
+
 ; Chooses the status of the process when the program ends well.
 define internal i64 @end_with(i64 %code) {
   %number = call i64 @number_of(i64 %code)

@@ -1,0 +1,131 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Writes `src/native/prelude/UnicodeTables.protos` from the files of the Unicode Character
+//! Database:
+//!
+//!     protos tools/UnicodeTables.protos directory result
+//!
+//! `directory` has DerivedGeneralCategory.txt, DerivedCoreProperties.txt and PropList.txt.
+
+Text: import("std:text")
+HostFiles: import("std:io/host_files")
+
+arguments: process.args()
+version: "17.0.0"
+
+// The number that some hexadecimal digits write.
+numberOf: (digits) => {
+    number: 0
+    for(octet in Encoding.UTF8.encode(digits)) {
+        number = number * 16 + (if(octet < 65) { octet - 48 } else { octet - 55 })
+    }
+    number
+}
+trimmed: (text) => {
+    end: text.size()
+    while((end > 0) && (text[end - 1] == " ")) { end = end - 1 }
+    start: 0
+    while((start < end) && (text[start] == " ")) { start = start + 1 }
+    Text.slice(text, start, end)
+}
+
+// The ranges of a file by the name of their value, each one with its first and last number.
+rangesIn: (name) => {
+    lines: Text.split(HostFiles.readText(hostPaths, arguments[0] + "/" + name, Encoding.UTF8).value(), "\n")
+    if(!Text.startsWith(lines[0], "# " + Text.split(name, ".")[0] + "-" + version)) {
+        fail()
+    }
+    found: %{}
+    for(line in lines) {
+        fields: Text.split(Text.split(line, "#")[0], ";")
+        if(fields.size() == 2) {
+            limits: Text.split(trimmed(fields[0]), "..")
+            value: trimmed(fields[1])
+            if(!found.containsKey(value)) { found[value] = [] }
+            last: limits[limits.size() - 1]
+            found[value] = [...found[value], [numberOf(limits[0]), numberOf(last), limits[0], last]]
+        }
+    }
+    found
+}
+
+// Without the zeros at the start.
+short: (digits) => {
+    start: 0
+    while((start < digits.size() - 1) && (digits[start] == "0")) { start = start + 1 }
+    Text.slice(digits, start, digits.size())
+}
+
+// An Array of Strings with some words, in lines of the file.
+table: (name, words) => {
+    lines: []
+    line: ""
+    for(word in words) {
+        if(line.size() + word.size() > 98) {
+            lines = [...lines, line]
+            line = ""
+        }
+        line = if(line == "") { word } else { line + " " + word }
+    }
+    lines = [...lines, line]
+    text: name + ": [\n"
+    for(index, 0, lines.size()) {
+        text = text + "    \"" + lines[index] + "\"" + (if(index < lines.size() - 1) { "," } else { "" }) + "\n"
+    }
+    text + "]\n"
+}
+
+// Each category starts where the previous one ends, so only its start is written.
+categories: rangesIn("DerivedGeneralCategory.txt")
+starts: %{}
+categories.each((category, ranges) => {
+    for(range in ranges) { starts[range[0]] = [range[1], category, range[2]] }
+})
+runs: []
+previous: null
+next: 0
+while(next < 1114112) {
+    run: starts[next]
+    if(run[1] != previous) { runs = [...runs, run[1] + short(run[2])] }
+    previous = run[1]
+    next = run[0] + 1
+}
+
+// A line has both limits of each range.
+limitsOf: (ranges) => {
+    words: []
+    for(range in ranges) { words = [...words, short(range[2]) + " " + short(range[3])] }
+    words
+}
+derived: rangesIn("DerivedCoreProperties.txt")
+listed: rangesIn("PropList.txt")
+
+notice: Text.split(HostFiles.readText(hostPaths, "tools/UnicodeTables.protos", Encoding.UTF8).value(), "\n//!")[0]
+HostFiles.writeText(hostPaths, arguments[1], Text.join([
+    notice,
+    "//! This file is part of the prelude, which `Errors.protos` describes. `make unicode` writes it",
+    "//! from Unicode " + version + ", so do not change it here.\n",
+    "// Where each general category starts, up to the next one.",
+    table("categoryStarts", runs),
+    "// The first and the last scalar of each range of a property.",
+    table("alphabeticRanges", limitsOf(derived["Alphabetic"])),
+    table("uppercaseRanges", limitsOf(derived["Uppercase"])),
+    table("lowercaseRanges", limitsOf(derived["Lowercase"])),
+    table("ignorableRanges", limitsOf(derived["Default_Ignorable_Code_Point"])),
+    table("spaceRanges", limitsOf(listed["White_Space"])),
+    table("joinRanges", limitsOf(listed["Join_Control"])),
+    table("noncharacterRanges", limitsOf(listed["Noncharacter_Code_Point"]))
+], "\n"), Encoding.UTF8).value()

@@ -1,0 +1,306 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Vectors and Matrices of numbers. This is a part of the prelude, which `Errors.protos`
+//! describes.
+//!
+//! The numbers of one are in an Array of its record. A Matrix has them row after row, and its
+//! record also has `rows` and `columns`. The records go with their objects to another domain.
+
+vector: {}
+matrix: {}
+denseVectors: {}
+denseMatrices: {}
+Runtime.share(denseVectors)
+Runtime.share(denseMatrices)
+Runtime.append(crossingKinds, denseVectors)
+Runtime.append(crossingKinds, denseMatrices)
+
+vectorOf: (value) => {
+    record: recordIn(value, denseVectors)
+    Runtime.require(record !== null, "a Vector was expected")
+    record
+}
+matrixOf: (value) => {
+    record: recordIn(value, denseMatrices)
+    Runtime.require(record !== null, "a Matrix was expected")
+    record
+}
+newVector: (found) => Runtime.attach(vector {}, denseVectors { elements: found })
+// `shape` has the rows and the columns.
+newMatrix: (shape, found) => {
+    Runtime.attach(matrix {}, denseMatrices {
+        rows: Runtime.element(shape, 0)
+        columns: Runtime.element(shape, 1)
+        elements: found
+    })
+}
+
+requireNumbers: (values) => {
+    index: Runtime.length(values) - 1
+    while(index >= 0) {
+        Runtime.require(Runtime.isNumber(Runtime.element(values, index)), "a Number was expected")
+        index = index - 1
+    }
+}
+requireIndex: (index, size) => {
+    Runtime.require(Runtime.isInteger(index), "an Integer was expected")
+    Runtime.require((0 <= index) && (index < size), "the index is out of range")
+}
+requireDimension: (value) => {
+    Runtime.require(Runtime.isInteger(value), "an Integer was expected")
+    Runtime.require(value >= 0, "a dimension is negative")
+}
+// The position of the element at a row and a column, which are the first two of `place`.
+positionIn: (record, place) => {
+    row: Runtime.element(place, 0)
+    column: Runtime.element(place, 1)
+    requireIndex(row, record.rows)
+    requireIndex(column, record.columns)
+    row * record.columns + column
+}
+
+elementSums: (first, second) => {
+    size: Runtime.length(first)
+    found: Runtime.newArray(size)
+    index: 0
+    while(index < size) {
+        Runtime.append(found, Runtime.element(first, index) + Runtime.element(second, index))
+        index = index + 1
+    }
+    found
+}
+elementProducts: (elements, factor) => {
+    size: Runtime.length(elements)
+    found: Runtime.newArray(size)
+    index: 0
+    while(index < size) {
+        Runtime.append(found, Runtime.element(elements, index) * factor)
+        index = index + 1
+    }
+    found
+}
+// The sum of the terms in order, which starts with the first one. Without terms it is 0.
+contracted: (size, term) => {
+    if(size == 0) { return 0 }
+    total: term(0)
+    index: 1
+    while(index < size) {
+        total = total + term(index)
+        index = index + 1
+    }
+    total
+}
+conjugate: (value) => {
+    if(!Runtime.isComplex(value)) { return value }
+    Runtime.newComplex(Runtime.real_part(value), negateNumber(Runtime.imaginary_part(value)))
+}
+// The block can change the numbers, so this visits a copy.
+visit: (source, block) => {
+    elements: [...source]
+    Runtime.invokable(block)
+    size: Runtime.length(elements)
+    index: 0
+    while(index < size) {
+        block(Runtime.element(elements, index))
+        index = index + 1
+    }
+}
+
+vector.construct: (...given) => {
+    Runtime.require(delegates(this, vector), "this value cannot construct a Vector")
+    requireNumbers(given)
+    Runtime.attach(this {}, denseVectors { elements: given })
+}
+vector.each: (block) => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    visit(record.elements, block)
+    this
+}
+vector.size: () => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.length(record.elements)
+}
+vector.at: (index) => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    requireIndex(index, Runtime.length(record.elements))
+    Runtime.element(record.elements, index)
+}
+vector.atPut: (index, value) => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+    requireIndex(index, Runtime.length(record.elements))
+    Runtime.require(Runtime.isNumber(value), "a Number was expected")
+    Runtime.replace(record.elements, index, value)
+}
+vector.add: (other) => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    operand: vectorOf(other)
+    Runtime.require(Runtime.length(record.elements) == Runtime.length(operand.elements), "the sizes differ")
+    newVector(elementSums(record.elements, operand.elements))
+}
+vector.scale: (factor) => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(factor), "a Number was expected")
+    newVector(elementProducts(record.elements, factor))
+}
+// Only the numbers of this Vector are conjugated.
+vector.dot: (other) => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    left: record.elements
+    right: vectorOf(other).elements
+    size: Runtime.length(left)
+    Runtime.require(size == Runtime.length(right), "the sizes differ")
+    contracted(size, (k) => conjugate(Runtime.element(left, k)) * Runtime.element(right, k))
+}
+vector.copy: () => {
+    record: vectorOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    newVector([...record.elements])
+}
+Runtime.share(vector)
+
+// The rows, the columns, and then the numbers.
+matrix.construct: (...given) => {
+    Runtime.require(delegates(this, matrix), "this value cannot construct a Matrix")
+    Runtime.require(Runtime.length(given) >= 2, "the number of arguments is wrong")
+    height: Runtime.element(given, 0)
+    breadth: Runtime.element(given, 1)
+    requireDimension(height)
+    requireDimension(breadth)
+    size: Runtime.length(given) - 2
+    Runtime.require(height * breadth == size, "the number of values is wrong")
+    found: Runtime.newArray(size)
+    index: 0
+    while(index < size) {
+        Runtime.append(found, Runtime.element(given, index + 2))
+        index = index + 1
+    }
+    requireNumbers(found)
+    Runtime.attach(this {}, denseMatrices { rows: height; columns: breadth; elements: found })
+}
+matrix.each: (block) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    visit(record.elements, block)
+    this
+}
+matrix.rows: () => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.rows
+}
+matrix.columns: () => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.columns
+}
+matrix.at: (row, column) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    Runtime.element(record.elements, positionIn(record, [row, column]))
+}
+// A row, a column and a value.
+matrix.atPut: (...given) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.length(given) == 3, "the number of arguments is wrong")
+    Runtime.require(!Runtime.isFrozen(this), "a frozen object cannot change")
+    position: positionIn(record, given)
+    value: Runtime.element(given, 2)
+    Runtime.require(Runtime.isNumber(value), "a Number was expected")
+    Runtime.replace(record.elements, position, value)
+}
+matrix.add: (other) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    operand: matrixOf(other)
+    Runtime.require((record.rows == operand.rows) && (record.columns == operand.columns), "the shapes differ")
+    newMatrix([record.rows, record.columns], elementSums(record.elements, operand.elements))
+}
+matrix.scale: (factor) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(Runtime.isNumber(factor), "a Number was expected")
+    newMatrix([record.rows, record.columns], elementProducts(record.elements, factor))
+}
+matrix.matvec: (other) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    operand: vectorOf(other).elements
+    breadth: record.columns
+    Runtime.require(breadth == Runtime.length(operand), "the sizes differ")
+    height: record.rows
+    Runtime.require(height <= 2147483647, "the result is too large")
+    found: Runtime.newArray(height)
+    row: 0
+    while(row < height) {
+        start: row * breadth
+        term: (k) => Runtime.element(record.elements, start + k) * Runtime.element(operand, k)
+        Runtime.append(found, contracted(breadth, term))
+        row = row + 1
+    }
+    newVector(found)
+}
+matrix.matmul: (other) => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    operand: matrixOf(other)
+    inner: record.columns
+    Runtime.require(inner == operand.rows, "the shapes differ")
+    height: record.rows
+    breadth: operand.columns
+    volume: height * breadth
+    Runtime.require(volume <= 2147483647, "the result is too large")
+    found: Runtime.newArray(volume)
+    position: 0
+    while(position < volume) {
+        start: Runtime.divide(position, breadth) * inner
+        column: Runtime.remainder(position, breadth)
+        term: (k) => {
+            Runtime.element(record.elements, start + k) * Runtime.element(operand.elements, k * breadth + column)
+        }
+        Runtime.append(found, contracted(inner, term))
+        position = position + 1
+    }
+    newMatrix([height, breadth], found)
+}
+matrix.transpose: () => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    size: Runtime.length(record.elements)
+    found: Runtime.newArray(size)
+    position: 0
+    // The loop is over the numbers, because an empty Matrix can have any number of rows.
+    while(position < size) {
+        column: Runtime.divide(position, record.rows)
+        row: Runtime.remainder(position, record.rows)
+        Runtime.append(found, Runtime.element(record.elements, row * record.columns + column))
+        position = position + 1
+    }
+    newMatrix([record.columns, record.rows], found)
+}
+matrix.copy: () => {
+    record: matrixOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    newMatrix([record.rows, record.columns], [...record.elements])
+}
+Runtime.share(matrix)

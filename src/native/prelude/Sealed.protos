@@ -1,0 +1,119 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Sealed families of values, and what `std:ffi` and `std:interop` receive. This is a part of the
+//! prelude, which `Errors.protos` describes, but only in the programs that need it.
+
+// Whether a value is an object without a kind of its own.
+isOrdinary: (value) => {
+    Runtime.constructs(value) && !Runtime.isClosure(value) && !Runtime.isArray(value) &&
+        !Runtime.isMap(value) && !Runtime.isIdentityMap(value) && !Runtime.isBytes(value) &&
+        (Runtime.attached(value) === null)
+}
+
+// ---- Sealed families
+
+// The kinds of the records of the values of each family, which do not cross.
+styles: {}
+styledTexts: {}
+Runtime.share(styles)
+Runtime.share(styledTexts)
+
+// A frozen copy of an object with its parent and slots, and a record.
+sealed: (template, record) => {
+    parent: Runtime.parent(template)
+    made: parent {}
+    found: Runtime.slotNames(template)
+    index: Runtime.length(found)
+    while(index > 0) {
+        index = index - 1
+        number: found[index]
+        Runtime.addSlot(made, number, Runtime.stored(template, number))
+    }
+    Runtime.freeze(Runtime.attach(made, record))
+}
+// What creates and recognizes the values of a family.
+newFamily: (kind) => ({
+    seal: (template, content) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(isOrdinary(template) && Runtime.isOpen(template), "an open object was expected")
+        Runtime.require(
+            Runtime.isString(content) || (Runtime.isArray(content) && Runtime.isFrozen(content)),
+            "a String or a frozen Array was expected"
+        )
+        sealed(template, kind { kept: content })
+    }
+    recognizes: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        recordIn(value, kind) !== null
+    }
+    state: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        record: recordIn(value, kind)
+        Runtime.require(record !== null, "a value of this family was expected")
+        record.kept
+    }
+})
+styleFacility: newFamily(styles)
+styledTextFacility: newFamily(styledTexts)
+Runtime.share(styleFacility)
+Runtime.share(styledTextFacility)
+
+// ---- Foreign functions
+
+objectRecognition: {
+    ordinaryObject: (value) => {
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        isOrdinary(value)
+    }
+    // Whether the slot that the object finds is that of `Object`.
+    selectsCanonicalObjectMethod: (receiver, selector) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        Runtime.require(isOrdinary(receiver), "an ordinary object was expected")
+        Runtime.require(
+            Runtime.isString(selector) &&
+                ((selector == "createSlot") || (selector == "slotValue") || (selector == "parent")),
+            "the name of a reflective method was expected"
+        )
+        number: findName(selector)
+        owner: receiver
+        while((owner !== null) && !Runtime.holds(owner, number)) { owner = Runtime.parent(owner) }
+        owner === Object
+    }
+}
+Runtime.share(objectRecognition)
+
+// There is no provider of native libraries.
+nativeContexts: {
+    acquire: () => {
+        Runtime.require(false, "there is no provider of native libraries")
+        null
+    }
+    isLibraryAnchor: (pointer, anchor) => false
+}
+Runtime.share(nativeContexts)
+
+// Nothing here is a foreign value, so its operations always fail.
+rejectForeign: (...given) => {
+    Runtime.require(false, "a foreign value was expected")
+    null
+}
+foreignValues: {
+    invoke: rejectForeign
+    instantiate: rejectForeign
+    readMember: rejectForeign
+    writeMember: rejectForeign
+}
+Runtime.share(foreignValues)

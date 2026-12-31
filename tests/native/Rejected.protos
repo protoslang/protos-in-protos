@@ -69,16 +69,23 @@ tests: [
         Assertions.require(!has("print(import.isReference(1))"))
         Assertions.require(has("print(Actor.current() == 1)"))
     }),
+    Test("has the other optional parts of the prelude only in the programs that need them", () => {
+        has: (files) => Text.indexOf(compile(files), "a value of this family was expected") !== null
+        Assertions.require(!has(%{ "program.protos": "print(1)" }))
+        Assertions.require(has(%{
+            "program.protos": "import(\"std:text/style\")"
+            "text/style/module.protos": "this.f: ((m) => m)(_styleFacility); context.removeSlot(\"_styleFacility\")"
+        }))
+    }),
     Test("rejects the standard names without support", () => {
-        rejects("f: import", "the name import")
         rejects("f: print", "the name print")
         rejects("print = 1", "the name print")
     }),
     Test("knows the names of the prelude", () => {
         names: Closures.Standard.prelude.slots
         names.each((name, value) => { Assertions.require(Native.standardNames.containsKey(name)) })
-        // The program receives `print` apart.
-        Assertions.require(Native.standardNames.size() == (names.size() + 1))
+        // The program receives `print` apart, and only native code has `Network`.
+        Assertions.require(Native.standardNames.size() == (names.size() + 2))
     }),
     Test("knows the standard slots", () => {
         requireSame: (known, owners) => {
@@ -153,10 +160,8 @@ tests: [
     Test("rejects imports without support", () => {
         rejects("import(1, 2)", "these arguments for import")
         rejects("import.other(1)", "the message other of import")
-        rejects("f: import", "the name import")
     }),
     Test("rejects imported files without support", () => {
-        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "f: import" }, "the name import")
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "print(1)" }, "the name print")
         error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (owner, path) => ""))
         Assertions.require(error.what == "a module.protos")
@@ -168,7 +173,6 @@ tests: [
         rejects("a: { m: () => super.x() }", "the message x")
     }),
     Test("rejects names that Protos finds before the slots of this", () => {
-        rejects("a: { import: 1; m: () => import }", "the name import")
         rejects("a: { print: 1; m: () => print }", "the name print")
     }),
     Test("accepts slots with the names of control messages", () => {

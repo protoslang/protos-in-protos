@@ -22,20 +22,25 @@
 newGraph: (chosen) => ({ copies: IdentityMap(); found: newQueue(); isRefused: false; rules: chosen })
 parallelRules: { closures: true; kept: [] }
 
+isAmong: (values, wanted) => {
+    index: Runtime.length(values) - 1
+    while((index >= 0) && (Runtime.element(values, index) !== wanted)) { index = index - 1 }
+    index >= 0
+}
 isKept: (rules, object) => {
     record: Runtime.attached(object)
     if(record === null) { return false }
-    kind: Runtime.parent(record)
-    index: Runtime.length(rules.kept) - 1
-    while((index >= 0) && (Runtime.element(rules.kept, index) !== kind)) { index = index - 1 }
-    index >= 0
+    isAmong(rules.kept, Runtime.parent(record))
 }
 
-// Whether an object can go to another domain. Of those that have a record, only a Path is not a
-// Future or something of the system. What delegates to one that cannot go cannot either.
+// Whether an object can go to another domain. Of those that have a record, only those of
+// `crossingKinds` are not a Future or something of the system. What delegates to one that cannot
+// go cannot either, nor an operation that was read from a reader or writer.
 canCross: (object) => {
+    if(Runtime.isClosure(object) && isStreamOperation(object)) { return false }
     record: Runtime.attached(object)
-    if(record === null) { Runtime.parent(object) !== Context } else { Runtime.parent(record) === paths }
+    if(record === null) { return Runtime.parent(object) !== Context }
+    isAmong(crossingKinds, Runtime.parent(record))
 }
 // The copy of a value in the current domain. Every domain has the Strings, the numbers and the
 // objects of the prelude.

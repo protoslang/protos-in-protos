@@ -224,9 +224,9 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   the executable, and each one runs in its first `import`. The name can be computed while the
   program runs, also for `import.resolve` and `Actor.spawn`, as [below](#computed-names). A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
-- `import` of `std:collections/array`, with its parallel functions, and of `std:text`,
-  without `integer` and, for Strings with a different scalar, `precedes`, and of
-  `std:source/parser` and `std:source/lexer`. They are the files of the distribution.
+- `import` of the modules of the Standard Library, which are the files of the distribution. What
+  they need of the system that is not in this list is missing, and also, in `std:regex/regex`, the
+  scripts of Unicode and the flag `i`. A Pattern or a Match cannot go to another domain.
 - `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
   of a domain runs at a time, until it waits, and the program ends when its Tasks do.
 - `parallel` of a Closure, with any arguments. Arrays, Maps, Bytes, Paths, Errors, Closures and other
@@ -237,7 +237,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   and `cancel` and `retry` of what `send` answers. `import.resolve` and `import.isReference`, and
   `import` and `Actor.spawn` of a resolved reference. A String for `spawn` needs the name `Actor`
   before it: `A: Actor; A.spawn("./file.protos", "name")` ends the program with a message. An Actor cannot run the file of the program, nor can the Actor of the program stop.
-- `process.args()` and `process.setExitCode(status)`.
+- `process.args()`, `process.environment()` and `process.setExitCode(status)`.
 - `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
 - `open` of a Filesystem, and `read`, `write` and `close` of a File, and so
@@ -258,13 +258,10 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. `sqrt` of `std:math/math`,
-a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
-a default value that creates a variable, and the
-other standard messages, such as `reverse`, are missing. The program must create, somewhere, a slot with each name that
+the library works only as far as its functions do. A program in a `module.protos`, `^` in the file of
+the program outside a function, and `print` as a value are missing. The program must create, somewhere, a slot with each name that
 it reads with a point or sends. A variable that nothing creates fails with `SlotNotFound` when
-it is read or assigned, unless it is a standard name without support, such as `Context` when it is assigned, which
-the compiler rejects. In a function or a module that uses `context`, a name that the program
+it is read or assigned, unless it is a standard name without support, which the compiler rejects. In a function or a module that uses `context`, a name that the program
 can create in a context while it runs is also found.
 
 The program can handle the failures of the language, such as a slot that does not exist.
@@ -274,8 +271,7 @@ What is missing also ends the program with a message when it runs, but no handle
 receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `print` of an object, a new
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
-`slotNames`, `alias` and `without` of `Range`, `InvertedRange` and `Process`, which do
-not have all their slots here, and `hasSlot` of one of them for a missing slot. So does a wait
+a call of `import` read as a value, and `Network.listenTcp` and `Network.connectTcp`. So does a wait
 for a Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
 other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`, and a factory
 derived from `TextReader` or the other readers and writers. The writes that wait have no limit,
@@ -318,6 +314,9 @@ Standard Library, and with a program that uses files. `make test-native-self LIB
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
 and does the same with a small program. `make test-native-launcher LIBRARY=...` builds the
 distribution of `protos-llvm` and [tests it](tests/launcher/Launcher.sh) without Protos on the PATH.
+`make unicode UNICODE=directory` writes the [tables](src/native/prelude/UnicodeTables.protos) of
+`std:regex/regex` again, from the files of the Unicode database that
+`src/test/resources/unicode/17.0.0` of a copy of `protoslang/protos` has.
 `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
@@ -342,9 +341,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1474 pass, 10 have no support, 3 give another result, and 2 files do not load. Two of those 3
-need `Vector` and `Matrix`, and the other one gives `parallel` a method read from a stream, which has to
-signal `NonParallelValue`. It needs about 500 MB in `target`.
+Without `AREAS`, it runs the whole suite: the 7833 tests of its 431 files pass. It needs about 1 GB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

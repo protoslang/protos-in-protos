@@ -76,6 +76,9 @@ Path.hash: () => {
 }
 Runtime.share(Path)
 Runtime.share(paths)
+// The kinds of the records of the objects that cross as copies. Optional files add theirs.
+crossingKinds: Runtime.newArray(16)
+Runtime.append(crossingKinds, paths)
 pathKernel: {
     componentCount: (path) => {
         record: recordIn(path, paths)
@@ -89,6 +92,11 @@ missing: () => {
     Runtime.support(false, "this operation of files is not supported yet")
     null
 }
+
+// What listens and connects has no support yet.
+Network.listenTcp: missing
+Network.connectTcp: missing
+Runtime.share(Network)
 
 // An open File. `number` is that of the system, or -1 when it is closed.
 files: {}
@@ -251,7 +259,7 @@ filesystemBridge: {
     isPath: (value) => recordIn(value, paths) !== null
     isEntropy: missing
     isWritableFilesystem: missing
-    isFileCapability: missing
+    isFileCapability: (value) => recordIn(value, files) !== null
     supportsPublication: missing
     metadata: missing
     entries: missing
@@ -291,6 +299,72 @@ Process.args: () => {
         index = index + 1
     }
     Runtime.freeze(found)
+}
+// `values` is a Map from each name to a buffer with its value. `isValid` is whether all the
+// names are Strings.
+environments: {}
+Runtime.share(environments)
+environmentOf: (object, name) => {
+    record: recordIn(object, environments)
+    Runtime.require(record !== null, "an Environment was expected")
+    Runtime.require(Runtime.isString(name), "a String was expected")
+    Runtime.require((name != "") && !hasOctet(name, 61) && !hasOctet(name, 0), "this is not the name of a variable")
+    record
+}
+getVariable: (name) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    found: environmentOf(this, name).values.atIfAbsent(name, () => null)
+    if(found === null) { return null }
+    text: textIn(found)
+    Runtime.require(text !== null, "the value of the variable is not a valid String")
+    text
+}
+containsVariable: (name) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    environmentOf(this, name).values.containsKey(name)
+}
+// All the names and values are checked before the block runs. The order is that of the names.
+eachVariable: (block) => {
+    record: recordIn(this, environments)
+    Runtime.require(record !== null, "an Environment was expected")
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.invokable(block)
+    Runtime.require(record.isValid, "the name of a variable is not a valid String")
+    names: Runtime.newArray(record.values.size())
+    texts: Map()
+    record.values.each((name, value) => {
+        text: textIn(value)
+        Runtime.require(text !== null, "the value of a variable is not a valid String")
+        Runtime.append(names, name)
+        texts[name] = text
+    })
+    for(name in sort(names)) { block(name, texts[name]) }
+    this
+}
+Process.environment: () => {
+    requireProcess(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record: environments { values: Map(); isValid: true }
+    index: 0
+    entry: Runtime.environment_entry(0)
+    while(entry !== null) {
+        size: Runtime.octets(entry)
+        // The first octet can only be part of the name.
+        end: 1
+        while((end < size) && (Runtime.octet(entry, end) != 61)) { end = end + 1 }
+        if(end < size) {
+            name: before(entry, end)
+            if(name === null) {
+                record.isValid = false
+            } else {
+                Runtime.require(!record.values.containsKey(name), "a variable of the environment is repeated")
+                record.values[name] = Runtime.part(entry, end + 1, size, 0)
+            }
+        }
+        index = index + 1
+        entry = Runtime.environment_entry(index)
+    }
+    Runtime.freeze(Runtime.attach({ get: getVariable; contains: containsVariable; each: eachVariable }, record))
 }
 Process.setExitCode: (code) => {
     requireProcess(this)

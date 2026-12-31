@@ -213,6 +213,8 @@
 @process = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @text_reader = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @text_writer = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@network = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
+@importer = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @any = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @capture = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @signaler = internal global i64 0
@@ -236,6 +238,7 @@
 @other_roots = internal global ptr null
 @all_arguments = internal global i64 0
 @argument_values = internal global ptr null
+@environ = external global ptr
 @exit_status = internal global i32 0
 @record_name = internal constant i64 0
 @closed_name = internal constant i64 2

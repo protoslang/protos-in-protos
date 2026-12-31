@@ -27,11 +27,22 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 	numeric-equality/ object/ object-structural/ path/ reflection/ $(REGRESSIONS) string/ surface-sugar/ \
 	text-reader/ text-writer/ library/collections/array-parallel- library/io/files/ library/io/paths/
 
+# Native code runs all of them.
+test-conformance-native: AREAS = $(shell cd "$(CONFORMANCE)" && ls -d */)
+
 # Without `deep-recursive-closure-call-stack-capacity`, which overflows the stack of
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+# The IR of a file, with the version of LLVM, which the programs that import `std:runtime` read.
+versioned = { cat $(1); opt --version | awk '/LLVM version/ { \
+	printf "@llvm_version = internal constant [%d x i8] c\"%s\\00\"\n", length($$3) + 1, $$3 }'; }
+
+# Writes the data of the prelude that comes from the directory UNICODE, with files of its database.
+unicode:
+	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos
+
+.PHONY: unicode native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -40,7 +51,7 @@ EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
 native:
 	mkdir -p target/native
 	$(PROTOS) src/NativeMain.protos src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
-	opt -S -passes='default<O2>' $(EXECUTABLE).ll -o $(EXECUTABLE).opt.ll
+	$(call versioned,$(EXECUTABLE).ll) | opt -S -passes='default<O2>' - -o $(EXECUTABLE).opt.ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
 	cc $(EXECUTABLE).o -lgc -lgmp -o $(EXECUTABLE)
 
@@ -74,7 +85,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Contexts Streams)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Contexts Streams Indexing)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -97,7 +108,7 @@ test-native-private-names: $(addprefix test-native-private-name-,Literal Compute
 test-native-private-name-%:
 	@mkdir -p target/native
 	@$(PROTOS) src/NativeMain.protos src/native tests/native/PrivateNames.protos target/native/private-$*.ll tests/native/names/$*
-	@opt -S -passes='default<O2>' target/native/private-$*.ll -o target/native/private-$*.opt.ll
+	@$(call versioned,target/native/private-$*.ll) | opt -S -passes='default<O2>' - -o target/native/private-$*.opt.ll
 	@llc -O2 -relocation-model=pic -filetype=obj target/native/private-$*.opt.ll -o target/native/private-$*.o
 	@cc target/native/private-$*.o -lgc -lgmp -o target/native/private-$*
 	@$(PROTOS) src/Main.protos tests/native/PrivateNames.protos tests/native/names/$* > target/native/private-$*.direct
@@ -156,7 +167,7 @@ test-native-domains:
 	@$(PROTOS) src/NativeMain.protos src/native tests/native/Domains.protos target/native/DomainsOnce.ll
 	@sed 's/^define i32 @main(/define internal i32 @first(/' target/native/DomainsOnce.ll | \
 		cat - tests/native/Domains.ll > target/native/Domains.ll
-	@opt -S -passes='default<O2>' target/native/Domains.ll -o target/native/Domains.opt.ll
+	@$(call versioned,target/native/Domains.ll) | opt -S -passes='default<O2>' - -o target/native/Domains.opt.ll
 	@llc -O2 -relocation-model=pic -filetype=obj target/native/Domains.opt.ll -o target/native/Domains.o
 	@cc target/native/Domains.o -lgc -lgmp -o target/native/Domains
 	@$(PROTOS) tests/native/Domains.protos > target/native/Domains.direct
@@ -195,6 +206,9 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Library
 	@$(MAKE) -s test-native-same-Parser
 	@$(MAKE) -s test-native-same-Buffers
+	@$(MAKE) -s test-native-same-Roots
+	@$(MAKE) -s test-native-same-Vectors
+	@$(MAKE) -s test-native-same-Regexes
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos
@@ -265,7 +279,8 @@ test-conformance:
 # that gives its tests. `make -j8` runs several files at once.
 SUITES = target/native/conformance
 SUITE_FILES = $(shell cd "$(CONFORMANCE)" && { cut -f 1 manifest.tsv; \
-	cut -f 1 actor/manifest.tsv | sed 's|^|actor/|'; cut -f 1 group/manifest.tsv | sed 's|^|group/|'; } | \
+	cut -f 1 actor/manifest.tsv | sed 's|^|actor/|'; cut -f 1 group/manifest.tsv | sed 's|^|group/|'; \
+	cut -f 1 process/manifest.tsv | sed 's|^|process/|'; } | \
 	grep '\.protos$$' | awk -v areas="$(AREAS)" '{ count = split(areas, starts, " "); \
 	for(i = 1; i <= count; i++) if(index($$0, starts[i]) == 1) { print; next } }')
 
@@ -282,16 +297,31 @@ test-conformance-native-files: $(addprefix test-conformance-native-file-,$(SUITE
 		count["passed"], count["unsupported"], count["different"], count["not loaded"] }' \
 		$(patsubst %,$(SUITES)/%/results,$(SUITE_NAMES))
 
+# The program of a file. The tests of `process` run in an Actor, inside a function that gives
+# them their Processes.
+define conformance_program
+	@mkdir -p $(SUITES)/$(1) $(SUITES)/library/suites/$(1)
+	@echo 'this.tests: import("../../conformance/$(subst +,/,$(1)).protos").tests' > $(SUITES)/library/suites/$(1)/module.protos
+	@sed 's|suites/SUITE|suites/$(1)|' tests/conformance/Native.protos > $(SUITES)/$(1)/Main.protos
+endef
+
+define process_program
+	@mkdir -p $(SUITES)/$(1)
+	@cp tests/conformance/Process.protos $(SUITES)/$(1)/Main.protos
+	@cp tests/conformance/ProcessRunner.protos $(SUITES)/$(1)/Runner.protos
+	@{ echo 'testsOf: (process, otherProcess, emptyProcess) => {'; 		cat "$(CONFORMANCE)/$(subst +,/,$(1)).protos"; printf 'tests\n}\n'; } > $(SUITES)/$(1)/Cases.protos
+endef
+
 # A file, with `+` in place of `/`. Each line of `results` has what happened, the test, and
 # the last line that it printed.
 test-conformance-native-file-%:
-	@mkdir -p $(SUITES)/$* $(SUITES)/library/suites/$*
-	@echo 'this.tests: import("../../conformance/$(subst +,/,$*).protos").tests' > $(SUITES)/library/suites/$*/module.protos
-	@sed 's|suites/SUITE|suites/$*|' tests/conformance/Native.protos > $(SUITES)/$*/Main.protos
+	$(if $(filter process+%,$*),$(call process_program,$*),$(call conformance_program,$*))
 	@cd $(SUITES)/$* && if { ../../NativeMain "$(abspath src/native)" Main.protos Main.ll ../library \
 		../library/conformance/$(firstword $(subst +, ,$*))/modules && \
-		opt -S -passes='default<O2>' Main.ll -o Main.opt.ll && \
+		$(call versioned,Main.ll) | opt -S -passes='default<O2>' - -o Main.opt.ll && \
 		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && cc Main.o -lgc -lgmp -o Main && \
+		rm Main.ll Main.opt.ll Main.o && \
+		$(if $(filter process+%,$*),mv Main Process && cp $(abspath tests/conformance/Process.sh) Main &&) \
 		timeout 10 ./Main > names; } > log 2>&1; then \
 		number=0; while IFS= read -r name; do \
 			printed=$$(timeout 10 ./Main $$number 2>&1 < /dev/null | tail -n 1); \

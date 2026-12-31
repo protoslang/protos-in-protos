@@ -121,3 +121,21 @@ check("slice up to a large Integer", kindOf(() => Text.slice("ab", 0, 4611686018
 check("slice from a large Integer", kindOf(() => Text.slice("ab", -100000000000000000000, 1)), "Error")
 check("precedes", Text.precedes("ab", "abc"), true)
 check("the private function", kindOf(() => Text._textRangeFacility), "SlotNotFound")
+
+// ---- Sealed values ----------------------------------------------------------------
+
+Style: import("std:text/style")
+StyledText: import("std:text/styled_text")
+ANSI: import("std:text/ansi")
+red: Style("red")
+check("equal styles", red == Style("red"), true)
+check("a style", Style.recognizes(red), true)
+check("not a style", Style.recognizes({}), false)
+check("a wrong color", kindOf(() => Style("pink")), "Error")
+check("rendered", ANSI.render(StyledText("a", red), true), "\u{1B}[31ma\u{1B}[0m")
+check("a style in parallel", kindOf(() => ((value) => 1).parallel(red)), "Error")
+
+// ---- Without authority ------------------------------------------------------------
+
+check("std:inspect", kindOf(() => import("std:inspect")), "Error")
+check("std:inspect again", kindOf(() => import("std:inspect")), "Error")

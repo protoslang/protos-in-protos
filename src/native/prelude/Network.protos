@@ -1,0 +1,95 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! IP addresses and endpoints. This is a part of the prelude, which `Errors.protos` describes.
+//!
+//! Each one is a frozen object with two slots, whose parent is the prototype. `recognizes`
+//! looks only at that, and sends no message to the value.
+
+// Whether a value is a frozen child of a prototype with two slots.
+hasShape: (value, prototype) => {
+    Runtime.constructs(value) && (Runtime.parent(value) === prototype) && Runtime.isFrozen(value) &&
+        (Runtime.length(Runtime.slotNames(value)) == 2)
+}
+isAddressState: (version, bits) => {
+    Runtime.isInteger(version) && Runtime.isInteger(bits) && ((version == 4) || (version == 6)) &&
+        (bits >= 0) && (Runtime.bit_count(bits) <= if(version == 4) { 32 } else { 128 })
+}
+isIpAddress: (value) => {
+    hasShape(value, ipAddress) && holds(value, "version") && holds(value, "bits") &&
+        isAddressState(value.version, value.bits)
+}
+isPort: (port) => Runtime.isInteger(port) && (1 <= port) && (port <= 65535)
+isIpEndpoint: (value) => {
+    hasShape(value, ipEndpoint) && holds(value, "address") && holds(value, "port") &&
+        isIpAddress(value.address) && isPort(value.port)
+}
+
+ipAddress: {}
+ipAddress.construct: (version, bits) => {
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    Runtime.require(this === ipAddress, "only the prototype creates an IpAddress")
+    Runtime.require(isAddressState(version, bits), "this is not an IP address")
+    address: ipAddress {
+        version: version
+        bits: bits
+    }
+    Runtime.freeze(address)
+}
+ipAddress.recognizes: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(this === ipAddress, "only the prototype recognizes its values")
+    isIpAddress(value)
+}
+Runtime.define(ipAddress, "==", (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(isIpAddress(this), "an IpAddress was expected")
+    isIpAddress(other) && (this.version == other.version) && (this.bits == other.bits)
+})
+ipAddress.hash: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.require(isIpAddress(this), "an IpAddress was expected")
+    this.bits * 31 + this.version
+}
+Runtime.share(ipAddress)
+
+ipEndpoint: {}
+ipEndpoint.construct: (address, port) => {
+    Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+    Runtime.require(this === ipEndpoint, "only the prototype creates an IpEndpoint")
+    Runtime.require(isIpAddress(address), "an IpAddress was expected")
+    Runtime.require(isPort(port), "this is not a port")
+    endpoint: ipEndpoint {
+        address: address
+        port: port
+    }
+    Runtime.freeze(endpoint)
+}
+ipEndpoint.recognizes: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(this === ipEndpoint, "only the prototype recognizes its values")
+    isIpEndpoint(value)
+}
+Runtime.define(ipEndpoint, "==", (other) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.require(isIpEndpoint(this), "an IpEndpoint was expected")
+    isIpEndpoint(other) && (this.address == other.address) && (this.port == other.port)
+})
+ipEndpoint.hash: () => {
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    Runtime.require(isIpEndpoint(this), "an IpEndpoint was expected")
+    this.address.hash() * 31 + this.port
+}
+Runtime.share(ipEndpoint)

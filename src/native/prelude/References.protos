@@ -26,6 +26,16 @@ newReference: (position) => {
 }
 isReference: (value) => recordIn(value, references) !== null
 
+// `import` read as a value has its messages, without support.
+missingImport: () => {
+    Runtime.support(false, "import as a value is not supported yet")
+    null
+}
+import.call: missingImport
+import.resolve: missingImport
+import.isReference: missingImport
+Runtime.share(import)
+
 // The module in a position of the program, whose own file is the first one after the prelude.
 moduleAt: (position) => {
     Runtime.require(position != 0, "the file of this module is not in the program")
