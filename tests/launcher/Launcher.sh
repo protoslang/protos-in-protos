@@ -108,8 +108,8 @@ printf 'print("before")\nb: "a\n' > lexical.protos
 fails "a lexical error" 1 "Syntax error: lexical.protos:2:" lexical.protos
 printf 'print("before")\nimport("./syntax.protos")\n' > imports.protos
 fails "a syntax error of an import" 1 "Syntax error: syntax.protos:2:4: " imports.protos
-printf 'print("before")\nimport("./none.protos")\n' > missing.protos
-fails "a missing import" 1 "import of ./none.protos" missing.protos
+printf 'import("./none.protos")\n' > missing.protos
+fails "a missing import" 1 "Error: there is no module ./none.protos" missing.protos
 printf 'print("before")\nf: print\n' > unsupported.protos
 fails "something without support" 1 "is not supported yet" unsupported.protos
 printf 'fail()\n' > error.protos

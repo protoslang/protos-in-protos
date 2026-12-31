@@ -48,7 +48,7 @@ readText: (path) => {
     source
 }
 
-// An import of a file that cannot be read is rejected.
+// An import of a file that cannot be read signals an Error when it runs.
 read: (owner, path) => {
     if(owner == "native") { return readText(arguments[0] + "/" + path) }
     if(owner == "std") {

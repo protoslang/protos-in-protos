@@ -1,0 +1,116 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The files that the specifiers of `import` name, as `spec/semantics/MODULES.md` defines
+//! them. A file has an owner and a path inside it: `owner` is "program", "std", or
+//! "modules" for a file that a program names without a path, which its reader finds.
+//!
+//! The compilers use this module, and `Modules.protos` puts it in the native programs that
+//! compute names. So it imports nothing.
+
+initializer: "module.protos"
+
+// The parts of a text between the scalars `separator`.
+split: (text, separator) => {
+    parts: []
+    part: ""
+    for(scalar in text) {
+        if(scalar == separator) {
+            parts = [...parts, part]
+            part = ""
+        } else {
+            part = part + scalar
+        }
+    }
+    [...parts, part]
+}
+
+// What comes after `start` in a text that begins with it, or null.
+after: (text, start) => {
+    rest: ""
+    index: 0
+    for(scalar in text) {
+        if(index < start.size()) {
+            if(scalar != start[index]) { return null }
+        } else {
+            rest = rest + scalar
+        }
+        index = index + 1
+    }
+    if(index < start.size()) { null } else { rest }
+}
+
+fileName: (path) => {
+    names: split(path, "/")
+    names[names.size() - 1]
+}
+
+isName: (name) => {
+    (name != "") && (name != ".") && (name != "..") && (split(name, "\\").size() == 1)
+}
+
+withoutLast: (names) => {
+    kept: []
+    for(index, 0, names.size() - 1) { kept = [...kept, names[index]] }
+    kept
+}
+
+// The path of `specifier` from the directory of the file `path`, or null when it is not
+// one or leaves the owner.
+relativePath: (path, specifier) => {
+    names: withoutLast(split(path, "/"))
+    steps: split(specifier, "/")
+    for(index, 0, steps.size()) {
+        step: steps[index]
+        if(step == "..") {
+            if(names.size() == 0) { return null }
+            names = withoutLast(names)
+        } else {
+            // `.` is only the first step.
+            if((index > 0) || (step != ".")) {
+                if(!isName(step)) { return null }
+                names = [...names, step]
+            }
+        }
+    }
+    found: names[0]
+    for(index, 1, names.size()) { found = found + "/" + names[index] }
+    found
+}
+
+/// Whether `specifier` is the path of a file from the one that imports it. Whether that file
+/// exists is known only when it is loaded.
+isPath: (specifier) => {
+    (after(specifier, "./") !== null) || (after(specifier, "../") !== null)
+}
+
+/// Answers the owner and the path of the file that `specifier` names in the file `path` of
+/// `owner`, or null when it cannot name any.
+resolve: (owner, path, specifier) => {
+    library: after(specifier, "std:")
+    if(library !== null) {
+        for(name in split(library, "/")) { if(!isName(name)) { return null } }
+        return ["std", library + "/" + initializer]
+    }
+    if(isPath(specifier)) {
+        ends: split(specifier, ".")
+        if(ends[ends.size() - 1] != "protos") { return null }
+        found: relativePath(path, specifier)
+        if((found === null) || (fileName(found) == initializer)) { return null }
+        return [owner, found]
+    }
+    if((after(specifier, ".") !== null) || !isName(specifier)) { return null }
+    ["modules", specifier + ".protos"]
+}

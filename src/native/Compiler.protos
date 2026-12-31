@@ -52,7 +52,7 @@ Arrays: import("std:collections/array")
 Text: import("std:text")
 Parser: import("std:source/parser")
 Canonicalizer: import("../frontend/Canonicalizer.protos")
-Specifiers: import("../frontend/Specifiers.protos")
+Specifiers: import("./prelude/Specifiers.protos")
 Variables: import("../frontend/Variables.protos")
 
 /// Signaled for a program that cannot be compiled to native code yet. `what` is what
@@ -67,7 +67,7 @@ unsupported: (reason) => {
 // The modules: the prelude, the program, and the files that they import. Each one has:
 //
 //     number    its position here
-//     owner     "program" or "std"
+//     owner     "program", "std", "modules" or "native"
 //     path      its file inside the owner
 //     body      its code
 //     names     the names of its variables, with their positions
@@ -235,9 +235,10 @@ treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source).root)
 
 // ---- Modules -----------------------------------------------------------------
 
-// The variables that some modules of the Standard Library find, and remove, with those of the
-// prelude that have their values.
+// The variables that some modules of the Standard Library find, and remove, and those of
+// `resolverPath`, with those of the prelude that have their values.
 facilities: %{
+    "prelude/Modules.protos": %{ "_newReference": "newReference" }
     "text/module.protos": %{
         "_textRangeFacility": "textRanges"
         "_textFractionKernel": "fractionKernel"
@@ -253,7 +254,7 @@ facilities: %{
 granted: %{ "process": "process"; "hostPaths": "hostPaths" }
 
 facilitiesOf: (module) => {
-    if(module.owner == "std") { return facilities.atIfAbsent(module.path, () => %{}) }
+    if((module.owner == "std") || (module.owner == "native")) { return facilities.atIfAbsent(module.path, () => %{}) }
     if((module.owner == "program") && !module.repeats) { granted } else { %{} }
 }
 
@@ -305,18 +306,23 @@ load: (owner, path) => {
 
 isLookup: (node, name) => (node.kind == "Lookup") && (node.name == name)
 
-// The String that `node` gives to `import`, `import.resolve` or `Actor.spawn`, or null.
-specifierOf: (node) => {
+// Whether `node` is a use of `import`, `import.resolve` or `Actor.spawn`, which name a module.
+namesModule: (node) => {
     imports: (node.kind == "Call") && isLookup(node.target, "import") && (node.arguments.size() == 1)
     resolves: (node.kind == "Send") && (node.name == "resolve") && isLookup(node.receiver, "import") &&
         (node.arguments.size() == 1)
     spawns: (node.kind == "Send") && (node.name == "spawn") && isLookup(node.receiver, "Actor")
-    if(imports || resolves || spawns) { literalIn(node, 0) } else { null }
+    imports || resolves || spawns
 }
+
+// The String that is written there, or null.
+specifierOf: (node) => if(namesModule(node)) { literalIn(node, 0) } else { null }
+
+placeOf: (specifier) => Specifiers.resolve(module.owner, module.path, specifier)
 
 // The module that `specifier` names in the current one, or null.
 importedAs: (specifier) => {
-    place: Specifiers.resolve(module.owner, module.path, specifier)
+    place: placeOf(specifier)
     if(place === null) { null } else { load(place[0], place[1]) }
 }
 
@@ -329,11 +335,30 @@ recordOf: (module) => numbered("@module", module.number)
 // The type of what a domain has for a module.
 stateOf: (module) => numbered("%State", module.number)
 
-// The module that a written specifier names.
-moduleNamed: (specifier) => {
-    imported: importedAs(specifier)
-    if(imported === null) { unsupported("import of " + specifier) }
-    imported
+noModule: (specifier) => failure("there is no module " + specifier)
+
+// The file of the module that finds the others by the names that a program computes. It is
+// in the program only when the program computes one.
+resolverPath: "prelude/Modules.protos"
+
+// Sends a message to that module, with the position of the current one and a word.
+askResolver: (name, word) => {
+    resolver: continueWith(result("call i64 @import(ptr " + recordOf(load("native", resolverPath)) + ")"))
+    compileSend(resolver, name, argumentsOf([integerWord(module.number), word]))
+}
+
+isString: (word) => result("call i1 @is_string(i64 " + word + ")")
+
+// The resolved reference that a computed String names, or any other value itself.
+resolved: (word) => choose(isString(word), "i64", () => askResolver("resolveName", word), () => word)
+
+// The owner and the path of each module, in an Array.
+compilePlaces: () => {
+    nodes: []
+    for(known in modules) {
+        nodes = [...nodes, Canonicalizer.literal(known.owner), Canonicalizer.literal(known.path)]
+    }
+    compileArray(nodes)
 }
 
 // Calls a function of the prelude, which is in one of its variables.
@@ -344,8 +369,12 @@ callPrelude: (name, words) => {
 
 compileImport: (node) => {
     specifier: specifierOf(node)
-    if(specifier === null) { return callPrelude("importValue", [importArgument(node)]) }
-    imported: moduleNamed(specifier)
+    if(specifier === null) { return callPrelude("importValue", [resolved(importArgument(node))]) }
+    imported: importedAs(specifier)
+    if(imported === null) {
+        check("false", noModule(specifier))
+        return nullWord
+    }
     // Only the Actor of the program can have the module of the program.
     if(imported === entry) { return callPrelude("moduleAt", [integerWord(imported.number)]) }
     continueWith(result("call i64 @import(ptr " + recordOf(imported) + ")"))
@@ -362,15 +391,50 @@ importArgument: (node) => {
 compileImporter: (node) => {
     if(node.name == "resolve") {
         specifier: specifierOf(node)
-        if(specifier !== null) { return compileReference(specifier) }
-        return callPrelude("resolveValue", [importArgument(node)])
+        if(specifier !== null) {
+            requireName(specifier)
+            return compileReference(specifier)
+        }
+        word: importArgument(node)
+        check(isString(word), failure("a String was expected"))
+        return askResolver("resolveName", word)
     }
     if(node.name != "isReference") { unsupported("the message " + node.name + " of import") }
     callPrelude("isReference", [importArgument(node)])
 }
 
-// A new resolved reference to the module that a written specifier names.
-compileReference: (specifier) => callPrelude("newReference", [integerWord(moduleNamed(specifier).number)])
+// Continues only when a written specifier can name a module. The path of a file can, also
+// without the file.
+requireName: (specifier) => {
+    isRight: (importedAs(specifier) !== null) || (Specifiers.isPath(specifier) && (placeOf(specifier) !== null))
+    if(!isRight) { check("false", noModule(specifier)) }
+}
+
+// A new resolved reference to the module that a written specifier names. Without the module,
+// its position is 0.
+compileReference: (specifier) => {
+    imported: importedAs(specifier)
+    callPrelude("newReference", [integerWord(if(imported === null) { 0 } else { imported.number })])
+}
+
+// The specifier is resolved after all the arguments run.
+compileSpawn: (node) => {
+    written: specifierOf(node)
+    receiver: compileNode(node.receiver)
+    given: null
+    if(written !== null) {
+        given = compileArguments([{ kind: "Reference"; specifier: written }, ...Arrays.drop(node.arguments, 1)])
+        requireName(written)
+    } else {
+        given = compileArguments(node.arguments)
+        if(given.words === null) {
+            askResolver("resolveFirst", given.array)
+        } else {
+            if(given.words.size() > 0) { given.words = [resolved(given.words[0]), ...Arrays.drop(given.words, 1)] }
+        }
+    }
+    compileSend(receiver, "spawn", given)
+}
 
 // ---- Survey ----------------------------------------------------------------
 
@@ -499,6 +563,7 @@ addSlotName: (name) => {
 survey: (node) => {
     specifier: specifierOf(node)
     if(specifier !== null) { importedAs(specifier) }
+    if(namesModule(node) && (specifier === null)) { load("native", resolverPath) }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
     if((node.kind == "Create") && isControl(node.name)) { addSlotName(node.name) }
@@ -759,7 +824,7 @@ moduleText: () => {
 failureText: (name, reason) => {
     type: "[" + Text.decimal(Encoding.UTF8.encode(reason.text).size() + 1) + " x i8]"
     name + " = private constant { %Failure, " + type + " } { %Failure { i64 " + reason.category + " }, " +
-        type + " c\"" + reason.text + "\\00\" }"
+        type + " c\"" + quoted(Encoding.UTF8.encode(reason.text)) + "\\00\" }"
 }
 
 // A function with which the runtime calls the Closure of the prelude in the global `place`.
@@ -872,15 +937,24 @@ stringText: (name, text) => {
     size: Text.decimal(octets.size())
     sizes: "i64 " + size + ", i64 " + Text.decimal(text.size())
     type: "[" + size + " x i8]"
-    // The octet of `\` and two digits for each one.
+    name + " = private constant { %String, " + type + " } { %String { ptr @string_map, " + sizes + " }, " +
+        type + " c\"" + quoted(octets) + "\" }"
+}
+
+// Some octets as LLVM writes them: those of ASCII that can be seen, and `\` and two digits for
+// any other one, `"` and `\`.
+quoted: (octets) => {
     written: Encoding.UTF8.encode("")
     for(octet in octets) {
-        written.add(92)
-        written.add(digits[octet.div(16)])
-        written.add(digits[octet % 16])
+        if((octet >= 32) && (octet < 127) && (octet != 34) && (octet != 92)) {
+            written.add(octet)
+        } else {
+            written.add(92)
+            written.add(digits[octet.div(16)])
+            written.add(digits[octet % 16])
+        }
     }
-    name + " = private constant { %String, " + type + " } { %String { ptr @string_map, " + sizes + " }, " +
-        type + " c\"" + Encoding.UTF8.decode(written) + "\" }"
+    Encoding.UTF8.decode(written)
 }
 
 digits: Encoding.UTF8.encode("0123456789ABCDEF")
@@ -2708,7 +2782,10 @@ rules["Sequence"] = (node) => {
     word
 }
 
-rules["Lookup"] = (node) => readPlaces(readablePlaces(node.name), node.name)
+rules["Lookup"] = (node) => {
+    if((module.owner == "native") && (node.name == "_places")) { return compilePlaces() }
+    readPlaces(readablePlaces(node.name), node.name)
+}
 
 rules["This"] = (node) => current.receiver
 
@@ -2914,11 +2991,7 @@ rules["Send"] = (node) => {
         return compilePrimitive(node)
     }
     if(isStandardName(node.receiver, "import")) { return compileImporter(node) }
-    if((name == "spawn") && isStandardName(node.receiver, "Actor") && (specifierOf(node) !== null)) {
-        reference: { kind: "Reference"; specifier: specifierOf(node) }
-        given: [reference, ...Arrays.drop(node.arguments, 1)]
-        return compileSend(compileNode(node.receiver), name, compileArguments(given))
-    }
+    if((name == "spawn") && isStandardName(node.receiver, "Actor")) { return compileSpawn(node) }
     if(needsDispatch(name) && !hasStandardControl(node) &&
         (((name == "not") && (node.arguments.size() == 0)) || hasWrittenBlocks(node))) {
         return guardedControl(node)

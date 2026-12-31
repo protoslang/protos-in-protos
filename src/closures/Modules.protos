@@ -27,7 +27,7 @@
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
-Specifiers: import("../frontend/Specifiers.protos")
+Specifiers: import("../native/prelude/Specifiers.protos")
 Objects: import("./Objects.protos")
 
 /// The modules of one run of a program. `readSource(owner, path)` answers the

@@ -1,0 +1,103 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Modules with names that are computed while the program runs, and those that do not exist.
+
+fails: (body) => Error.handle(() => { body(); "it did not fail" }, (error) => "failed")
+pathOf: (name) => "./modules/" + name + ".protos"
+
+// The names that are written, also in code that does not run, say which modules can be found.
+Log: import("./modules/Log.protos")
+Finder: import("./modules/inner/Finder.protos")
+written: () => {
+    import("./modules/Lazy.protos")
+    import("./modules/Failing.protos")
+    import("./modules/Workers.protos")
+}
+
+// The same module as the one of the equal written name, which runs once.
+print(import(pathOf("Log")) === Log)
+print(import("./modules/../" + "modules/Log.protos") === Log)
+print(Log.attempts)
+// This module fails only the first time that it runs.
+print(fails(() => import(pathOf("Failing"))))
+print(import(pathOf("Failing")).finished)
+print(import(pathOf("Failing")) === import("./modules/Failing.protos"))
+print(Log.attempts)
+Lazy: import(pathOf("Lazy"))
+print(import(pathOf("Lazy")) === Lazy)
+print(Log.attempts)
+
+// A name belongs to the module that uses it.
+print(Finder.find("../Log.protos") === Log)
+print(Finder.find("./Finder.protos") === Finder)
+print(Finder.find("../../ModuleNames.protos") === this)
+print(fails(() => Finder.find(pathOf("Log"))))
+print(import(Finder.refer("../Log.protos")) === Log)
+
+// References.
+reference: import.resolve(pathOf("Log"))
+print(import.isReference(reference))
+print(reference === import.resolve(pathOf("Log")))
+print(import(reference) === Log)
+
+// Actors.
+workers: pathOf("Workers")
+first: Actor.spawn(workers, "counter", 10)
+print(first.request("add", 1).value())
+print(first.request("runs").value())
+given: [workers, "counter", 20]
+print(Actor.spawn(...given).request("read").value())
+print(given[0])
+print(Actor.spawn(workers, ...["counter", 25]).request("read").value())
+print(Finder.spawn("../Workers.protos").request("read").value())
+finder: Actor.spawn("./modules/inner/" + "Finder.protos", "finder")
+print(finder.request("isSame", "../Log.protos").value())
+print(finder.request("attempts", "../Log.protos").value())
+print(finder.request("spawn", "../Workers.protos").value().request("read").value())
+
+// What is not a String nor a reference, or cannot be a name.
+text: pathOf("Log")
+child: text {}
+for(value in [null, true, 5, [], {}, child]) {
+    print(fails(() => import(value)))
+    print(fails(() => import.resolve(value)))
+    print(fails(() => Actor.spawn(value, "counter", 1)))
+}
+print(fails(() => import.resolve(reference)))
+for(name in ["", ".", "a", "./modules/Log", "./modules/module.protos", "../Outside.protos", "std:", "std:missing"]) {
+    print(fails(() => import(name)))
+    print(fails(() => import.resolve(name)))
+    print(fails(() => Actor.spawn(name, "counter", 1)))
+}
+print(fails(() => import("std:missing")))
+print(fails(() => import.resolve("std:missing")))
+count: 0
+next: () => { count = count + 1; "counter" }
+print(fails(() => Actor.spawn("std:missing", next())))
+print(fails(() => Actor.spawn("std:" + "missing", next())))
+print(count)
+
+// A path can be right without a file. Then loading the module fails.
+none: pathOf("None")
+print(fails(() => import(none)))
+print(fails(() => import("./modules/None.protos")))
+for(absent in [import.resolve(none), import.resolve("./modules/None.protos")]) {
+    print(import.isReference(absent))
+    print(fails(() => import(absent)))
+}
+for(actor in [Actor.spawn(none, "counter", 1), Actor.spawn("./modules/None.protos", "counter", 1)]) {
+    print(actor.termination().value() === actor)
+}

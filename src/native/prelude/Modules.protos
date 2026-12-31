@@ -1,0 +1,40 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Finds the modules that a native program names with a String that it computes. Only the
+//! programs that do it have this module, which is not a part of the prelude. A name can be
+//! that of any module that the compiler put in the program.
+
+Specifiers: import("./Specifiers.protos")
+
+// The owner and the path of each module of the program, by its position.
+places: _places
+
+// The resolved reference to the module that `name` names in the module at `origin`. The
+// position 0 is for the path of a file that is not in the program.
+resolveName: (origin, name) => {
+    place: Specifiers.resolve(places[origin * 2], places[origin * 2 + 1], name)
+    if(place === null) { return _newReference(null) }
+    for(index, 0, places.size().div(2)) {
+        if((places[index * 2] == place[0]) && (places[index * 2 + 1] == place[1])) { return _newReference(index) }
+    }
+    _newReference(if(Specifiers.isPath(name)) { 0 } else { null })
+}
+
+// The same for the first one of some arguments, when it is a String.
+resolveFirst: (origin, given) => {
+    if((given.size() > 0) && String.recognizes(given[0])) { given[0] = resolveName(origin, given[0]) }
+    given
+}

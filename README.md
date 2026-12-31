@@ -24,7 +24,9 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 - [Canonicalizer](src/frontend/Canonicalizer.protos) simplifies the written tree.
 - [Variables](src/frontend/Variables.protos) finds the variables of each function, to give
   them fixed positions.
-- [Specifiers](src/frontend/Specifiers.protos) finds the file that an `import` names.
+
+Both backends use [Specifiers](src/native/prelude/Specifiers.protos), which finds the file that an `import`
+names.
 
 [closures](src/closures) is the backend that turns the tree into closures of Protos:
 
@@ -61,7 +63,9 @@ programs that run without Protos.
 and its memory. [prelude](src/native/prelude) has the methods of Arrays,
 Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, `parallel`, Paths and files,
 written in Protos and compiled with the program. The compiler reads the files of both each time it
-runs, so its executable needs them too.
+runs, so its executable needs them too. Two files there are not in every program:
+[Modules](src/native/prelude/Modules.protos) and Specifiers find the modules by the names that a
+program computes, and only those programs have them.
 
 What a program changes while it runs belongs to a domain: its modules, the maps of its objects
 and the places where its code remembers slots. The code, its constants and the frozen objects
@@ -142,7 +146,8 @@ To install another version, remove `~/.local/lib/protos-llvm` first.
     make native PROGRAM=program.protos [LIBRARY=/path/to/protos/lib]
     target/native/program [argument...]
 
-`LIBRARY` is only for programs that import the Standard Library.
+`LIBRARY` is only for programs that import the Standard Library. Without it, those imports signal
+an Error when they run.
 
 It needs `opt` and `llc`, of LLVM, `cc`, the Boehm collector, `libgc`, which manages the
 memory of the program, and GMP, `libgmp`, for its large Integers and its Fractions, both with their development
@@ -207,7 +212,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - Closures anywhere, with the variables that they capture and slots of their own.
 - `^` and `return` in any function, also from the Closures inside it.
 - `import("./file.protos")` of the program's own files, also with cycles. All of them are in
-  the executable, and each one runs in its first `import`. A module is an object: its variables
+  the executable, and each one runs in its first `import`. The name can be computed while the
+  program runs, also for `import.resolve` and `Actor.spawn`, as [below](#computed-names). A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
 - `import` of `std:collections/array`, with its parallel functions, and of `std:text`,
   without `integer` and, for Strings with a different scalar, `precedes`, and of
@@ -220,8 +226,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   The `^` of a copied Closure that is not called as a method ends the whole computation.
 - `Actor.spawn`, `Actor.current` and `Actor.group`, with `send`, `request`, `stop` and `termination`,
   and `cancel` and `retry` of what `send` answers. `import.resolve` and `import.isReference`, and
-  `import` and `Actor.spawn` of a resolved reference. The specifiers have to be written in the
-  program. An Actor cannot run the file of the program, nor can the Actor of the program stop.
+  `import` and `Actor.spawn` of a resolved reference. A String for `spawn` needs the name `Actor`
+  before it: `A: Actor; A.spawn("./file.protos", "name")` ends the program with a message. An Actor cannot run the file of the program, nor can the Actor of the program stop.
 - `process.args()` and `process.setExitCode(status)`.
 - `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
@@ -243,7 +249,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
+the library works only as far as its functions do. `sqrt` of `std:math/math`,
 a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
 other standard messages, such as `reverse`, are missing. The program must create, somewhere, a slot with each name that
@@ -268,6 +274,23 @@ so `IOCapacityExhausted` is missing. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB
 of addresses, and uses memory only as it grows. It exists since the Task starts to run, and up to
 16 stacks of Tasks that ended are kept for others.
+
+#### Computed names
+
+    names: ["./shapes/Circle.protos", "./shapes/Square.protos"]
+    shapes: () => [import("./shapes/Circle.protos"), import("./shapes/Square.protos")]
+    shape: import(names[0])
+
+An executable has the modules whose names are written in the program, or in what it imports, in an
+`import`, `import.resolve` or `Actor.spawn`, even where that code never runs, as `shapes` here. A computed
+name finds any of them, from the directory of the file that uses it. For any other file, also one that
+exists when the program runs, there is an Error that the program can handle. A written name whose
+file cannot be read does the same when it runs, and does not stop the compilation. But the compiler
+still rejects a program that uses a slot of that module when nothing else creates one with its name.
+
+As in Protos, `import.resolve` of the path of a file does not look for the file: `import` of that
+reference fails, and an Actor of it ends when it starts. The executable of a program with computed
+names contains the paths of its modules, relative to the program.
 
 ## Development
 
@@ -308,8 +331,9 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1399 pass, 80 have no support, 2 give another result, because they need `Vector` and
-`Matrix`, and 2 files do not load. It needs about 500 MB in `target`.
+Now 1474 pass, 10 have no support, 3 give another result, and 2 files do not load. Two of those 3
+need `Vector` and `Matrix`, and the other one gives `parallel` a method read from a stream, which has to
+signal `NonParallelValue`. It needs about 500 MB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

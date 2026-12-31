@@ -20,27 +20,28 @@
 
 references: {}
 Runtime.share(references)
-newReference: (position) => Runtime.freeze(Runtime.attach({}, references { module: position }))
+// The position is null for a name that no module can have, and 0 for a file that is not in
+// the program.
+newReference: (position) => {
+    Runtime.require(position !== null, "there is no module with this name")
+    Runtime.freeze(Runtime.attach({}, references { module: position }))
+}
 isReference: (value) => recordIn(value, references) !== null
 
 // The module in a position of the program, whose own file is the first one after the prelude.
 moduleAt: (position) => {
+    Runtime.require(position != 0, "the file of this module is not in the program")
     Runtime.support(
         (position != 1) || (Runtime.task().actor === programActor),
         "the module of the program in another Actor is not supported yet"
     )
     Runtime.import_module(position)
 }
-// What `import` does with a value that is not written.
+// What `import` does with a value that is not written. The compiler resolves a String before.
 importValue: (value) => {
-    Runtime.support(!Runtime.isString(value), "import of a computed name is not supported yet")
     reference: recordIn(value, references)
     Runtime.require(reference !== null, "a String or a resolved reference was expected")
     moduleAt(reference.module)
-}
-resolveValue: (value) => {
-    Runtime.support(!Runtime.isString(value), "import of a computed name is not supported yet")
-    Runtime.require(false, "a String was expected")
 }
 
 // ---- Actors
@@ -387,7 +388,7 @@ complete: (actor) => {
 
 Actor.spawn: (source, name, ...given) => {
     Runtime.require(Runtime.count() >= 2, "the number of arguments is wrong")
-    Runtime.support(!Runtime.isString(source), "an Actor of a computed name is not supported yet")
+    Runtime.support(!Runtime.isString(source), "a String for Actor.spawn through another name is not supported yet")
     reference: recordIn(source, references)
     Runtime.require(reference !== null, "a String or a resolved reference was expected")
     Runtime.require(Runtime.isString(name), "a String was expected")

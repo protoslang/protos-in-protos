@@ -21,7 +21,7 @@ Assertions: import("std:test/assertions")
 Files: import("std:io/files")
 Text: import("std:text")
 Native: import("../../src/native/Compiler.protos")
-Specifiers: import("../../src/frontend/Specifiers.protos")
+Specifiers: import("../../src/native/prelude/Specifiers.protos")
 Closures: import("../../src/closures/Compiler.protos")
 
 // The directory `src/native`, which `--fixtures` gives to each test.
@@ -126,13 +126,22 @@ tests: [
         })
         Assertions.require(Text.indexOf(text, "the name _facility is not supported yet") !== null)
     }),
+    Test("compiles the names of modules that do not exist", () => {
+        for(name in ["std:text", "./a.protos", "../a.protos", "a"]) {
+            text: compile(%{ "program.protos": "import(\"" + name + "\")" })
+            Assertions.require(Text.indexOf(text, "there is no module " + name + "\\00") !== null)
+        }
+    }),
+    Test("finds modules by computed names only in the programs that have them", () => {
+        for(source in ["import(\"./a.protos\")", "Actor.spawn(\"./a.protos\", \"x\")", "import.resolve(\"./b.protos\")"]) {
+            text: compile(%{ "program.protos": source; "a.protos": "x: 1" })
+            Assertions.require(Text.indexOf(text, "prelude/Modules.protos") === null)
+        }
+        text: compile(%{ "program.protos": "f: (name) => import(name); import(\"./a.protos\")"; "a.protos": "x: 1" })
+        Assertions.require(Text.indexOf(text, "prelude/Modules.protos") !== null)
+        Assertions.require(Text.indexOf(text, "c\"a.protos\"") !== null)
+    }),
     Test("rejects imports without support", () => {
-        rejects("import(\"std:text\")", "import of std:text")
-        rejects("import(\"./a.protos\")", "import of ./a.protos")
-        rejects("import(\"../a.protos\")", "import of ../a.protos")
-        rejects("import(\"a\")", "import of a")
-        rejects("import.resolve(\"./a.protos\")", "import of ./a.protos")
-        rejects("Actor.spawn(\"./a.protos\", \"a\")", "import of ./a.protos")
         rejects("import(1, 2)", "these arguments for import")
         rejects("import.other(1)", "the message other of import")
         rejects("f: import", "the name import")
@@ -140,7 +149,6 @@ tests: [
     Test("rejects imported files without support", () => {
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "f: import" }, "the name import")
         rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "print(1)" }, "the name print")
-        rejectsFiles(%{ "program.protos": "import(\"./a.protos\")"; "a.protos": "import(\"./b.protos\")" }, "import of ./b.protos")
         error: Assertions.signals(Native.Unsupported, () => Native.compile("module.protos", (owner, path) => ""))
         Assertions.require(error.what == "a module.protos")
     }),
