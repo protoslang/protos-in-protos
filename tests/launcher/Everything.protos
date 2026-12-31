@@ -1,0 +1,43 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Uses what the launcher has to give to a program: its arguments, the standard streams, the
+//! directory where it was called, imports and the exit status. It writes `written.txt`.
+
+Arrays: import("std:collections/array")
+HostFiles: import("std:io/host_files")
+Text: import("std:text")
+Greeting: import("./parts/Greeting.protos")
+
+arguments: process.args()
+print(arguments.size())
+for(argument in arguments) { print(argument) }
+print(Greeting.greet(Text.join(arguments, "|")))
+
+reader: TextReader(process.stdin(), Encoding.UTF8)
+errors: TextWriter(process.stderr(), Encoding.UTF8)
+line: reader.readLine().value()
+while(line !== null) {
+    errors.writeLine(line).value()
+    line = reader.readLine().value()
+}
+
+HostFiles.writeText(hostPaths, "written.txt", "ñ €", Encoding.UTF8).value()
+print(HostFiles.readText(hostPaths, "written.txt", Encoding.UTF8).value())
+
+squares: Future.all(...Arrays.map([1, 2, 3], (number) => (() => number * number).future()))
+for(square in squares.value()) { print(square) }
+
+process.setExitCode(7)

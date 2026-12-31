@@ -9,7 +9,8 @@ implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
 > modules of the Standard Library, with Actors, and with files and standard streams.
-> Network, external processes, clocks and entropy are missing. To use Protos, go to
+> Network, external processes, clocks and entropy are missing. The experimental command
+> [`protos-llvm`](#the-protos-llvm-command) runs a program as native code. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
 
 ## Design
@@ -92,6 +93,44 @@ defines the language. This repository has no specification of its own.
 `library` is the directory of the Standard Library, for programs that import it.
 A distribution of Protos has it in `protos/lib`. A program that receives arguments
 needs it.
+
+### The `protos-llvm` command
+
+`protos-llvm` compiles a program to native code and runs it. It is experimental, and needs neither
+Protos nor Java:
+
+    protos-llvm examples/helloworld.protos
+
+It has no other form than `protos-llvm file.protos [argument...]`. All that comes after the file is
+for the program, which has the permissions of any executable: there are no options to limit
+them. It runs in the directory of the caller, with its standard streams, and its exit status is that of the
+program. When the program cannot be compiled, nothing of it runs, the reason is in the standard error
+and the status is 1. A wrong use of the command gives 2.
+
+It needs Linux on x86-64 with `/proc`, and on the PATH `opt` and `llc`, of LLVM, and `cc`. It also
+needs `libgc` and `libgmp`, with their development files, as [below](#native-code), where the part
+of Protos that works is too. Some systems have the tools of LLVM in a directory such as
+`/usr/lib/llvm-20/bin`, which has to be on the PATH. Every run compiles the program again, in a new
+directory of `TMPDIR`, or of `/tmp`, where executables have to be allowed. It is removed before the
+program starts.
+
+To build it, Protos is necessary once. `LIBRARY` is the directory `protos/lib` of its distribution:
+
+    make distribution LIBRARY=/path/to/protos/lib
+
+After that, `bin/protos-llvm` of this repository works, and so does `bin/protos`, a link to it.
+The directory `target/protos-llvm` that results is complete and can be moved. To install it for
+one user, when `~/.local/bin` is on the PATH:
+
+    mkdir -p ~/.local/lib ~/.local/bin
+    cp -R target/protos-llvm ~/.local/lib/protos-llvm
+    ln -s ~/.local/lib/protos-llvm/bin/protos-llvm ~/.local/bin/protos-llvm
+
+Its `bin` has the same link. With that directory first on the PATH, `protos
+file.protos` runs native code. It hides the `protos` of another distribution, which has more
+options and is the one that `make` needs here.
+
+To install another version, remove `~/.local/lib/protos-llvm` first.
 
 ### Native code
 
@@ -235,7 +274,9 @@ streams, or run in two domains of the same process. When all pass, its last line
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
-and does the same with a small program. `make benchmark-native` measures `fib` as
+and does the same with a small program. `make test-native-launcher LIBRARY=...` builds the
+distribution of `protos-llvm` and [tests it](tests/launcher/Launcher.sh) without Protos on the PATH.
+`make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos`, `Futures.protos` and `Parallel.protos` measure what

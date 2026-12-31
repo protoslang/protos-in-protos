@@ -1,0 +1,67 @@
+#!/bin/sh
+# THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+# ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+# DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+# OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+# ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+# READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+# IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+# "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+# LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+# OBTAINED AT THE FOLLOWING WEB SITE:
+# https://github.com/protoslang/protos-in-protos
+#
+# Software distributed under the License is distributed on an "AS IS" basis,
+# WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+# the specific language governing rights and limitations under the License.
+
+# Compiles a Protos program to native code and runs it. `make distribution` puts this file
+# with the compiler and what it reads.
+
+usage='usage: protos-llvm file.protos [argument...]'
+
+# A failure before the program runs, with its message and its status.
+fail() {
+	printf 'protos-llvm: %s\n' "$1" >&2
+	exit "$2"
+}
+
+[ $# -gt 0 ] || fail "$usage" 2
+case $1 in
+	--help) printf '%s\n' "$usage"; exit 0 ;;
+	-*) fail "unknown option: $1" 2 ;;
+esac
+[ -f "$1" ] && [ -r "$1" ] || fail "cannot read $1" 1
+
+root=$(dirname -- "$(dirname -- "$(readlink -f -- "$0")")")
+# In the sources, the distribution is where `make distribution` leaves it.
+[ -e "$root/libexec" ] || root=$root/target/protos-llvm
+for resource in libexec/protos-llvm native/runtime native/prelude protos/lib; do
+	[ -e "$root/$resource" ] || fail "the installation is not complete: $root/$resource is missing" 1
+done
+for tool in opt llc cc; do
+	command -v "$tool" > /dev/null || fail "cannot find $tool, which has to be on the PATH" 1
+done
+
+work=
+trap 'rm -rf "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+work=$(mktemp -d) || fail 'cannot create a temporary directory' 1
+
+# The compiler says why it fails. The standard input and output are only for the program.
+"$root/libexec/protos-llvm" "$root/native" "$1" "$work/program.ll" "$root/protos/lib" < /dev/null >&2 || exit 1
+{
+	opt -S -passes='default<O2>' "$work/program.ll" -o "$work/program.opt.ll" &&
+	llc -O2 -relocation-model=pic -filetype=obj "$work/program.opt.ll" -o "$work/program.o" &&
+	cc "$work/program.o" -lgc -lgmp -o "$work/program"
+} < /dev/null >&2 || fail "cannot build the executable of $1" 1
+shift
+
+# The program takes the place of this process, so signals, streams and the status are its own.
+# Nothing can clean up after it, so its files are removed before, and it runs from an open one.
+exec 3< "$work/program"
+rm -rf "$work"
+trap - EXIT HUP INT TERM
+exec /proc/self/fd/3 "$@"

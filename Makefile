@@ -31,7 +31,7 @@ AREAS ?= actor/ boolean/ bytes/ call/ collections/ control/ core-surface/ encodi
 # the host and ends the whole run.
 REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- receiver- super-)
 
-.PHONY: native test test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -43,6 +43,24 @@ native:
 	opt -S -passes='default<O2>' $(EXECUTABLE).ll -o $(EXECUTABLE).opt.ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
 	cc $(EXECUTABLE).o -lgc -lgmp -o $(EXECUTABLE)
+
+# A directory with the command `protos-llvm` and all its files, which can be moved. The license
+# of the Standard Library is that of the distribution, or of the sources, that has LIBRARY.
+DISTRIBUTION = target/protos-llvm
+
+distribution:
+	@test -d "$(LIBRARY)/source/parser" || { echo "LIBRARY has to be the directory protos/lib of a distribution of Protos"; exit 1; }
+	$(MAKE) native PROGRAM=src/NativeMain.protos
+	rm -rf $(DISTRIBUTION)
+	mkdir -p $(DISTRIBUTION)/bin $(DISTRIBUTION)/libexec $(DISTRIBUTION)/native $(DISTRIBUTION)/protos
+	install -m 755 bin/protos-llvm $(DISTRIBUTION)/bin/protos-llvm
+	ln -s protos-llvm $(DISTRIBUTION)/bin/protos
+	install -m 755 target/native/NativeMain $(DISTRIBUTION)/libexec/protos-llvm
+	cp -R src/native/runtime src/native/prelude $(DISTRIBUTION)/native
+	cp LICENSE.TXT README.md $(DISTRIBUTION)
+	cp -R "$(LIBRARY)" $(DISTRIBUTION)/protos/lib
+	cp "$(LIBRARY)/../../LICENSE.TXT" $(DISTRIBUTION)/protos
+	echo "source_revision=$$(git describe --always --dirty --abbrev=40 --exclude '*')" > $(DISTRIBUTION)/SOURCE.txt
 
 test:
 	$(PROTOS) test --project . --fixtures src/native
@@ -187,6 +205,10 @@ test-native-self:
 	@target/native/NativeMain src/native benchmarks/native/Fibonacci.protos target/native/Fibonacci.self.ll
 	@cmp target/native/Fibonacci.ll target/native/Fibonacci.self.ll
 	@echo "passed: benchmarks/native/Fibonacci.protos"
+
+# The command of a distribution, without Protos on the PATH, must do what Protos does.
+test-native-launcher: distribution
+	@sh tests/launcher/Launcher.sh $(DISTRIBUTION) target/native/launcher "$(PROTOS)"
 
 # Runs a program in a new directory with some files, and keeps what it prints and its status.
 # The pipe must not stop who reads it.

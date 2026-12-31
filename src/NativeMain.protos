@@ -26,6 +26,8 @@
 
 Text: import("std:text")
 HostFiles: import("std:io/host_files")
+Lexer: import("std:source/lexer")
+Parser: import("std:source/parser")
 Canonicalizer: import("./frontend/Canonicalizer.protos")
 Native: import("./native/Compiler.protos")
 
@@ -34,7 +36,16 @@ names: Text.split(arguments[1], "/")
 name: names[names.size() - 1]
 directory: Text.slice(arguments[1], 0, arguments[1].size() - name.size())
 
-readText: (path) => HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
+// The last file that was read, and its text. Each one is parsed before the next one is read, so
+// a syntax error is in it.
+sourcePath: null
+source: null
+
+readText: (path) => {
+    sourcePath = path
+    source = HostFiles.readText(hostPaths, path, Encoding.UTF8).value()
+    source
+}
 
 // An import of a file that cannot be read is rejected.
 read: (owner, path) => {
@@ -52,8 +63,22 @@ fail: (reason) => {
     process.setExitCode(1)
 }
 
-Native.Unsupported.handle(() => {
-    Canonicalizer.UnsupportedSyntax.handle(() => {
-        HostFiles.writeText(hostPaths, arguments[2], Native.compile(name, read), Encoding.UTF8).value()
-    }, (error) => fail(error.node))
-}, (error) => fail(error.what))
+rejectSyntax: (error) => {
+    lines: Text.split(Text.slice(source, 0, error.start), "\n")
+    line: Text.numberText(lines.size())
+    column: Text.numberText(lines[lines.size() - 1].size() + 1)
+    print("Syntax error: " + sourcePath + ":" + line + ":" + column + ": " + error.code)
+    process.setExitCode(1)
+}
+
+compile: () => {
+    HostFiles.writeText(hostPaths, arguments[2], Native.compile(name, read), Encoding.UTF8).value()
+}
+
+Lexer.LexicalError.handle(() => {
+    Parser.ParseError.handle(() => {
+        Native.Unsupported.handle(() => {
+            Canonicalizer.UnsupportedSyntax.handle(compile, (error) => fail(error.node))
+        }, (error) => fail(error.what))
+    }, rejectSyntax)
+}, rejectSyntax)
