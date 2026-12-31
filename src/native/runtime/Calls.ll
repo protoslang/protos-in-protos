@@ -115,6 +115,21 @@ done:
   ret i64 %value
 }
 
+; Reads a slot of a value or of its parents, without a site, or answers 0 when it fails.
+define internal i64 @read_slot(i64 %receiver, ptr %name) cold {
+  %place = call {i64, i64} @lookup(i64 %receiver, ptr %name)
+  %owner = extractvalue {i64, i64} %place, 0
+  %absent = icmp eq i64 %owner, 0
+  br i1 %absent, label %missing, label %found
+missing:
+  call void @fail(ptr %name)
+  ret i64 0
+found:
+  %value = call i64 @own(i64 %owner, ptr %name)
+  %answer = call i64 @read_value(i64 %value, i64 %receiver, i64 %owner)
+  ret i64 %answer
+}
+
 ; The Closure that a call of `target` runs, or 0, and the object where it was found as a
 ; method, which is 0 when `target` runs itself. The names are those of the slots `call`
 ; and `construct`. What the standard `call` does is here, without running it. The site

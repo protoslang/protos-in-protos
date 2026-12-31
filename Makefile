@@ -56,7 +56,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Contexts Streams)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Contexts Streams)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -168,11 +168,7 @@ test-native-library:
 	@target/native/Literals > target/native/Literals.compiled
 	@cmp target/native/Literals.direct target/native/Literals.compiled
 	@echo "passed: tests/native/Literals.protos"
-	@$(MAKE) -s native PROGRAM=tests/native/Parallel.protos
-	@! target/native/Parallel > target/native/Parallel.printed 2> target/native/Parallel.message
-	@echo before | cmp - target/native/Parallel.printed
-	@echo "Error: the message parallel is not supported yet" | cmp - target/native/Parallel.message
-	@echo "passed: tests/native/Parallel.protos"
+	@$(MAKE) -s test-native-same-Parallel
 	@$(MAKE) -s native PROGRAM=tests/native/Files.protos
 	@$(MAKE) -s test-native-files-direct RUN_NATIVE_FILES="$(PROTOS) tests/native/Files.protos"
 	@$(MAKE) -s test-native-files-compiled RUN_NATIVE_FILES=target/native/Files

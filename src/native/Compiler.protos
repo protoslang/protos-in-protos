@@ -104,6 +104,10 @@ computesNames: false
 // prevents control specialization without changing which lexical names are looked up.
 escapesNaming: false
 
+// Whether the program can send `parallel`. Then any Closure can be copied to another domain
+// without what it captured, so reading a captured variable checks that it exists.
+projects: false
+
 // The names of the slots of the standard objects of the prelude.
 provided: null
 
@@ -185,6 +189,7 @@ compile: (path, read) => {
     removesSlots = false
     computesNames = false
     escapesNaming = false
+    projects = false
     provided = %{}
     module = addModule("prelude", "", joined("prelude/", preludeFiles))
     survey(module.body)
@@ -207,6 +212,8 @@ compile: (path, read) => {
         survey(module.body)
         index = index + 1
     }
+    // A computed name can be that of `parallel`.
+    projects = projects || escapesNaming
     for(index, first, modules.size()) { compileModule(modules[index]) }
     moduleText()
 }
@@ -218,8 +225,8 @@ runtimeFiles: [
 ]
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
-    "Collections.protos", "Futures.protos", "Unicode.protos", "Strings.protos", "Ranges.protos", "Files.protos",
-    "Streams.protos"
+    "Collections.protos", "Futures.protos", "Parallel.protos", "Unicode.protos", "Strings.protos", "Ranges.protos",
+    "Files.protos", "Streams.protos"
 ]
 
 joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
@@ -424,7 +431,8 @@ findLiteralReflections: (chosen) => {
                         arranged: Arrays.any(node.arguments, (argument) => isSpread(argument) || isNamed(argument))
                         for(query in queries) {
                             name: literalIn(node, query.index)
-                            if(arranged || (name === null) || namings.containsKey(name) || (name == "slotValue")) { query.safe = false }
+                            if(arranged || (name === null) || namings.containsKey(name) || (name == "slotValue") ||
+                                (name == "parallel")) { query.safe = false }
                         }
                     }
                     if((node.kind == "Assign") && (node.receiver === null) && (node.name == binding.name)) { safe = false }
@@ -466,6 +474,11 @@ survey: (node) => {
             source: literalIn(node, 0)
             if((source === null) || namings.containsKey(source) || (source == "slotValue")) { escapesNaming = true }
         }
+    }
+    isSent: (node.kind == "Send") || (node.kind == "SuperSend")
+    if((isSent || (node.kind == "Member") || (node.kind == "Lookup")) && (node.name == "parallel")) { projects = true }
+    if(isSent && ((node.name == "slotValue") || (node.name == "alias")) && (literalIn(node, 0) == "parallel")) {
+        projects = true
     }
     // An extracted or reflected naming method can later receive any name.
     if(((node.kind == "Member") || (node.kind == "Lookup")) && namings.containsKey(node.name)) {
@@ -832,17 +845,27 @@ stringText: (name, text) => {
 
 digits: Encoding.UTF8.encode("0123456789ABCDEF")
 
-// What comes before the code of a function: where its parameters are, if some call needs it.
+// What comes before the code of a function, if something needs it: where its module is, where the
+// empty context of its projected Closures is, or 0 when they keep their own, and where its
+// parameters are.
 prefixOf: (function) => {
-    if(!usesNames || (function.parameters === null)) { return "" }
+    if(function.parameters === null) { return "" }
+    parameters: if(usesNames) { parametersOf(function) } else { "0" }
+    if(!projects) { return if(usesNames) { " prefix i64 " + parameters } else { "" } }
+    empty: if(function.empty === null) { "0" } else { distanceTo(function, function.empty) }
+    " prefix { i64, i64, i64 } { i64 " + distanceTo(function, function.origin) + ", i64 " + empty + ", i64 " + parameters + " }"
+}
+
+// The distance from the code of a function to its parameters, or 0 when it accepts no names.
+parametersOf: (function) => {
     parameters: "@forwarding"
     if(function.labels !== null) {
         parameters = newList("%Parameter", Arrays.map(function.labels, (name) => {
             "%Parameter { i64 " + stringWord(name) + ", i64 0 }"
         }))
-        return prefixWith(function, parameters)
+        return distanceTo(function, parameters)
     }
-    if(!function.acceptsNames && (function.forwarded === null)) { return " prefix i64 0" }
+    if(!function.acceptsNames && (function.forwarded === null)) { return "0" }
     if(function.acceptsNames) {
         named: Arrays.filter(function.parameters, (formal) => !formal.rest)
         parameters = newList("%Parameter", Arrays.map(named, (formal) => {
@@ -850,12 +873,10 @@ prefixOf: (function) => {
             "%Parameter { i64 " + stringWord(formal.name) + ", i64 " + other + " }"
         }))
     }
-    prefixWith(function, parameters)
+    distanceTo(function, parameters)
 }
 
-prefixWith: (function, parameters) => {
-    " prefix i64 sub (i64 " + wordOf(parameters) + ", i64 " + wordOf(function.name) + ")"
-}
+distanceTo: (function, global) => "sub (i64 " + wordOf(global) + ", i64 " + wordOf(function.name) + ")"
 
 // A global with a number of elements and, after it, the elements.
 newList: (type, elements) => {
@@ -942,6 +963,8 @@ compileFunction: (global, closure, body) => {
         forwarded: null
         labels: null
         usesDomain: false
+        empty: if(projects && (closure !== null)) { emptyContext(captured) } else { null }
+        origin: recordOf(module)
     }
     functions.add(function)
     current = function
@@ -1046,12 +1069,11 @@ markReturn: () => {
     current.identity = result("ptrtoint ptr " + current.scope.address + " to i64")
     first: current.identity
     last: "0"
-    outer: outerReturn()
-    if(outer !== null) {
-        inherited: result("load i64, ptr " + cellOf(outer, "^"))
-        method: isMethod()
-        first = result("select i1 " + method + ", i64 " + current.identity + ", i64 " + inherited)
-        last = result("select i1 " + method + ", i64 0, i64 " + inherited)
+    inherited: inheritedHome()
+    if(inherited !== null) {
+        own: returnsHere(inherited)
+        first = result("select i1 " + own + ", i64 " + current.identity + ", i64 " + inherited)
+        last = result("select i1 " + own + ", i64 0, i64 " + inherited)
     }
     mark: cellOf(current.scope, "^")
     emit("store i64 " + first + ", ptr " + mark)
@@ -1080,6 +1102,39 @@ outerReturn: () => {
 // Whether the current function was called as a method.
 isMethod: () => result("trunc i64 %count to i1")
 
+// Where `^` returns from when the current function is not called as a method: the context of an
+// outer function, or 1 for the first function of the domain, from which the projected Closures
+// return. It is 0 when it returns from the current function, and null when it always does.
+inheritedHome: () => {
+    outer: outerReturn()
+    if(outer !== null) { return result("load i64, ptr " + cellOf(outer, "^")) }
+    if(current.empty === null) { return null }
+    result("zext i1 " + result("icmp eq ptr %context, " + current.empty) + " to i64")
+}
+
+// Whether `^` returns from the current function.
+returnsHere: (inherited) => {
+    method: isMethod()
+    if(outerReturn() !== null) { return method }
+    result("or i1 " + method + ", " + result("icmp eq i64 " + inherited + ", 0"))
+}
+
+// Leaves the functions that are running, up to the one that `home` says.
+returnTo: (home, word) => {
+    if(projects) {
+        first: newName("b")
+        other: newName("b")
+        jumpIf(result("icmp eq i64 " + home + ", 1"), first, other)
+        startBlock(first)
+        complete: result("load i64, ptr " + preludeCell("completeDomain"))
+        runFunction(complete, countWord(1, 0), argumentsOf([word]))
+        jump("left")
+        startBlock(other)
+    }
+    emit("call void @return_to(i64 " + home + ", i64 " + word + ", i64 " + runningTask() + ")")
+    jump("left")
+}
+
 largest: (first, second) => if(first < second) { second } else { first }
 
 // The scope of a function, of a block or of the body of an object:
@@ -1095,6 +1150,7 @@ largest: (first, second) => if(first < second) { second } else { first }
 //     names      names of the variables that the code of that scope creates
 //     composes   whether the body has a composition, which creates slots with any name
 //     isFixed    whether the address is a global, which any function can use
+//     empty      global that is the context of the projected Closures, once one needs it
 //
 // That of a module has nothing outside.
 newScope: (outerScope, body) => ({
@@ -1109,6 +1165,7 @@ newScope: (outerScope, body) => ({
     holder: null
     names: null
     composes: false
+    empty: null
 })
 
 // The scope that a Closure or an object created here has outside: never the body of an
@@ -1216,6 +1273,21 @@ contextOf: (start) => {
     address
 }
 
+// The context that a projected Closure created in the scope `start` has, and those outside. No
+// variable exists there, so nothing changes it and it is a constant. `^`, the first variable of a
+// function, has 1.
+emptyContext: (start) => {
+    scope: withContext(start)
+    if(scope.empty === null) {
+        outer: if(scope.outer === null) { "null" } else { emptyContext(scope.outer) }
+        first: if(scope.cells.containsKey("^")) { "1" } else { "0" }
+        rest: "[" + Text.decimal(scope.cells.size()) + " x i64]"
+        lists.add("{ ptr, i64, " + rest + " } { ptr " + outer + ", i64 " + first + ", " + rest + " zeroinitializer }")
+        scope.empty = numbered("@l", lists.size() - 1)
+    }
+    scope.empty
+}
+
 cellOf: (scope, name) => {
     result("getelementptr i64, ptr " + contextOf(scope) + ", i64 " + Text.decimal(scope.cells[name]))
 }
@@ -1267,11 +1339,14 @@ restore: (variables, words) => {
 //     variable  record of the variable in a register, or null
 //     address   address of a cell or global, or null for a slot of an object
 //     holder    address of the cell with that object, or null for `this`
+//     crosses   whether it is certain, but not in a projected Closure. Then no scope outside has
+//               the name either
 newPlace: (exists, register, cell) => ({
     certain: exists
     variable: register
     address: cell
     holder: null
+    crosses: false
 })
 
 // The place of `name` in a scope, or null.
@@ -1296,7 +1371,9 @@ placeIn: (scope, name) => {
     // but this one cannot.
     if((scope.outer === null) && (scope.function !== current) && module.removed.containsKey(name)) { exists = false }
     if(scope.cells.containsKey(name) && (exists || (scope.function !== current))) {
-        return newPlace(exists, null, cellOf(scope, name))
+        place: newPlace(exists, null, cellOf(scope, name))
+        place.crosses = projects && exists && (scope.function !== current)
+        return place
     }
     null
 }
@@ -1361,6 +1438,7 @@ standardWords: %{
     "IOLifecycleError": wordOf("@io_lifecycle_error")
     "Cancelled": wordOf("@cancelled")
     "FutureResolutionCycle": wordOf("@future_resolution_cycle")
+    "NonParallelValue": wordOf("@non_parallel_value")
     "Future": wordOf("@future")
     "LineTooLong": wordOf("@line_too_long")
     "TextReader": wordOf("@text_reader")
@@ -1418,7 +1496,14 @@ requirePlaces: (name) => {
 wordIn: (place, name) => {
     if(place.address === null) {
         object: current.receiver
-        if(place.holder !== null) { object = result("load i64, ptr " + place.holder) }
+        if(place.holder !== null) {
+            object = result("load i64, ptr " + place.holder)
+            // A projected Closure does not have that object, and `null` has no slots.
+            if(projects) {
+                exists: result("icmp ne i64 " + object + ", 0")
+                object = result("select i1 " + exists + ", i64 " + object + ", i64 " + nullWord)
+            }
+        }
         result("call i64 @own(i64 " + object + ", ptr " + slotNamed(name) + ")")
     } else {
         result("load i64, ptr " + place.address)
@@ -1439,13 +1524,24 @@ readPlaces: (places, name) => {
     place: places[0]
     if(place.variable !== null) { return place.variable.word }
     word: wordIn(place, name)
-    if(place.certain) { return word }
+    if(place.certain && !place.crosses) { return word }
     exists: result("icmp ne i64 " + word + ", 0")
-    if(isLast(places, name)) {
+    if(isLast(places, name) && (!place.crosses || (standardPlace(name) === null))) {
         check(exists, missing(name))
         return word
     }
+    if(place.crosses) { return chooseUsually(exists, "i64", () => word, () => readProjected(name)) }
     chooseUsually(exists, "i64", () => word, () => readPlaces(Arrays.drop(places, 1), name))
+}
+
+// Reads a name that a projected Closure captured: something standard, or a slot of `this`. This is
+// unusual, so it does not remember where the slot is.
+readProjected: (name) => {
+    standard: standardPlace(name)
+    if(standard !== null) {
+        return if(standard.variable === null) { wordIn(standard, name) } else { standard.variable.word }
+    }
+    continueWith(result("call i64 @read_slot(i64 " + current.receiver + ", ptr " + slotNamed(name) + ")"))
 }
 
 // Chooses which of `places` an assignment changes, when some are slots of an object that is
@@ -1455,11 +1551,12 @@ chooseDestination: (places, name) => {
     if(places.size() > 0) { place = places[0] }
     destination: () => {
         if(place.address !== null) {
-            return result("or i64 " + result("ptrtoint ptr " + place.address + " to i64") + ", 1")
+            result("or i64 " + result("ptrtoint ptr " + place.address + " to i64") + ", 1")
+        } else {
+            if(place.holder === null) { current.receiver } else { result("load i64, ptr " + place.holder) }
         }
-        if(place.holder === null) { current.receiver } else { result("load i64, ptr " + place.holder) }
     }
-    if(place.certain) { return destination() }
+    if(place.certain && !place.crosses) { return destination() }
     exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
     if((places.size() == 0) || isLast(places, name)) {
         check(exists, missing(name))
@@ -1493,7 +1590,7 @@ chooseAddress: (places, name) => {
     place: newPlace(false, null, null)
     if(places.size() > 0) { place = places[0] }
     address: if(place.address === null) { "null" } else { place.address }
-    if(place.certain) { return address }
+    if(place.certain && !place.crosses) { return address }
     exists: result("icmp ne i64 " + wordIn(place, name) + ", 0")
     if((places.size() == 0) || isLast(places, name)) {
         check(exists, missing(name))
@@ -2230,9 +2327,28 @@ primitives["count"] = (node) => result("or i64 %count, 1")
 primitives["attempt"] = (node) => {
     runFunction(compileNode(node.arguments[0]), countWord(0, 0), argumentsOf([]))
 }
-// Runs a Closure itself, whatever slots it has.
+// Runs a Closure itself, whatever slots it has, with the arguments in an Array if there is one.
 primitives["run"] = (node) => {
-    continueWith(runFunction(compileNode(node.arguments[0]), countWord(0, 0), argumentsOf([])))
+    closure: compileNode(node.arguments[0])
+    given: if(node.arguments.size() == 1) { argumentsOf([]) } else { inArray(compileNode(node.arguments[1])) }
+    continueWith(runFunction(closure, given.count, given))
+}
+
+// A copy of a Closure for the current domain, without its slots, that has nothing of where it was
+// created. The Closures of the prelude keep their context, which every domain has. The code needs
+// the state of its module here, although the module has not run.
+primitives["project"] = (node) => {
+    closure: compileNode(node.arguments[0])
+    code: codeOf(closure)
+    origin: result("load i64, ptr " + result("getelementptr i64, ptr " + code + ", i64 -3"))
+    record: result("getelementptr i8, ptr " + code + ", i64 " + origin)
+    emit("call ptr @state_of(ptr " + domainRegister() + ", ptr " + record + ")")
+    own: result("load ptr, ptr " + field("%Closure", pointer(closure), 2))
+    distance: result("load i64, ptr " + result("getelementptr i64, ptr " + code + ", i64 -2"))
+    empty: result("getelementptr i8, ptr " + code + ", i64 " + distance)
+    keeps: result("icmp eq i64 " + distance + ", 0")
+    captured: result("select i1 " + keeps + ", ptr " + own + ", ptr " + empty)
+    result("call i64 @new_closure(ptr " + code + ", ptr " + captured + ", i64 " + nullWord + ", i64 0)")
 }
 
 // What belongs to the Task that runs, by its position in the fiber.
@@ -2249,6 +2365,13 @@ setFiberWord: (node, position) => {
 }
 primitives["fiber"] = (node) => result("ptrtoint ptr " + result("load ptr, ptr @active") + " to i64")
 primitives["domain"] = (node) => result("ptrtoint ptr " + domainRegister() + " to i64")
+primitives["newDomain"] = (node) => result("ptrtoint ptr " + result("call ptr @new_domain()") + " to i64")
+// The functions that are called from here run in another domain. The function that has this
+// continues with the places of its own, so it has to return to its domain before it ends.
+primitives["enter"] = (node) => {
+    emit("call void @enter(ptr " + pointer(compileNode(node.arguments[0])) + ")")
+    nullWord
+}
 
 // Freezes an object that every domain has, and gives it a place in each one for the map of
 // its children. Each use is for one object, so it is only in the code of the module.
@@ -2290,6 +2413,18 @@ question("constructs", (word) => result("call i1 @constructs(i64 " + word + ")")
 question("isString", (word) => result("call i1 @is_string(i64 " + word + ")"))
 question("isArray", (word) => isOfKind(word, "6"))
 question("isMap", (word) => isOfKind(word, "4"))
+question("isIdentityMap", (word) => isOfKind(word, "2"))
+// Whether every domain has the object, as `share` marks it.
+question("isShared", (word) => {
+    children: result("load i64, ptr " + field("%Object", pointer(word), 3))
+    result("trunc i64 " + children + " to i1")
+})
+// Whether the number of the name of a slot is that of the failure of an Error, whose value is not
+// one of the program.
+question("isFailure", (number) => {
+    name: result("or i64 " + wordOf("@failure_name") + ", 1")
+    result("icmp eq i64 " + number + ", " + name)
+})
 question("isBytes", (word) => isOfKind(word, "8"))
 question("isModule", (word) => isOfKind(word, "10"))
 
@@ -2392,6 +2527,18 @@ primitives["isSpecial"] = (node) => {
     booleanOf(result("call i1 @is_special(i64 " + word + ", " + keyNames() + ")"))
 }
 primitives["copyTable"] = (node) => callRuntime("copy_table", operandsOf(node))
+// How many entries a Map has used, also those that were removed, whose key is 0.
+primitives["usedEntries"] = (node) => {
+    used: result("load i64, ptr " + field("%Table", pointer(compileNode(node.arguments[0])), 2))
+    result("or i64 " + result("shl i64 " + used + ", 1") + ", 1")
+}
+// Adds to a Map a key that it does not have, with its hash and its value.
+primitives["addEntry"] = (node) => {
+    given: compileAll(node.arguments)
+    words: Text.join(Arrays.map(Arrays.drop(given, 1), (word) => "i64 " + word), ", ")
+    emit("call void @add_entry(ptr " + pointer(given[0]) + ", " + words + ")")
+    nullWord
+}
 
 // Creates a slot with a name that is not that of a variable, as `+`.
 primitives["define"] = (node) => {
@@ -2490,15 +2637,13 @@ stringWord: (text) => {
 rules["Return"] = (node) => {
     if(current.parameters === null) { unsupported("^ outside a function") }
     word: compileNode(node.expression)
-    outer: outerReturn()
-    if(outer !== null) {
+    home: inheritedHome()
+    if(home !== null) {
         near: newName("b")
         far: newName("b")
-        jumpIf(isMethod(), near, far)
+        jumpIf(returnsHere(home), near, far)
         startBlock(far)
-        home: result("load i64, ptr " + cellOf(outer, "^"))
-        emit("call void @return_to(i64 " + home + ", i64 " + word + ", i64 " + runningTask() + ")")
-        jump("left")
+        returnTo(home, word)
         startBlock(near)
     }
     returnFrom(word)
@@ -2600,7 +2745,7 @@ rules["Assign"] = (node) => {
         emit("store i64 " + word + ", ptr " + address)
         word
     }
-    if(places[0].certain || !isOther(name)) { return store() }
+    if((places[0].certain && !places[0].crosses) || !isOther(name)) { return store() }
     choose(result("icmp ne ptr " + address + ", null"), "i64", store, () => {
         assignSlot(current.receiver, name, word)
         word

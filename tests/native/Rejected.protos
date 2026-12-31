@@ -63,7 +63,6 @@ tests: [
     Test("rejects the standard names without support", () => {
         rejects("Actor", "the name Actor")
         rejects("f: print", "the name print")
-        rejects("a: { m: () => parallel }", "the name parallel")
         rejects("Context = 1", "the name Context")
     }),
     Test("knows the names of the prelude", () => {
@@ -160,7 +159,6 @@ tests: [
         rejects("a: {}; a.x", "the slot x")
         rejects("a: {}; a.x = 1", "the slot x")
         rejects("a: {}; a.x()", "the message x")
-        rejects("a: {}; a.parallel()", "the message parallel")
         rejects("a: { m: () => super.x() }", "the message x")
     }),
     Test("rejects names that Protos finds before the slots of this", () => {
@@ -181,7 +179,6 @@ tests: [
         rejects("f: () => { v: 1; { this.v: 2; v = 3 } }", "assigning to v, a variable or a slot")
     }),
     Test("rejects messages, parameters and blocks without support", () => {
-        rejects("[1].parallel()", "the message parallel")
         rejects("Range(0, 3).reverse()", "the message reverse")
         rejects("print(1, 2)", "this number of arguments for print")
         rejects("f: (a: (b: 1)) => b", "a default value that creates a variable")

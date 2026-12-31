@@ -117,7 +117,6 @@ Object.freeze: () => {
 bytes: Runtime.bytes()
 // The names of the slots of a standard object that it does not have here.
 lacking: (object) => {
-    if(object === Object) { return ["parallel"] }
     if((object === Range) || (object === InvertedRange)) { return ["invert", "reverse"] }
     if(object === Process) { return ["environment"] }
     []
@@ -270,6 +269,11 @@ Object.future: () => {
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
     Runtime.require(Runtime.isClosure(this), "only a Closure can run in a Task")
     start(runnable(this))
+}
+// Runs a copy of the Closure in a new Task of another domain, with copies of the arguments.
+Object.parallel: (...given) => {
+    Runtime.require(Runtime.isClosure(this), "only a Closure can run in parallel")
+    isolate(this, given)
 }
 // An object is equal only to itself, and its hash is that of its identity.
 Runtime.define(Object, "==", (other) => {

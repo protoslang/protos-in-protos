@@ -1,0 +1,169 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Closures that run in other domains with `parallel`, and the values that cross.
+
+echo: (value) => ((given) => given).parallel(value).value()
+fails: (prototype, body) => prototype.handle(() => { body(); "it did not fail" }, (error) => "failed")
+
+// Arguments and nesting.
+print(((n) => n + 1).parallel(84).value())
+print(((a, b: a + 1) => b).parallel(1).value())
+print(((...all) => all.size()).parallel(1, 2, 3, 4, 5).value())
+print(((f, x) => f(x)).parallel((x) => x * 2, 21).value())
+print((() => ((x) => x + 1).parallel(1).value()).parallel().value())
+print((() => (() => 3).future().value()).parallel().value())
+nest: (itself, n) => if(n == 0) { 0 } else { 1 + itself.parallel(itself, n - 1).value() }
+print(nest(nest, 20))
+
+// Several wait at once, and one can end before another that started first.
+slow: () => { sum: 0; for(i, 0, 10) { sum = sum + (() => i).future().value() }; sum }
+both: Future.all(slow.parallel(), (() => 1).parallel(), slow.parallel()).value()
+print(both[0] + both[1] + both[2])
+print(((n) => n * 2).parallel(4).then((n) => n + 1).value())
+
+// Nothing that was captured crosses.
+count: 1
+print(fails(SlotNotFound, () => (() => count).parallel().value()))
+print(fails(Error, () => (() => { count = 2 }).parallel().value()))
+print(count)
+local: () => {
+    hidden: 5
+    inner: () => hidden
+    print(inner())
+    print(fails(SlotNotFound, () => inner.parallel().value()))
+    print(fails(SlotNotFound, () => ((f) => f()).parallel(inner).value()))
+    print((() => { mine: 6; add: () => { mine = mine + 1 }; add(); mine }).parallel().value())
+}
+local()
+observed: () => {
+    outside: 1
+    change: (n) => { here: context; outside = n; here.hasSlot("outside") }
+    print(change(2))
+    print(outside)
+    print(fails(Error, () => change.parallel(3).value()))
+    print(outside)
+}
+observed()
+object:{ m: () => (() => this === null).parallel().value() }
+print(object.m())
+returning: { m: () => { (() => { [1, 2].each((x) => { ^x }); 3 }).parallel().value() } }
+print(returning.m())
+print(((o) => o.m() + 1).parallel({ m: () => { ^4 } }).value())
+early: () => { find: (n) => { [1, 2, 3].each((x) => { if(x == n) { ^x * 10 } }); 0 }; find(2) }
+print(early.parallel().value())
+
+// The message is an ordinary one.
+print({ parallel: () => 7 }.parallel())
+own: () => 1
+own.parallel: () => 8
+print(own.parallel())
+extracted: ((n) => n + 1).parallel
+print(extracted(4).value())
+print(Object.hasSlot("parallel"))
+print(fails(Error, () => 1.parallel()))
+noted: () => 1
+noted.note: 7
+print(((g) => g.note).parallel(noted).value())
+method: { x: 5; get: () => this.x }
+print(echo(method).get())
+
+// The copies keep the shape of the graph.
+array: [1]
+changed: ((b) => { b[0] = 9; b }).parallel(array).value()
+print(array[0] * 10 + changed[0])
+later: ((b) => b[0]).parallel(array)
+array[0] = 2
+print(later.value())
+print(((x, y) => { x[0] = x; x === y }).parallel(array, array).value())
+cycle: (() => { a: [0]; a[0] = a; a }).parallel().value()
+print(cycle[0] === cycle)
+Point: { x: 1; get: () => this.x }
+moved: ((o) => { o.x = 6; o }).parallel(Point { x: 5 }).value()
+print(moved.get())
+print(moved.parent() !== Point)
+print(moved.parent().x)
+print(((n) => n.parent()).parallel(count {}).value())
+List: Array {}
+print(echo(List()).size())
+print(echo(4611686018427387904) + 1)
+print(echo(1 / 2))
+print(echo("né"))
+print(echo(null))
+print(echo(Encoding.UTF8.encode("A"))[0])
+print(echo(Path.relative().child("a")) == Path.relative().child("a"))
+print(echo(fail) === fail)
+inner: [1]
+frozen: [inner]
+frozen.freeze()
+copied: echo(frozen)
+copied[0][0] = 5
+print(copied[0][0])
+print(inner[0])
+print(fails(Error, () => { copied[0] = 1 }))
+closed: { x: 1 }
+closed.close()
+same: echo(closed)
+same.x = 3
+print(same.x)
+print(fails(Error, () => same.createSlot("y", 1)))
+deep: []
+for(i, 0, 3000) { deep = [deep] }
+deep = echo(deep)
+depth: 0
+while(deep.size() == 1) { deep = deep[0]; depth = depth + 1 }
+print(depth)
+
+// The keys of a Map keep their hashes, and no method of theirs runs.
+key: {}
+map: %{ "a": 1; "removed": 3; 2: key }
+map[key] = 9
+map.remove("removed")
+map = echo(map)
+print(map["a"] * 10 + map[map[2]])
+print(map.size())
+identities: IdentityMap()
+identities[key] = 3
+print(((o, i) => o[i]).parallel(identities, key).value())
+hashes: 0
+special: { hash: () => { hashes = hashes + 1; 7 } }
+specials: %{}
+specials[special] = 1
+print(echo(specials).size() * 10 + hashes)
+
+// What cannot cross.
+print(fails(NonParallelValue, () => (() => 1).parallel((() => 1).future())))
+print(fails(NonParallelValue, () => (() => 1).parallel([{ inside: (() => 1).future() }])))
+print(fails(NonParallelValue, () => (() => (() => 1).future()).parallel().value()))
+print((() => { here: context; fails(NonParallelValue, () => (() => 1).parallel(here)) })())
+
+// Errors and cancellation.
+print(fails(SlotNotFound, () => (() => SlotNotFound().signal()).parallel().value()))
+print(fails(Error, () => (() => fail()).parallel().value()))
+Coded: Error { code: 5 }
+print(Error.handle(() => ((E) => E {}.signal()).parallel(Coded).value(), (e) => e.code))
+print((() => Error.handle(() => fail(), (e) => 4)).parallel().value())
+print((() => { x: 1; (() => { x = x + 1 }).ensure(() => { x = x * 10 }); x }).parallel().value())
+cancelled: (() => 5).parallel()
+cancelled.cancel()
+print(fails(Cancelled, () => cancelled.value()))
+ended: (() => 5).parallel()
+print(ended.value())
+ended.cancel()
+print(ended.value())
+waiting: (() => slow.parallel().value()).future()
+(() => 1).future().value()
+waiting.cancel()
+print(fails(Cancelled, () => waiting.value()))

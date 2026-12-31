@@ -36,7 +36,8 @@
 //! the runtime the functions that it calls. `attach` gives an object a record that no program
 //! can see, which `attached` answers, or null. `share` freezes an object of this module, which
 //! every domain has. `task` and `handler` belong to the Task that runs, `fiber` has its stack,
-//! and `domain` is where it runs. `named` gives a method more parameters than two,
+//! and `domain` is where it runs. `newDomain` creates another one, and `enter` changes the one
+//! where the functions that are called run. `project` copies a Closure for it. `named` gives a method more parameters than two,
 //! which a call can name: it answers an Array, where `received` reads each one and `isLeft`
 //! tells the absent ones. `acceptNames` does it for the parameters of the method. `define`
 //! creates a slot whose name is not that of a variable. `isSmall` is whether a value is an
@@ -110,6 +111,7 @@ Runtime.share(IOLifecycleError)
 Runtime.share(LineTooLong)
 Runtime.share(Cancelled)
 Runtime.share(FutureResolutionCycle)
+Runtime.share(NonParallelValue)
 Runtime.share(InvalidReturn)
 Runtime.share(InvalidSuper)
 Runtime.share(InvalidPredicateResult)

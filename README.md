@@ -58,15 +58,17 @@ source -> std:source/parser -> canonicalize -> compile -> Protos closures
 programs that run without Protos.
 [runtime](src/native/runtime) is the IR that every program has: its objects
 and its memory. [prelude](src/native/prelude) has the methods of Arrays,
-Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, Paths and files,
+Maps, Strings and ranges, `signal`, `handle` and `ensure`, and Futures, `parallel`, Paths and files,
 written in Protos and compiled with the program. The compiler reads the files of both each time it
 runs, so its executable needs them too.
 
 What a program changes while it runs belongs to a domain: its modules, the maps of its objects
 and the places where its code remembers slots. The code, its constants and the frozen objects
 of the prelude are the same in every domain. The handlers, and what an Error or a `^` carries,
-belong to the Task that runs. Programs have only one domain and one thread now, because
-`parallel` and Actors are missing.
+belong to the Task that runs. `parallel` runs a Closure in a new domain, with copies of what
+crosses. The same compiled code runs there, but with an empty context, so nothing that the
+Closure captured exists. All the domains take turns in one thread: a Task runs until it waits,
+so `parallel` isolates work, but does not make it faster yet. Actors are missing.
 
 ```text
 source -> std:source/parser -> canonicalize -> LLVM IR -> opt -> llc -> cc -> executable
@@ -163,11 +165,15 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `import("./file.protos")` of the program's own files, also with cycles. All of them are in
   the executable, and each one runs in its first `import`. A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
-- `import` of `std:collections/array`, without its parallel functions, and of `std:text`,
+- `import` of `std:collections/array`, with its parallel functions, and of `std:text`,
   without `integer` and, for Strings with a different scalar, `precedes`, and of
   `std:source/parser` and `std:source/lexer`. They are the files of the distribution.
 - `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
   runs at a time, until it waits, and the program ends when its Tasks do.
+- `parallel` of a Closure, with any arguments. Arrays, Maps, Bytes, Paths, Errors, Closures and other
+  objects cross as copies of one graph, with its cycles, prototypes and frozen objects. A Future,
+  a context, a module, a file, a stream or something else of the system signals `NonParallelValue`.
+  The `^` of a copied Closure that is not called as a method ends the whole computation.
 - `process.args()` and `process.setExitCode(status)`.
 - `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
@@ -183,7 +189,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `process.stdin()`, `process.stdout()` and `process.stderr()`, whose encodings are always UTF-8.
   While one of them has to wait, other Tasks run. A pipe that nothing reads gives an `IOError`.
 - `Error`, `SlotNotFound`, `IOError`, `EncodingError`, `InvalidIOArgument`, `IOLifecycleError`,
-  `LineTooLong`, `Cancelled`, `FutureResolutionCycle`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
+  `LineTooLong`, `Cancelled`, `FutureResolutionCycle`, `NonParallelValue`, `InvalidReturn`, `InvalidSuper`, `InvalidPredicateResult`,
   `InvalidComparatorResult`, `InvalidComparatorOrder` and the prototypes that the
   program makes from them, with `signal` and `handle`, `fail`, and `ensure`.
 
@@ -192,7 +198,7 @@ something without support ends the program with a message when it runs, so anoth
 the library works only as far as its functions do. `sqrt` of `std:math/math`, `import` of a computed name or of a file that cannot be read,
 `import.resolve`, a program in a `module.protos`, `^` outside a function, the other prototypes of Errors,
 a default value that creates a variable, and the
-other standard messages, such as `parallel` or `reverse`, are missing. The program must create, somewhere, a slot with each name that
+other standard messages, such as `reverse`, are missing. The program must create, somewhere, a slot with each name that
 it reads with a point or sends. A variable that nothing creates fails with `SlotNotFound` when
 it is read or assigned, unless it is a standard name without support, such as `Actor`, which
 the compiler rejects. In a function or a module that uses `context`, a name that the program
@@ -205,7 +211,7 @@ What is missing also ends the program with a message when it runs, but no handle
 receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `print` of an object, a new
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
-`slotNames`, `alias` and `without` of `Object`, `Range`, `InvertedRange` and `Process`, which do
+`slotNames`, `alias` and `without` of `Range`, `InvertedRange` and `Process`, which do
 not have all their slots here, and `hasSlot` of one of them for a missing slot. So does a wait
 for a Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
 other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`, and a factory
@@ -232,7 +238,7 @@ the compiler on Protos and again with the executable that results, compares the 
 and does the same with a small program. `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
-`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos` and `Futures.protos` measure what
+`Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos`, `Futures.protos` and `Parallel.protos` measure what
 their names say, and so do `Library.protos`, `Parser.protos` and `Files.protos`, which need `LIBRARY`.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
@@ -252,7 +258,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Now 1326 pass, 141 have no support, 2 give another result, because they need `Vector` and
+Now 1399 pass, 80 have no support, 2 give another result, because they need `Vector` and
 `Matrix`, and 2 files do not load. It needs about 500 MB in `target`.
 
 Issues are tracked in

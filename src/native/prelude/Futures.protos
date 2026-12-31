@@ -104,12 +104,15 @@ adopt: (state, source) => {
 // started it, and `children` has those that it started and have not ended. `wake` makes it
 // continue while it waits for something that a cancellation interrupts. `isLeaving` says
 // that a cancellation has interrupted it already. `fiber` is null until it runs, in `domain`.
+// `isIsolated` says that it is the first Task of its domain, which `parallel` created, and its
+// owner is of another one.
 newTask: (work, starter) => ({
     body: [work]
     owner: starter
     state: null
     children: IdentityMap()
     domain: Runtime.domain()
+    isIsolated: false
     fiber: null
     wake: null
     isRequested: false
@@ -132,11 +135,12 @@ idleCount: 0
 // A fiber whose Task has ended, but whose stack was in use until another fiber runs.
 finished: null
 
-start: (work) => {
-    starter: Runtime.task()
-    task: newTask(work, starter)
+start: (work) => launch(newTask(work, Runtime.task()))
+// Lets a new Task run, and answers its Future.
+launch: (task) => {
     task.state = newState(task)
-    starter.children[task] = true
+    siblings: task.owner.children
+    siblings[task] = true
     enqueue(ready, task)
     newFuture(task.state)
 }
@@ -231,6 +235,15 @@ endScope: (isFailed) => {
     if(isFailed) { requestAll(task) }
     while(task.children.size() > 0) { wait(task.emptied, false) }
 }
+// The owner of a Task that ended does not wait for it any more.
+leaveOwner: (task) => {
+    siblings: task.owner.children
+    siblings.remove(task)
+    if(siblings.size() == 0) {
+        waiter: dequeue(task.owner.emptied)
+        if(waiter !== null) { waiter() }
+    }
+}
 execute: (task) => {
     Runtime.setHandler(null)
     isCancelled: task.isRequested
@@ -240,18 +253,20 @@ execute: (task) => {
         answer: Runtime.attempt(Runtime.element(task.body, 0))
         if(Runtime.isLeft(answer)) {
             isCancelled = Runtime.destination() === task
-            error = Runtime.carried()
+            if(Runtime.destination() === task.state) { value = Runtime.carried() } else { error = Runtime.carried() }
         } else {
             value = answer
         }
     }
     endScope(isCancelled || (error !== null))
-    siblings: task.owner.children
-    siblings.remove(task)
-    if(siblings.size() == 0) {
-        waiter: dequeue(task.owner.emptied)
-        if(waiter !== null) { waiter() }
+    if(task.isIsolated) {
+        outcome: [isCancelled, error, value]
+        Runtime.enter(task.owner.domain)
+        concludeIsolated(task, outcome)
+        Runtime.enter(task.domain)
+        return null
     }
+    leaveOwner(task)
     source: stateIn(value)
     if(isCancelled) {
         abandon(task.state)

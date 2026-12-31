@@ -299,14 +299,20 @@ submit: (record, work) => {
     advance(record)
     newFuture(state)
 }
-// Runs `action`, which sends a message to the target, in a Task, because it can wait. The Task is
-// one of the program, as the one that began the operation can have ended. `receive` gets the
-// state with the answer.
+// The first Task of the current domain, which waits for all the others.
+firstTask: () => {
+    task: Runtime.task()
+    while(!task.isIsolated && (task.owner !== null)) { task = task.owner }
+    task
+}
+// Runs `action`, which sends a message to the target, in a Task, because it can wait. Its owner is
+// the first Task, as the one that began the operation can have ended. `receive` gets the state
+// with the answer.
 ask: (record, action) => (receive) => {
     expected: record.turn
     record.isWaiting = true
     current: Runtime.task()
-    Runtime.setTask(programTask)
+    Runtime.setTask(firstTask())
     state: stateOf(start(action))
     Runtime.setTask(current)
     enqueue(state.waiters, () => {

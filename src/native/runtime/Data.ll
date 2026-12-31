@@ -57,7 +57,10 @@
 ;
 ; In a program with named arguments, the word before the code of each function is the distance
 ; from the code to its parameters, or 0 when it accepts no names. Each parameter has its name
-; and what it receives when it is absent, which is 0 when its default has to run.
+; and what it receives when it is absent, which is 0 when its default has to run. In a program
+; that can send `parallel`, there are two words more before that one: the distance to its module,
+; and that to the context of the copies of its Closures in other domains, where no variable
+; exists, or 0 in the prelude.
 ;
 ; The variables of a module are in the context of its Closures, and the slots of its object
 ; are the same memory. The code that uses `context` has its variables in an ordinary object
@@ -72,7 +75,8 @@
 ;
 ; A `%Domain` has what changes while the code runs, so two domains can run the same code
 ; without seeing each other: its epoch, and for each module its object and the places where
-; its code remembers slots, which exist since the module starts there. The code, the
+; its code remembers slots, which exist since the module starts there or a Closure of the module
+; is copied to there. The code, the
 ; Strings, the numbers, and the objects of the prelude, which are frozen, are the same ones in
 ; every domain. Their maps cannot remember the maps that a domain makes from them: an odd
 ; `children` or `extended`, 2i+1, says that each domain has its own in the position i of its
@@ -193,6 +197,7 @@
 @line_too_long = internal global %Object { ptr @io_error_map, ptr null, i64 0, ptr null }
 @cancelled = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @future_resolution_cycle = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
+@non_parallel_value = internal global %Object { ptr @error_map, ptr null, i64 0, ptr null }
 @future = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @path = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }
 @process = internal global %Object { ptr @empty_map, ptr null, i64 0, ptr null }

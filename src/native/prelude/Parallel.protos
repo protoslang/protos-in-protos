@@ -1,0 +1,147 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `parallel`, and the copies of values that go to another domain. This is a part of the prelude,
+//! which `Errors.protos` describes.
+
+// A graph that is being copied. `copies` has the copy of each object, and `found` those whose
+// contents are not copied yet, with their copies. No code of the program runs meanwhile.
+newGraph: () => ({ copies: IdentityMap(); found: newQueue(); isRefused: false })
+
+// Whether an object can go to another domain. Of those that have a record, only a Path is not a
+// Future or something of the system. What delegates to one that cannot go cannot either.
+canCross: (object) => {
+    record: Runtime.attached(object)
+    if(record === null) { Runtime.parent(object) !== Context } else { Runtime.parent(record) === paths }
+}
+// The copy of a value in the current domain. Every domain has the Strings, the numbers and the
+// objects of the prelude.
+copyOf: (graph, value) => {
+    if(!Runtime.constructs(value) || (value === fail)) { return value }
+    if(!canCross(value)) {
+        graph.isRefused = true
+        return null
+    }
+    if(Runtime.isShared(value)) { return value }
+    position: Runtime.search(graph.copies, value, 2)
+    // The value of an entry is two words after its key.
+    if(position >= 0) { return Runtime.element(graph.copies, position + 2) }
+    copy: emptyCopy(graph, value)
+    Runtime.put(graph.copies, value, copy, 2)
+    enqueue(graph.found, [value, copy])
+    copy
+}
+// A new object of the same kind, without slots, elements or entries, except the octets of a Bytes.
+emptyCopy: (graph, value) => {
+    if(Runtime.isClosure(value)) { return Runtime.project(value) }
+    parent: copyOf(graph, Runtime.parent(value))
+    if(Runtime.isArray(value)) { return Runtime.adopt(Runtime.newArray(Runtime.length(value)), parent) }
+    if(Runtime.isMap(value)) { return Runtime.newTable(parent) }
+    if(Runtime.isIdentityMap(value)) { return Runtime.newIdentityTable(parent) }
+    if(Runtime.isBytes(value)) {
+        size: Runtime.extent(value)
+        return Runtime.adopt(Runtime.wrap(Runtime.part(Runtime.buffer(value), 0, size, 0), size), parent)
+    }
+    parent {}
+}
+fillCopy: (graph, pair) => {
+    value: Runtime.element(pair, 0)
+    copy: Runtime.element(pair, 1)
+    // The names go from the last one.
+    numbers: Runtime.slotNames(value)
+    index: Runtime.length(numbers)
+    while(index > 0) {
+        index = index - 1
+        number: Runtime.element(numbers, index)
+        stored: Runtime.stored(value, number)
+        Runtime.addSlot(copy, number, if(Runtime.isFailure(number)) { stored } else { copyOf(graph, stored) })
+    }
+    record: Runtime.attached(value)
+    if(record !== null) { Runtime.attach(copy, copyOf(graph, record)) }
+    if(Runtime.isArray(value)) {
+        size: Runtime.length(value)
+        position: 0
+        while(position < size) {
+            Runtime.append(copy, copyOf(graph, Runtime.element(value, position)))
+            position = position + 1
+        }
+    }
+    if(Runtime.isMap(value) || Runtime.isIdentityMap(value)) { copyEntries(graph, pair) }
+    if(Runtime.isFrozen(value)) {
+        Runtime.freeze(copy)
+    } else {
+        if(!Runtime.isOpen(value)) { Runtime.close(copy) }
+    }
+}
+// A key keeps its hash, unless it is that of its identity, which is another one in its copy.
+copyEntries: (graph, pair) => {
+    value: Runtime.element(pair, 0)
+    copy: Runtime.element(pair, 1)
+    end: 3 * Runtime.usedEntries(value)
+    position: 0
+    while(position < end) {
+        // The key of a removed entry is 0, with which `element` would leave this function.
+        key: Runtime.received(value, position)
+        if(!Runtime.isLeft(key)) {
+            hash: Runtime.element(value, position + 1)
+            newKey: copyOf(graph, key)
+            if(hash === Runtime.hash(key)) { hash = Runtime.hash(newKey) }
+            Runtime.addEntry(copy, newKey, hash, copyOf(graph, Runtime.element(value, position + 2)))
+        }
+        position = position + 3
+    }
+}
+// The copy of an Array in the current domain, with all that it reaches, or null when something
+// cannot cross. The objects wait in a queue, so a long chain of them does not need a deep stack.
+copyGraph: (values) => {
+    graph: newGraph()
+    copy: copyOf(graph, values)
+    while(!graph.isRefused && (graph.found.first !== null)) { fillCopy(graph, dequeue(graph.found)) }
+    if(graph.isRefused) { null } else { copy }
+}
+copyTo: (domain, values) => {
+    origin: Runtime.domain()
+    Runtime.enter(domain)
+    copy: copyGraph(values)
+    Runtime.enter(origin)
+    copy
+}
+
+// The arguments are copied before the Future is answered, so later changes do not reach them.
+isolate: (closure, given) => {
+    domain: Runtime.newDomain()
+    copies: copyTo(domain, [closure, given])
+    if(copies === null) { signal(NonParallelValue {}) }
+    task: newTask(() => Runtime.run(Runtime.element(copies, 0), Runtime.element(copies, 1)), Runtime.task())
+    task.domain = domain
+    task.isIsolated = true
+    launch(task)
+}
+// What `^` does in a copied Closure that is not called as a method: the domain ends with this
+// value. Only its first Task can do it. The state of the Task says that it leaves for this.
+completeDomain: (value) => {
+    task: Runtime.task()
+    if(task.isIsolated) { Runtime.leave(task.state, value) } else { signal(InvalidReturn {}) }
+}
+// Ends an isolated Task, in the domain of its owner. `outcome` has whether it was cancelled, its
+// Error or null, and its value.
+concludeIsolated: (task, outcome) => {
+    leaveOwner(task)
+    if(Runtime.element(outcome, 0)) { return abandon(task.state) }
+    copies: copyGraph(outcome)
+    if(copies === null) { return reject(task.state, NonParallelValue {}) }
+    error: Runtime.element(copies, 1)
+    if(error === null) { resolve(task.state, Runtime.element(copies, 2)) } else { reject(task.state, error) }
+}
