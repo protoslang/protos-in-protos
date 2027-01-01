@@ -9,7 +9,8 @@ implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
 > modules of the Standard Library, with Actors, and with files and standard streams.
-> Network, external processes, clocks and entropy are missing. The experimental command
+> Network and external processes are missing, and only native code has clocks and entropy. The
+> experimental command
 > [`protos-llvm`](#the-protos-llvm-command) runs a program as native code. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
 
@@ -237,6 +238,13 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   and `cancel` and `retry` of what `send` answers. `import.resolve` and `import.isReference`, and
   `import` and `Actor.spawn` of a resolved reference. A String for `spawn` needs the name `Actor`
   before it: `A: Actor; A.spawn("./file.protos", "name")` ends the program with a message. An Actor cannot run the file of the program, nor can the Actor of the program stop.
+- `clock.epochNanoseconds()`, and `timing`, with `monotonicNanoseconds`, `atNanoseconds` and
+  `observeUntil`. The thread of a Task that waits for a deadline runs other Tasks, or sleeps until the
+  nearest deadline. Each thread can have 65536 waits at once, and another one gives
+  `IOCapacityExhausted`. `timing` can be given to an Actor when it is created.
+- `entropy`, with `bytes` and `close`. The system gives the octets before the Future is answered.
+  Only the file of the program has the names `clock`, `timing` and `entropy`, and only the programs
+  that use them, or `context` there, have their code.
 - `process.args()`, `process.environment()` and `process.setExitCode(status)`.
 - `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
@@ -275,7 +283,7 @@ a call of `import` read as a value, and `Network.listenTcp` and `Network.connect
 for a Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
 other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`, and a factory
 derived from `TextReader` or the other readers and writers. The writes that wait have no limit,
-so `IOCapacityExhausted` is missing. A recursion
+so they never give `IOCapacityExhausted`. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB
 of addresses, and uses memory only as it grows. It exists since the Task starts to run, and up to
 16 stacks of Tasks that ended are kept in each thread for others.

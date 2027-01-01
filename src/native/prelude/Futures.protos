@@ -106,13 +106,15 @@ newTask: (work, starter) => ({
     emptied: newQueue()
 })
 // The Actor of the program, which never serves messages. `isHeld` tells whether a Task cannot run
-// now, `endsAtWait` whether the one that waits will not continue, and `concludeTurn` receives how a
-// Task without an owner ended. Only `Actors.protos` changes them: in a program without Actors they
+// now, `endsAtWait` whether the one that waits will not continue, `concludeTurn` receives how a
+// Task without an owner ended, and `keepRequest` the state of a Future without a Task, which is
+// cancelled when the Actor stops. Only `Actors.protos` changes them: in a program without Actors they
 // are null, and no Task has an `actor`.
 programActor: null
 isHeld: null
 endsAtWait: null
 concludeTurn: null
+keepRequest: null
 // The Task of the program has no state.
 programTask: newTask(null, null)
 programTask.fiber = Runtime.fiber()
@@ -133,13 +135,14 @@ keepTask: (task) => {
 makeReady: (task) => { enqueue(Runtime.carrier().ready, task) }
 // Whether the program has used a standard stream, whose operations `attend` continues.
 usesStreams: false
-// The first Task that is ready in this carrier, or null. Only another Task, a job or a standard
-// stream can make one continue, so the thread waits for them when no Task is ready.
+// The first Task that is ready in this carrier, or null. Only another Task, a job, a standard
+// stream or a deadline can make one continue, so the thread waits for them when no Task is ready.
 nextReady: () => {
     carrier: Runtime.carrier()
     ready: carrier.ready
     if(usesStreams && (ready.first !== null) && (carrier === mainCarrier)) { attend(0, null) }
     if(hasJobs) { runJobs(carrier) }
+    if((carrier.timers !== null) && (ready.first !== null)) { expire(carrier) }
     while((ready.first === null) && rest(carrier)) { null }
     dequeue(ready)
 }

@@ -656,6 +656,29 @@ define internal i64 @poll_files(i64 %buffer, i64 %time) {
   ret i64 %integer
 }
 
+; Writes in a buffer the seconds of a clock and then its nanoseconds, with 8 octets each.
+define internal i64 @read_clock(i64 %clock, i64 %buffer) {
+  %number = call i64 @number_of(i64 %clock)
+  %which = trunc i64 %number to i32
+  %text = call ptr @text_of(i64 %buffer)
+  %failed = call i32 @clock_gettime(i32 %which, ptr %text)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @integer_of(i64 %wide)
+  ret i64 %integer
+}
+
+; Writes `size` secure random octets in a buffer from `first`, and answers how many it could. It
+; never waits.
+define internal i64 @read_random(i64 %buffer, i64 %first, i64 %size) {
+  %text = call ptr @text_of(i64 %buffer)
+  %start = call i64 @number_of(i64 %first)
+  %limit = call i64 @number_of(i64 %size)
+  %place = getelementptr i8, ptr %text, i64 %start
+  %count = call i64 @getrandom(ptr %place, i64 %limit, i32 1)
+  %integer = call i64 @integer_of(i64 %count)
+  ret i64 %integer
+}
+
 ; Writes what `print` has kept, so that what is written directly comes after it.
 define internal i64 @flush_printed() {
   call i32 @fflush(ptr null)

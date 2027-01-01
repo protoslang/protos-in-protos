@@ -1,0 +1,178 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `clock` and `timing`. It prints no time, because each run has others.
+
+Timers: import("./modules/Timers.protos")
+
+millisecond: 1000000
+now: () => timing.monotonicNanoseconds()
+after: (count) => now() + count * millisecond
+pause: (count) => timing.atNanoseconds(after(count)).value()
+// Uses the processor until a time comes, so nothing else of this Actor runs meanwhile.
+spend: (deadline) => { while(now() < deadline) { null } }
+
+kinds: [
+    ["InvalidIOArgument", InvalidIOArgument], ["DeadlineExceeded", DeadlineExceeded], ["Cancelled", Cancelled],
+    ["NonTransferableValue", NonTransferableValue], ["NonParallelValue", NonParallelValue],
+    ["RequestOutcomeUncertain", RequestOutcomeUncertain]
+]
+// The name of the Error with which something ends.
+errorOf: (work) => Error.handle(() => { work(); "none" }, (error) => {
+    name: "another"
+    for(kind in kinds) { if(error.parent() === kind[1]) { name = kind[0] } }
+    name
+})
+signaledBy: (future) => Error.handle(() => { future.value(); null }, (error) => error)
+
+print("the times")
+print(clock.epochNanoseconds() > 1700000000000000000)
+first: now()
+print(first >= 0)
+print(now() >= first)
+print(errorOf(() => clock.epochNanoseconds(1)))
+print(errorOf(() => (clock {}).epochNanoseconds()))
+print(errorOf(() => timing.monotonicNanoseconds(1)))
+print(errorOf(() => (timing {}).monotonicNanoseconds()))
+
+print("the timers")
+deadline: after(20)
+print(timing.atNanoseconds(deadline).value())
+print(now() >= deadline)
+print(timing.atNanoseconds(0).value())
+for(wrong in [-1, 1.5, "1", null]) {
+    print(errorOf(() => timing.atNanoseconds(wrong).value()))
+}
+print(errorOf(() => timing.atNanoseconds().value()))
+print(errorOf(() => timing.atNanoseconds(1, 2).value()))
+print(errorOf(() => (timing {}).atNanoseconds(1).value()))
+
+print("other Tasks run during a wait")
+late: (() => { pause(2000); print("late") }).future()
+early: (() => { pause(700); print("early") }).future()
+(() => print("at once")).future()
+late.value()
+early.value()
+
+print("many of them")
+isRight: (index) => {
+    end: now() + (index * 7919) % 500 * 100000
+    timing.atNanoseconds(end).value()
+    now() >= end
+}
+waits: []
+for(index, 0, 500) { waits = [...waits, (() => isRight(index)).future()] }
+unused: []
+for(index, 0, 500) { unused = [...unused, timing.atNanoseconds(after(60000 + (index * 7919) % 500))] }
+for(index, 0, 500) { unused[(index * 263) % 500].cancel() }
+ended: 0
+for(wait in waits) { if(wait.value()) { ended = ended + 1 } }
+print(ended)
+cancelled: 0
+for(timer in unused) { if(errorOf(() => timer.value()) == "Cancelled") { cancelled = cancelled + 1 } }
+print(cancelled)
+
+print("cancelling")
+distant: timing.atNanoseconds(1 << 80)
+distant.cancel()
+print(errorOf(() => distant.value()))
+near: after(20)
+reached: timing.atNanoseconds(near)
+spend(near)
+// Nothing could tell the Future that its time came, but it has.
+reached.cancel()
+print(reached.value())
+isStarted: false
+waiting: (() => {
+    (() => {
+        isStarted = true
+        pause(600000)
+    }).ensure(() => print("cleanup"))
+}).future()
+// A wait whose deadline has come already does not let the other Task run.
+while(!isStarted) { pause(5) }
+waiting.cancel()
+print(errorOf(() => waiting.value()))
+
+print("observing")
+box: {}
+slow: timing.atNanoseconds(after(600000))
+value: (() => { pause(5); box }).future()
+print(timing.observeUntil(value, after(60000)).value() === box)
+print(timing.observeUntil(value, after(60000)).value() === box)
+print(errorOf(() => timing.observeUntil(value, now()).value()))
+broken: (() => { pause(5); fail() }).future()
+seen: signaledBy(timing.observeUntil(broken, after(60000)))
+print(seen === signaledBy(broken))
+expired: timing.observeUntil(slow, after(10))
+print(errorOf(() => expired.value()))
+print(signaledBy(expired) === signaledBy(expired))
+// The source ends after the deadline, before anything else can run.
+limit: after(50)
+busy: (() => { spend(limit); 5 }).future()
+print(errorOf(() => timing.observeUntil(busy, limit).value()))
+print(busy.value())
+one: timing.observeUntil(slow, after(60000))
+other: timing.observeUntil(slow, after(60000))
+one.cancel()
+print(errorOf(() => one.value()))
+slow.cancel()
+print(errorOf(() => other.value()))
+print(errorOf(() => timing.observeUntil(1, after(60000)).value()))
+print(errorOf(() => timing.observeUntil(value, -1).value()))
+print(errorOf(() => timing.observeUntil(value).value()))
+print(errorOf(() => (timing {}).observeUntil(value, after(60000)).value()))
+
+print("other modules and domains")
+print(Timers.hasTiming())
+print(Timers.hasClock())
+print(errorOf(() => ((given) => 1).parallel(timing).value()))
+print(errorOf(() => ((given) => 1).parallel([clock]).value()))
+print(((count) => count + 1).parallel(1).value())
+print(errorOf(() => Actor.spawn("./modules/Timers.protos", "waiter", [clock, clock])))
+
+print("other Actors")
+timing.note: 1
+start: now()
+actor: Actor.spawn("./modules/Timers.protos", "waiter", [timing, timing])
+print(actor.request("isSame").value())
+print(actor.request("hasNote").value())
+grants: actor.request("hasGrants").value()
+print(grants[0] || grants[1])
+print(actor.request("isAfter", start).value())
+print(errorOf(() => actor.request("echo", timing).value()))
+print(actor.request("wait", 5 * millisecond).value())
+actors: []
+for(index, 0, 20) {
+    actors = [...actors, Actor.spawn("./modules/Timers.protos", "waiter", [timing, timing])]
+}
+answers: []
+for(each in actors) {
+    for(index, 0, 5) { answers = [...answers, each.request("wait", (1 + index) * millisecond)] }
+}
+ended = 0
+for(answer in answers) { if(answer.value()) { ended = ended + 1 } }
+print(ended)
+
+print("an Actor that stops does not wait for its timers")
+held: actor.request("hold")
+print(actor.request("ready").value())
+actor.stop()
+print(actor.termination().value() === actor)
+print(errorOf(() => held.value()))
+
+// Nor does the program.
+timing.atNanoseconds(after(600000))
+print("end")

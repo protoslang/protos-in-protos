@@ -220,3 +220,7 @@ a frozen object cannot change|Range = 7
 import as a value is not supported yet|a: import; a("x")
 import as a value is not supported yet|a: import; a.resolve("x")
 this operation of files is not supported yet|Network.listenTcp()
+the slot already exists|clock: 1
+the slot already exists|entropy: 1
+an Entropy was expected|(entropy {}).bytes(1)
+the slot already exists|(timing, b): [1, 2]

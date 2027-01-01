@@ -33,7 +33,7 @@ ended: 3
 // the Tasks of the messages that began and have not ended. `isStarting` says that `first` can
 // continue, and `isExclusive` that the other Tasks have to wait in `held`. `mailbox` has the
 // `count` messages that it accepted, and `waiting` those that wait for a place there. `requests` has
-// the states of its own requests, `groups` those that wait until it serves, and `monitors` the
+// the states of its own requests and timers, `groups` those that wait until it serves, and `monitors` the
 // states of the Futures of its end, with their places. `object` is its ActorRef, the same one in
 // every domain. An Actor is also a place, with its `domain`, which is null when it ended, its
 // `carrier` and its `jobs`.
@@ -84,9 +84,10 @@ statesIn: (map) => {
 // How many messages an Actor accepts before it begins them.
 mailboxSize: 256
 
-// What crosses between Actors. A resolved reference crosses only when one is created.
-messageRules: { closures: false; kept: [actors, groups, processes] }
-creationRules: { closures: false; kept: [actors, groups, processes, references] }
+// What crosses between Actors. A resolved reference and the objects of `renewedKind` cross only when
+// one is created.
+messageRules: { closures: false; renews: false; kept: [actors, groups, processes] }
+creationRules: { closures: false; renews: true; kept: [actors, groups, processes, references] }
 // Whether some value has contents, so it needs a copy.
 haveContents: (values) => {
     index: Runtime.length(values) - 1
@@ -498,6 +499,12 @@ sendMessage: (name, ...given) => {
     prepare: prepareMessage(this, name)
     operationFor(prepare(given))
 }
+// A state is there while it is pending.
+keepRequest = (state) => {
+    requests: Runtime.task().actor.requests
+    requests[state] = true
+    enqueue(state.waiters, () => requests.remove(state))
+}
 requestMessage: (name, ...given) => {
     prepare: prepareMessage(this, name)
     delivery: prepare(given)
@@ -512,10 +519,7 @@ requestMessage: (name, ...given) => {
         }
     }
     delivery.reply = state
-    // A state is there while it is pending.
-    requests: Runtime.task().actor.requests
-    requests[state] = true
-    enqueue(state.waiters, () => requests.remove(state))
+    keepRequest(state)
     Runtime.lock()
     dispatch(delivery)
     Runtime.unlock()

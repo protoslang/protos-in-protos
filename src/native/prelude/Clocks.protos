@@ -1,0 +1,259 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `clock` and `timing`. This is a part of the prelude, which `Errors.protos` describes, but only in
+//! the programs that name one of them.
+
+// ---- Times
+
+// The signed Integer in 8 octets, from the last one.
+timePart: (buffer, start) => {
+    total: Runtime.octet(buffer, start + 7)
+    if(total > 127) { total = total - 256 }
+    index: start + 6
+    while(index >= start) {
+        total = 256 * total + Runtime.octet(buffer, index)
+        index = index - 1
+    }
+    total
+}
+// The nanoseconds of a clock of the system, or null when it fails.
+timeOf: (number) => {
+    buffer: Runtime.blank(16)
+    if(Runtime.read_clock(number, buffer) < 0) { return null }
+    1000000000 * timePart(buffer, 0) + timePart(buffer, 8)
+}
+// The numbers of the clocks in Linux.
+civilClock: 0
+steadyClock: 1
+
+// The nanoseconds since this ran, or null when they are not known.
+firstTime: timeOf(steadyClock)
+elapsed: () => {
+    time: timeOf(steadyClock)
+    if((time === null) || (firstTime === null) || (time < firstTime)) { null } else { time - firstTime }
+}
+
+// ---- Timers
+
+// A timer has a job, which runs when its `deadline` comes. Until then it counts as one of its
+// place, which so stays in this carrier. `isWaiting` is whether the timer is in the carrier.
+//
+// Those of a carrier are a tree where no timer is after its children, and `timers` is the first one.
+// `child` is the first child, `next` the next one of the same parent, and `previous` the one
+// before it, or the parent for the first. Adding a timer takes the same time with any number of them,
+// and removing one, on average, the logarithm of that number.
+
+// Gives a tree another child.
+hang: (parent, timer) => {
+    other: parent.child
+    timer.next = other
+    timer.previous = parent
+    if(other !== null) { other.previous = timer }
+    parent.child = timer
+    parent
+}
+// Joins two trees, which can be null.
+meld: (first, second) => {
+    if(first === null) { return second }
+    if(second === null) { return first }
+    if(second.deadline < first.deadline) { hang(second, first) } else { hang(first, second) }
+}
+// Joins the children of a timer: first in pairs, and then the pairs from the last one.
+meldChildren: (timer) => {
+    child: timer.child
+    timer.child = null
+    pairs: null
+    while(child !== null) {
+        second: child.next
+        following: null
+        child.next = null
+        child.previous = null
+        if(second !== null) {
+            following = second.next
+            second.next = null
+            second.previous = null
+        }
+        pair: meld(child, second)
+        pair.next = pairs
+        pairs = pair
+        child = following
+    }
+    tree: null
+    while(pairs !== null) {
+        pair: pairs
+        pairs = pair.next
+        pair.next = null
+        tree = meld(tree, pair)
+    }
+    tree
+}
+removeTimer: (carrier, timer) => {
+    if(carrier.timers === timer) {
+        carrier.timers = meldChildren(timer)
+    } else {
+        previous: timer.previous
+        following: timer.next
+        if(previous.child === timer) { previous.child = following } else { previous.next = following }
+        if(following !== null) { following.previous = previous }
+        timer.next = null
+        timer.previous = null
+        carrier.timers = meld(carrier.timers, meldChildren(timer))
+    }
+    carrier.timerCount = carrier.timerCount - 1
+    timer.isWaiting = false
+}
+// How many timers a carrier can have.
+timerLimit: 65536
+addTimer: (end, action) => {
+    carrier: Runtime.carrier()
+    user: Runtime.task().place
+    timer: {
+        deadline: end
+        job: { place: user; work: [action] }
+        isWaiting: true
+        child: null
+        next: null
+        previous: null
+    }
+    carrier.timers = meld(carrier.timers, timer)
+    carrier.timerCount = carrier.timerCount + 1
+    Runtime.lock()
+    user.jobs = user.jobs + 1
+    Runtime.unlock()
+    timer
+}
+// Only the carrier of the timer does this.
+withdrawTimer: (timer) => {
+    removeTimer(Runtime.carrier(), timer)
+    user: timer.job.place
+    Runtime.lock()
+    user.jobs = user.jobs - 1
+    Runtime.unlock()
+}
+// The system waits up to a day, and then the time that is left is calculated again.
+expire = (carrier) => {
+    while(carrier.timers !== null) {
+        timer: carrier.timers
+        time: elapsed()
+        if((time !== null) && (time < timer.deadline)) {
+            left: (timer.deadline - time + 999999).div(1000000)
+            if(left > 86400000) { left = 86400000 }
+            return left
+        }
+        removeTimer(carrier, timer)
+        runJob(carrier, timer.job)
+    }
+    -1
+}
+
+// A Future that ends when its deadline comes or when it is cancelled, as the time of that moment
+// says. Something else can end its state before. `expired` ends it when the deadline has come.
+waitUntil: (state, deadline) => (expired) => {
+    conclude: () => {
+        time: elapsed()
+        if(time === null) {
+            reject(state, IOError {})
+        } else {
+            if(time < deadline) { abandon(state) } else { expired() }
+        }
+    }
+    timer: addTimer(deadline, conclude)
+    state.task = { isRequested: false; isIsolated: false; wake: conclude }
+    enqueue(state.waiters, () => if(timer.isWaiting) { withdrawTimer(timer) })
+    if(keepRequest !== null) { keepRequest(state) }
+    newFuture(state)
+}
+// Takes an entry out of a queue that has it.
+removeEntry: (queue, entry) => {
+    previous: null
+    current: queue.first
+    while(current !== entry) {
+        previous = current
+        current = current.next
+    }
+    if(previous === null) { queue.first = entry.next } else { previous.next = entry.next }
+    if(entry.next === null) { queue.last = previous }
+}
+
+// ---- What the program receives
+
+// The kinds of their records.
+clocks: {}
+timings: {}
+Runtime.share(clocks)
+Runtime.share(timings)
+renewedKind = timings
+
+clockProtocol: {}
+clockProtocol.epochNanoseconds: () => {
+    requireArgument((recordIn(this, clocks) !== null) && (Runtime.count() == 0))
+    time: timeOf(civilClock)
+    if(time === null) { signal(IOError {}) }
+    time
+}
+Runtime.share(clockProtocol)
+clock: Runtime.attach(clockProtocol {}, clocks {})
+
+isDeadline: (value) => Runtime.isInteger(value) && (value >= 0)
+hasTimerPlace: () => Runtime.carrier().timerCount < timerLimit
+
+timingProtocol: {}
+timingProtocol.monotonicNanoseconds: () => {
+    requireArgument((recordIn(this, timings) !== null) && (Runtime.count() == 0))
+    time: elapsed()
+    if(time === null) { signal(IOError {}) }
+    time
+}
+timingProtocol.atNanoseconds: (deadline) => {
+    isRight: (recordIn(this, timings) !== null) && (Runtime.count() == 1) && isDeadline(deadline)
+    if(!isRight) { return failed(InvalidIOArgument) }
+    time: elapsed()
+    if(time === null) { return failed(IOError) }
+    if(time >= deadline) { return resolved(null) }
+    if(!hasTimerPlace()) { return failed(IOCapacityExhausted) }
+    state: newState(null)
+    begin: waitUntil(state, deadline)
+    begin(() => resolve(state, null))
+}
+// The source ends when its state does, so the time of that moment decides.
+timingProtocol.observeUntil: (source, deadline) => {
+    isRight: (recordIn(this, timings) !== null) && (Runtime.count() == 2) && isDeadline(deadline)
+    observed: if(isRight) { stateIn(source) } else { null }
+    if(observed === null) { return failed(InvalidIOArgument) }
+    time: elapsed()
+    if(time === null) { return failed(IOError) }
+    if(time >= deadline) { return failed(DeadlineExceeded) }
+    state: newState(null)
+    if(!observed.isPending) {
+        copyOutcome(state, observed)
+        return newFuture(state)
+    }
+    if(!hasTimerPlace()) { return failed(IOCapacityExhausted) }
+    enqueue(observed.waiters, () => {
+        end: elapsed()
+        if(end === null) {
+            reject(state, IOError {})
+        } else {
+            if(end < deadline) { copyOutcome(state, observed) } else { reject(state, DeadlineExceeded {}) }
+        }
+    })
+    entry: observed.waiters.last
+    enqueue(state.waiters, () => if(observed.isPending) { removeEntry(observed.waiters, entry) })
+    begin: waitUntil(state, deadline)
+    begin(() => reject(state, DeadlineExceeded {}))
+}
+Runtime.share(timingProtocol)
+timing: Runtime.attach(timingProtocol {}, timings {})

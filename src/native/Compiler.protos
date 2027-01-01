@@ -111,6 +111,9 @@ projects: false
 // The optional files of the prelude that the program needs.
 needed: null
 
+// The variables that the program finds, those of `granted` whose files it has.
+grants: null
+
 // The names of the slots of the standard objects of the prelude.
 provided: null
 
@@ -202,6 +205,11 @@ compileWith: (path, read, files) => {
     escapesNaming = false
     projects = false
     needed = %{}
+    grants = %{}
+    granted.each((name, origin) => {
+        file: grantFiles.atIfAbsent(name, () => null)
+        if((file === null) || Arrays.any(files, (known) => known == file)) { grants[name] = origin }
+    })
     provided = %{}
     module = addModule("prelude", "", joined("prelude/", files))
     survey(module.body)
@@ -216,6 +224,8 @@ compileWith: (path, read, files) => {
     added = %{}
     entry = load("program", path)
     first: entry.number
+    // Its context can be asked for any name.
+    if(entry.isExposed) { grantFiles.each((name, file) => { needed[file] = true }) }
     // The survey of a module adds those that it imports.
     index: first
     while(index < modules.size()) {
@@ -243,10 +253,10 @@ preludeFiles: [
 ]
 // The others, which are only in the programs that need them, and run in this order after those.
 // Every domain has a place for each site of the prelude, so the other programs would pay for them.
-// A program that names `Actor` needs the first one.
+// A program that names `Actor` needs the first one, and `grantFiles` has others.
 optionalFiles: [
-    "Actors.protos", "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos",
-    "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos"
+    "Actors.protos", "Clocks.protos", "Entropy.protos", "SquareRoots.protos", "LinearAlgebra.protos",
+    "Network.protos", "Sealed.protos", "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos"
 ]
 // Those that a module of the Standard Library needs.
 moduleFiles: %{
@@ -314,11 +324,34 @@ facilities: %{
 }
 
 // The variables that the program finds, but not the files that it imports.
-granted: %{ "process": "process"; "hostPaths": "hostPaths" }
+granted: %{
+    "process": "process"; "hostPaths": "hostPaths"; "clock": "clock"; "timing": "timing"; "entropy": "entropy"
+}
+// The optional files of the prelude that have some of them, and also those that have a message that a
+// file can send to what it receives with another name.
+grantFiles: %{
+    "clock": "Clocks.protos"; "timing": "Clocks.protos"; "entropy": "Entropy.protos"
+    "epochNanoseconds": "Clocks.protos"; "monotonicNanoseconds": "Clocks.protos"
+    "atNanoseconds": "Clocks.protos"; "observeUntil": "Clocks.protos"
+}
+
+// Finds the files that a node needs because it has one of those names, or gives it to a message that
+// looks for a slot.
+namingKinds: %{ "Lookup": true; "Member": true; "Send": true; "Create": true; "Assign": true }
+findGrants: (node) => {
+    names: []
+    if(namingKinds.containsKey(node.kind)) { names = [node.name] }
+    if(node.kind == "CreateAll") { names = node.names }
+    if(node.kind == "Send") {
+        written: literalIn(node, 0)
+        if(written !== null) { names = [node.name, written] }
+    }
+    for(name in names) { if(grantFiles.containsKey(name)) { needed[grantFiles[name]] = true } }
+}
 
 facilitiesOf: (module) => {
     if((module.owner == "std") || (module.owner == "native")) { return facilities.atIfAbsent(module.path, () => %{}) }
-    if((module.owner == "program") && !module.repeats) { granted } else { %{} }
+    if((module.owner == "program") && !module.repeats) { grants } else { %{} }
 }
 
 addModule: (owningName, file, text) => {
@@ -632,6 +665,7 @@ survey: (node) => {
     if(specifier !== null) { importedAs(specifier) }
     if(namesModule(node) && (specifier === null)) { load("native", resolverPath) }
     if(isLookup(node, "Actor")) { needed["Actors.protos"] = true }
+    if((module.owner == "program") || (module.owner == "modules")) { findGrants(node) }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
     if((node.kind == "Create") && isControl(node.name)) { addSlotName(node.name) }

@@ -45,11 +45,13 @@ dequeue: (queue) => {
 //     inbox        the jobs that others sent for the domains that run here
 //     signal       what wakes the thread, or null while it has never waited
 //     isResting    whether the thread waits until something wakes it
-//     isWatching   whether it waits for a standard stream too
+//     isWatching   whether it waits for a standard stream or a deadline too
 //     isSearching  whether it looks for a job, because it has been woken or started for that, or
 //                  has nothing to do
 //     runsJob      whether it runs a job now, while the Task that it has waits
 //     turns        how many times it has chosen a Task
+//     timers       what waits for a deadline here, or null. `Clocks.protos` describes it
+//     timerCount   how many they are
 //
 // The lock protects `inbox`, `isResting`, `isWatching` and `isSearching`, and the variables below.
 newCarrier: () => ({
@@ -66,7 +68,12 @@ newCarrier: () => ({
     isSearching: false
     runsJob: false
     turns: 0
+    timers: null
+    timerCount: 0
 })
+// Runs the timers of a carrier whose deadlines have come, and answers how many milliseconds are left
+// until the next one, or -1 without timers. Only `Clocks.protos` gives it, and creates timers.
+expire: null
 mainCarrier: newCarrier()
 Runtime.setCarrier(mainCarrier)
 carriers: [mainCarrier]
@@ -252,7 +259,16 @@ findJob: (carrier) => {
 }
 // Waits for something to do when no Task is ready, and answers whether there can be something.
 rest: (carrier) => {
-    if(!hasJobs) { return usesStreams && attend(-1, null) }
+    time: -1
+    if(carrier.timers !== null) {
+        time = expire(carrier)
+        if(carrier.ready.first !== null) { return true }
+    }
+    if(!hasJobs) {
+        if(usesStreams && attend(time, null)) { return true }
+        if(time >= 0) { poll([], time) }
+        return time >= 0
+    }
     if(findJob(carrier)) {
         runJobs(carrier)
         return true
@@ -262,15 +278,15 @@ rest: (carrier) => {
     Runtime.lock()
     endSearch(carrier)
     isNeeded: (carrier.inbox.first !== null) || (unplaced.first !== null)
-    isLast: !isNeeded && !watches && isLastAwake(carrier)
+    isLast: !isNeeded && !watches && (time < 0) && isLastAwake(carrier)
     if(!isNeeded && !isLast) {
-        carrier.isWatching = watches
+        carrier.isWatching = watches || (time >= 0)
         carrier.isResting = true
     }
     Runtime.unlock()
     if(isLast) { return false }
     if(!isNeeded) {
-        if(watches) { attend(-1, carrier.signal) } else { poll([carrier.signal], -1) }
+        if(watches) { attend(time, carrier.signal) } else { poll([carrier.signal], time) }
         Runtime.lock()
         wasWoken: !carrier.isResting
         carrier.isResting = false

@@ -85,7 +85,7 @@ test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Contexts Streams Indexing)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Clocks Entropy Contexts Streams Indexing)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -95,7 +95,7 @@ test-native-same-%:
 	@echo "passed: tests/native/$*.protos"
 
 # The programs that run in several threads must print the same when there is only one processor.
-test-native-one-processor: $(addprefix test-native-one-processor-,Futures Isolation Actors Carriers)
+test-native-one-processor: $(addprefix test-native-one-processor-,Futures Isolation Actors Carriers Clocks)
 
 test-native-one-processor-%: test-native-same-%
 	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/$* > target/native/$*.single

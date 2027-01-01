@@ -18,9 +18,13 @@
 
 // A graph that is being copied. `copies` has the copy of each object, and `found` those whose
 // contents are not copied yet, with their copies. No code of the program runs meanwhile. The rules
-// say whether Closures cross, and the kinds of the records of the objects that cross as themselves.
+// say whether Closures cross, the kinds of the records of the objects that cross as themselves, and
+// whether those with a record of `renewedKind` cross.
 newGraph: (chosen) => ({ copies: IdentityMap(); found: newQueue(); isRefused: false; rules: chosen })
-parallelRules: { closures: true; kept: [] }
+parallelRules: { closures: true; renews: false; kept: [] }
+// What receives one of these objects gets a new one with the same record, without the slots that the
+// program gave it. It is null when no optional file has such a kind.
+renewedKind: null
 
 isAmong: (values, wanted) => {
     index: Runtime.length(values) - 1
@@ -46,7 +50,8 @@ canCross: (object) => {
 // objects of the prelude.
 copyOf: (graph, value) => {
     if(!Runtime.constructs(value) || (value === fail)) { return value }
-    if(!canCross(value) || (!graph.rules.closures && Runtime.isClosure(value))) {
+    isRenewed: graph.rules.renews && (renewedKind !== null) && (recordIn(value, renewedKind) !== null)
+    if(!isRenewed && (!canCross(value) || (!graph.rules.closures && Runtime.isClosure(value)))) {
         if(isKept(graph.rules, value)) { return value }
         graph.isRefused = true
         return null
@@ -55,10 +60,14 @@ copyOf: (graph, value) => {
     position: Runtime.search(graph.copies, value, 2)
     // The value of an entry is two words after its key.
     if(position >= 0) { return Runtime.element(graph.copies, position + 2) }
-    copy: emptyCopy(graph, value)
+    copy: if(isRenewed) { renew(value) } else { emptyCopy(graph, value) }
     Runtime.put(graph.copies, value, copy, 2)
-    enqueue(graph.found, [value, copy])
+    if(!isRenewed) { enqueue(graph.found, [value, copy]) }
     copy
+}
+renew: (value) => {
+    parent: Runtime.parent(value)
+    Runtime.attach(parent {}, Runtime.attached(value))
 }
 // A new object of the same kind, without slots, elements or entries, except the octets of a Bytes.
 emptyCopy: (graph, value) => {

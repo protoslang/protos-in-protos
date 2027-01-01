@@ -1,0 +1,67 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `entropy`. It prints no octet, because each run has others.
+
+Timers: import("./modules/Timers.protos")
+
+kinds: [
+    ["InvalidIOArgument", InvalidIOArgument], ["IOLifecycleError", IOLifecycleError],
+    ["NonTransferableValue", NonTransferableValue], ["NonParallelValue", NonParallelValue]
+]
+errorOf: (work) => Error.handle(() => { work(); "none" }, (error) => {
+    name: "another"
+    for(kind in kinds) { if(error.parent() === kind[1]) { name = kind[0] } }
+    name
+})
+// How many of the last octets of two Bytes of the same size are different.
+differences: (one, other) => {
+    found: 0
+    for(index, one.size() - 32, one.size()) { if(one[index] != other[index]) { found = found + 1 } }
+    found
+}
+
+for(size in [0, 1, 32, 256, 257, 1000, 65536]) { print(entropy.bytes(size).value().size()) }
+for(size in [32, 300, 65536]) {
+    print(differences(entropy.bytes(size).value(), entropy.bytes(size).value()) > 8)
+}
+// All the octets appear among so many.
+seen: %{}
+entropy.bytes(65536).value().each((octet) => { seen[octet] = true })
+print(seen.size())
+
+empty: entropy.bytes(0).value()
+empty.add(7)
+print(empty[0])
+print(entropy.bytes(0).value().size())
+
+for(wrong in [-1, 65537, 1 << 80, 1.0, "1", null]) { print(errorOf(() => entropy.bytes(wrong).value())) }
+print(errorOf(() => entropy.bytes().value()))
+print(errorOf(() => entropy.bytes(1, 2).value()))
+print(errorOf(() => (entropy {}).bytes(1)))
+print(errorOf(() => (entropy {}).close()))
+
+print(Timers.hasEntropy())
+print(errorOf(() => ((given) => 1).parallel(entropy).value()))
+print(errorOf(() => Actor.spawn("./modules/Timers.protos", "waiter", [entropy, entropy])))
+print(((given) => given.size()).parallel(entropy.bytes(5).value()).value())
+
+print(errorOf(() => entropy.close(1).value()))
+print(entropy.bytes(3).value().size())
+print(entropy.close().value() === entropy)
+print(entropy.close().value() === entropy)
+print(errorOf(() => entropy.bytes(1).value()))
+print(errorOf(() => entropy.bytes(0).value()))
+print(errorOf(() => entropy.bytes(-1).value()))

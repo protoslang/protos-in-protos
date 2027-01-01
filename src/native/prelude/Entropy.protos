@@ -1,0 +1,60 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `entropy`. This is a part of the prelude, which `Errors.protos` describes, but only in the
+//! programs that name it.
+
+// The kind of its record, which says whether it is closed.
+entropies: {}
+Runtime.share(entropies)
+entropyOf: (value) => {
+    record: recordIn(value, entropies)
+    Runtime.require(record !== null, "an Entropy was expected")
+    record
+}
+// A buffer with random octets, or null when the system does not give them. The system gives up to
+// 256 at once without an interruption.
+randomOctets: (size) => {
+    buffer: Runtime.blank(size)
+    position: 0
+    while(position < size) {
+        wanted: size - position
+        if(wanted > 256) { wanted = 256 }
+        count: Runtime.read_random(buffer, position, wanted)
+        if(count <= 0) { return null }
+        position = position + count
+    }
+    buffer
+}
+
+entropyProtocol: {}
+// The octets are complete before the Future is answered, so neither a cancellation nor `close` finds
+// an operation that has not ended.
+entropyProtocol.bytes: (count) => {
+    record: entropyOf(this)
+    isRight: (Runtime.count() == 1) && Runtime.isInteger(count) && (count >= 0) && (count <= 65536)
+    if(!isRight) { return failed(InvalidIOArgument) }
+    if(record.isClosed) { return failed(IOLifecycleError) }
+    buffer: randomOctets(count)
+    if(buffer === null) { failed(IOError) } else { resolved(Runtime.wrap(buffer, count)) }
+}
+entropyProtocol.close: () => {
+    record: entropyOf(this)
+    if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
+    record.isClosed = true
+    resolved(this)
+}
+Runtime.share(entropyProtocol)
+entropy: Runtime.attach(entropyProtocol {}, entropies { isClosed: false })

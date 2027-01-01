@@ -69,6 +69,16 @@ tests: [
         Assertions.require(!has("print(import.isReference(1))"))
         Assertions.require(has("print(Actor.current() == 1)"))
     }),
+    Test("has the part of the prelude for clocks only in the programs that can find them", () => {
+        has: (files) => Text.indexOf(compile(files), "call i64 @read_clock(") !== null
+        for(source in ["print(1)", "a: { b: 1 }; a.slotValue(\"b\")"]) {
+            Assertions.require(!has(%{ "program.protos": source }))
+        }
+        for(source in [
+            "clock.epochNanoseconds()", "timing.monotonicNanoseconds()", "this.slotValue(\"timing\")",
+            "context.slotNames()", "f: (local) => local.atNanoseconds(1)"
+        ]) { Assertions.require(has(%{ "program.protos": source })) }
+    }),
     Test("has the other optional parts of the prelude only in the programs that need them", () => {
         has: (files) => Text.indexOf(compile(files), "a value of this family was expected") !== null
         Assertions.require(!has(%{ "program.protos": "print(1)" }))
