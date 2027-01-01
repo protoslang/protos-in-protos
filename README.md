@@ -9,7 +9,7 @@ implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
 > modules of the Standard Library, with Actors, and with files and standard streams.
-> Network and external processes are missing, and only native code has clocks and entropy. The
+> Network is missing, and only native code has clocks, entropy and external processes. The
 > experimental command
 > [`protos-llvm`](#the-protos-llvm-command) runs a program as native code. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
@@ -82,7 +82,7 @@ so the code of a domain never runs in two threads at once and needs no locks. `p
 program faster when each computation takes longer than the copy of what crosses: a very small one
 takes about 10 microseconds. What fills the memory with new objects gains less than what only
 computes, because all the threads have the same memory, with one collector that stops them all. Only
-the first thread uses the standard streams.
+the first thread uses the standard streams, and starts children and uses their pipes.
 
 Each Actor has a domain too. It has a Task, with its stack, only while it starts or answers a
 message, and it can continue in another thread after that. But its domain has its own places where
@@ -250,9 +250,17 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   nearest deadline. Each thread can have 65536 waits at once, and another one gives
   `IOCapacityExhausted`. `timing` can be given to an Actor when it is created.
 - `entropy`, with `bytes` and `close`. The system gives the octets before the Future is answered.
-  Only the file of the program has the names `clock`, `timing`, `entropy`, `filesystem` and
-  `hostPaths`, and only the programs
+  Only the file of the program has the names `clock`, `timing`, `entropy`, `execution`,
+  `filesystem` and `hostPaths`, and only the programs
   that use them, or `context` there, have their code.
+- `execution`, with `start` and `startGroup`, and their children, with `stdin`, `stdout`, `stderr`,
+  `wait`, `terminate` and `endGroup`, so `std:io/commands` works. A name without `/` is searched in
+  the directories of the `PATH` of the program, which is read once, and a directory of a child has
+  to be absolute. The grant has up to 16 children at once, each one until it has ended and its
+  three ends are closed, and another one gives `IOCapacityExhausted`. The thread waits until the
+  program of a new child has started. When the program ends, it asks the children that still run
+  to end, forces the end of their groups, and does not wait for them. The grant can be given to an
+  Actor, but not a child nor its ends.
 - `process.args()`, `process.environment()` and `process.setExitCode(status)`.
 - `hostPaths`, with `locate` and `resolve`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.

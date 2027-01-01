@@ -25,6 +25,9 @@ parallelRules: { closures: true; renews: false; kept: [] }
 // What receives one of these objects gets a new one with the same record, without the slots that the
 // program gave it. It is null when no optional file has such a kind.
 renewedKind: null
+// The objects with a record of this kind go to another Actor as themselves, but not to `parallel`,
+// whose Closures cross. It is null when no optional file has such a kind.
+delegatedKind: null
 
 isAmong: (values, wanted) => {
     index: Runtime.length(values) - 1
@@ -34,7 +37,8 @@ isAmong: (values, wanted) => {
 isKept: (rules, object) => {
     record: Runtime.attached(object)
     if(record === null) { return false }
-    isAmong(rules.kept, Runtime.parent(record))
+    kind: Runtime.parent(record)
+    isAmong(rules.kept, kind) || (!rules.closures && (kind === delegatedKind))
 }
 
 // Whether an object can go to another domain. Of those that have a record, only those of

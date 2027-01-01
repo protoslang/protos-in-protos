@@ -1,0 +1,633 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `execution` and the processes that it starts. This is a part of the prelude, which
+//! `Errors.protos` describes, but only in the programs that can have it.
+//!
+//! Only the first carrier starts, watches and ends children, and uses their pipes, so their records
+//! need no lock. The others send it their operations, as those of the standard streams.
+
+// The kinds of the records of the grant, of the children and of their ends.
+executions: {}
+childProcesses: {}
+exitStatuses: {}
+Runtime.share(executions)
+Runtime.share(childProcesses)
+Runtime.share(exitStatuses)
+delegatedKind = executions
+Runtime.append(crossingKinds, exitStatuses)
+
+// A number of 4 octets in a buffer of the system.
+numberAt: (buffer, start) => {
+    total: 0
+    index: start + 3
+    while(index >= start) {
+        total = 256 * total + Runtime.octet(buffer, index)
+        index = index - 1
+    }
+    total
+}
+// Closes those that are open.
+closeNumbers: (numbers) => {
+    for(number in numbers) { if(number >= 0) { Runtime.close_file(number) } }
+}
+// Gives a number of at least 3 to the file in a position, or a negative one when that fails.
+raiseEnd: (ends, position) => {
+    number: Runtime.element(ends, position)
+    if(number < 3) {
+        Runtime.replace(ends, position, Runtime.raise_file(number))
+        Runtime.close_file(number)
+    }
+}
+// What reads a new pipe and what writes in it, or null.
+newPipe: () => {
+    buffer: Runtime.blank(8)
+    if(Runtime.new_pipe(buffer) < 0) { return null }
+    ends: [numberAt(buffer, 0), numberAt(buffer, 4)]
+    raiseEnd(ends, 0)
+    raiseEnd(ends, 1)
+    if((ends[0] < 0) || (ends[1] < 0)) {
+        closeNumbers(ends)
+        return null
+    }
+    ends
+}
+
+// ---- What a program to start is
+
+// The directories of `PATH`, which is read when it is first used. A relative one counts from that where
+// the program started.
+searchDirectories: null
+directoriesIn: (entry, origin) => {
+    found: []
+    size: Runtime.octets(entry)
+    start: 5
+    position: 5
+    while(position <= size) {
+        if((position == size) || (Runtime.octet(entry, position) == 58)) {
+            text: textIn(Runtime.part(entry, start, position, 0))
+            if(text !== null) {
+                if((text == "") || (Runtime.octet(text, 0) != 47)) { text = Runtime.concat([origin, "/", text]) }
+                found = [...found, text]
+            }
+            start = position + 1
+        }
+        position = position + 1
+    }
+    found
+}
+pathDirectories: () => {
+    index: 0
+    entry: Runtime.environment_entry(0)
+    while((entry !== null) && ((Runtime.octets(entry) < 5) || (before(entry, 5) != "PATH="))) {
+        index = index + 1
+        entry = Runtime.environment_entry(index)
+    }
+    if(entry === null) { return ["/bin", "/usr/bin"] }
+    origin: Runtime.real_path(".\u{0}")
+    directoriesIn(entry, if(Runtime.isSmall(origin)) { "." } else { origin })
+}
+// The texts for the system of the files that a name can be.
+candidatesOf: (name) => {
+    if(hasOctet(name, 47)) { return [terminated(name)] }
+    if(searchDirectories === null) { searchDirectories = pathDirectories() }
+    found: []
+    for(directory in searchDirectories) { found = [...found, Runtime.concat([directory, "/", name, "\u{0}"])] }
+    found
+}
+
+isText: (value) => Runtime.isString(value) && !hasOctet(value, 0)
+// The arguments of the program, with its name first, or null.
+valuesOf: (name, given) => {
+    if(!Runtime.isArray(given)) { return null }
+    size: Runtime.length(given)
+    found: Runtime.newArray(size + 1)
+    Runtime.append(found, terminated(name))
+    index: 0
+    while(index < size) {
+        value: Runtime.element(given, index)
+        if(!isText(value)) { return null }
+        Runtime.append(found, terminated(value))
+        index = index + 1
+    }
+    found
+}
+// The entries of the environment, or null. No method of the Map runs.
+variablesOf: (given) => {
+    if(!Runtime.isMap(given)) { return null }
+    found: []
+    end: 3 * Runtime.usedEntries(given)
+    position: 0
+    while(position < end) {
+        // The key of a removed entry is 0.
+        key: Runtime.received(given, position)
+        if(!Runtime.isLeft(key)) {
+            value: Runtime.element(given, position + 2)
+            if(!isText(key) || !isText(value)) { return null }
+            if((key == "") || hasOctet(key, 61)) { return null }
+            found = [...found, Runtime.concat([key, "=", value, "\u{0}"])]
+        }
+        position = position + 3
+    }
+    found
+}
+// The four arguments of a start as they are now, or null when one of them is not valid. `chosen`
+// are the flags for `spawn`.
+requestOf: (given, chosen) => {
+    program: Runtime.element(given, 0)
+    if(!isText(program)) { return null }
+    if((program == "") || (hasOctet(program, 47) && (Runtime.octet(program, 0) != 47))) { return null }
+    argumentTexts: valuesOf(program, Runtime.element(given, 1))
+    environmentTexts: variablesOf(Runtime.element(given, 2))
+    if((argumentTexts === null) || (environmentTexts === null)) { return null }
+    place: Runtime.element(given, 3)
+    if((place !== null) && (!isText(place) || (place == ""))) { return null }
+    ({
+        name: program
+        values: argumentTexts
+        variables: environmentTexts
+        directory: if(place === null) { ".\u{0}" } else { terminated(place) }
+        // The grant admits only an absolute one.
+        isRelative: (place !== null) && (Runtime.octet(place, 0) != 47)
+        flags: chosen
+    })
+}
+
+// ---- Exits
+
+statusProtocol: {}
+statusOf: (value) => {
+    record: recordIn(value, exitStatuses)
+    Runtime.require(record !== null, "an ExitStatus was expected")
+    record
+}
+statusProtocol.exited: () => {
+    record: statusOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.code !== null
+}
+statusProtocol.exitCode: () => {
+    record: statusOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.code
+}
+statusProtocol.signaled: () => {
+    record: statusOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.code === null
+}
+Runtime.share(statusProtocol)
+
+// A zeroed buffer for what `waitid` says.
+newObservation: () => {
+    buffer: Runtime.blank(128)
+    for(index, 0, 28) { Runtime.write(buffer, index, 0) }
+    buffer
+}
+// The status of a child is null while it runs, false when it cannot be known, and then the record
+// of its ExitStatus.
+answerWait: (state, status) => {
+    if(status === false) {
+        reject(state, IOError {})
+    } else {
+        resolve(state, Runtime.freeze(Runtime.attach(statusProtocol {}, status)))
+    }
+}
+noteExit: (record, status) => {
+    record.status = status
+    Runtime.close_file(record.number)
+    record.number = -1
+    unwatch(record)
+    operation: dequeue(record.operations)
+    while(operation !== null) {
+        if(operation.state.isPending) { answerWait(operation.state, status) }
+        operation = dequeue(record.operations)
+    }
+}
+// Answers whether the child has ended, and notes how. The leader of a group is not reaped until
+// its group has ended, so no other process gets its number.
+look: (record) => {
+    if(record.status === null) {
+        buffer: newObservation()
+        // `WEXITED` and `WNOHANG`, and `WNOWAIT` for a leader.
+        options: if(record.isGroup) { 16777221 } else { 5 }
+        if(Runtime.observe_child(record.pid, options, buffer) < 0) {
+            record.isReaped = true
+            noteExit(record, false)
+        } else {
+            if(numberAt(buffer, 16) != 0) {
+                cause: numberAt(buffer, 8)
+                status: false
+                if(cause == 1) { status = exitStatuses { code: numberAt(buffer, 24) } }
+                if((cause == 2) || (cause == 3)) { status = exitStatuses { code: null } }
+                record.isReaped = !record.isGroup
+                noteExit(record, status)
+            }
+        }
+    }
+    record.status !== null
+}
+reap: (record) => {
+    Runtime.observe_child(record.pid, 5, newObservation())
+    record.isReaped = true
+}
+
+// ---- Groups, which `/proc` describes
+
+// The Integer that a name of decimal digits writes, or null.
+processNumber: (name) => {
+    size: Runtime.octets(name)
+    total: 0
+    index: 0
+    while(index < size) {
+        digit: Runtime.octet(name, index) - 48
+        if((digit < 0) || (digit > 9)) { return null }
+        total = 10 * total + digit
+        index = index + 1
+    }
+    total
+}
+// The number from a position of a buffer up to a space.
+fieldNumber: (buffer, position) => {
+    total: 0
+    digit: Runtime.octet(buffer, position) - 48
+    while((digit >= 0) && (digit <= 9)) {
+        total = 10 * total + digit
+        position = position + 1
+        digit = Runtime.octet(buffer, position) - 48
+    }
+    total
+}
+// Where the field after that of a position starts.
+nextField: (buffer, position) => {
+    while(Runtime.octet(buffer, position) != 32) { position = position + 1 }
+    position + 1
+}
+// Whether a process is a member of a group and executes, or null when that is not known. A zombie
+// whose other threads still run is executing.
+executesIn: (name, group) => {
+    text: terminated(Runtime.concat(["/proc/", name, "/stat"]))
+    number: Runtime.open_file(text, safely, 0)
+    // It can have ended: `ENOENT` and `ESRCH`.
+    if(number < 0) {
+        if((number == -2) || (number == -3)) { return false }
+        return null
+    }
+    buffer: Runtime.blank(1024)
+    count: Runtime.read_file(number, buffer, 1024)
+    Runtime.close_file(number)
+    if(count <= 0) { return false }
+    // The name of the command can have anything, so the fields are counted after its last `)`:
+    // the state, the parent, the group, and 15 more up to the number of threads.
+    position: count - 1
+    while((position >= 0) && (Runtime.octet(buffer, position) != 41)) { position = position - 1 }
+    if(position < 0) { return null }
+    position = position + 2
+    status: Runtime.octet(buffer, position)
+    position = nextField(buffer, nextField(buffer, position))
+    if(fieldNumber(buffer, position) != group) { return false }
+    for(index, 0, 15) { position = nextField(buffer, position) }
+    ((status != 90) && (status != 88)) || (fieldNumber(buffer, position) > 1)
+}
+scanGroup: (group) => {
+    number: Runtime.open_file(terminated("/proc"), safely + onlyDirectory, 0)
+    if(number < 0) { return null }
+    entries: entriesIn(number, "/proc")
+    Runtime.close_file(number)
+    if(entries === null) { return null }
+    executes: false
+    seesLeader: false
+    for(entry in entries) {
+        member: processNumber(entry.name)
+        if(member !== null) {
+            if(member == group) { seesLeader = true }
+            if(executes === false) { executes = executesIn(entry.name, group) }
+        }
+    }
+    // The leader, which is not reaped, is always listed.
+    if((executes === false) && !seesLeader) { return null }
+    executes
+}
+// Whether some member of a group executes, or null. A process that is created during one pass
+// can be missed by it.
+groupExecutes: (group) => {
+    found: scanGroup(group)
+    if(found === false) { scanGroup(group) } else { found }
+}
+// Runs `action` in the first carrier after some milliseconds, and answers whether it will.
+afterDelay: (delay, action) => {
+    time: elapsed()
+    if(time === null) { return false }
+    current: Runtime.task()
+    // The timer is of the program, and not of the Actor whose Task can be here.
+    Runtime.setTask(programTask)
+    addTimer(time + delay * 1000000, action)
+    Runtime.setTask(current)
+    true
+}
+failEnd: (record, master) => {
+    record.ending = null
+    reject(master, IOError {})
+}
+// Looks until no member executes, after delays that double up to a second.
+verifyEnd: (record, delay) => {
+    master: record.ending
+    executes: groupExecutes(record.pid)
+    if(executes === null) { return failEnd(record, master) }
+    if(executes === false) {
+        if(look(record) && !record.isReaped) { reap(record) }
+        record.isEnded = true
+        record.ending = null
+        return resolve(master, null)
+    }
+    later: if(delay > 500) { 1000 } else { 2 * delay }
+    if(!afterDelay(delay, () => verifyEnd(record, later))) { failEnd(record, master) }
+}
+// Forces the end of a group, and answers the state that ends when it has.
+startEnd: (record) => {
+    master: newState(committed)
+    record.ending = master
+    sent: Runtime.send_signal(0 - record.pid, 9)
+    // `ESRCH`: the group has nobody.
+    if((sent < 0) && (sent != -3)) { failEnd(record, master) } else { verifyEnd(record, 20) }
+    master
+}
+copyWhenEnded: (state, source) => {
+    if(source.isPending) {
+        enqueue(source.waiters, () => copyOutcome(state, source))
+    } else {
+        copyOutcome(state, source)
+    }
+}
+
+// ---- Ends of pipes
+
+// They are records of streams, which `Streams.protos` reads and writes.
+releaseEnd: (stream) => {
+    failure: Runtime.close_file(stream.number)
+    stream.number = -1
+    unwatch(stream)
+    if(failure < 0) { reject(stream.closed, IOError {}) } else { resolve(stream.closed, stream.object) }
+}
+// Closes an end. Its operations without effects fail, and a write that has some ends first.
+shutEnd: (stream) => {
+    stream.isClosed = true
+    stream.closed = newState(committed)
+    waiting: stream.operations
+    stream.operations = newQueue()
+    isWriting: false
+    operation: dequeue(waiting)
+    while(operation !== null) {
+        state: operation.state
+        if(state.isPending) {
+            if(state.task === committed) {
+                isWriting = true
+                enqueue(stream.operations, operation)
+                enqueue(state.waiters, () => releaseEnd(stream))
+            } else {
+                reject(state, IOLifecycleError {})
+            }
+        }
+        operation = dequeue(waiting)
+    }
+    if(!isWriting) { releaseEnd(stream) }
+}
+// Every call to `close` gets another Future with the same end.
+closeEnd: () => {
+    stream: streamOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    askFirst((state) => {
+        state.task = committed
+        if(!stream.isClosed) { shutEnd(stream) }
+        copyWhenEnded(state, stream.closed)
+    })
+}
+inputProtocol: { write: writeStream; close: closeEnd }
+outputProtocol: { read: readStream; close: closeEnd }
+Runtime.share(inputProtocol)
+Runtime.share(outputProtocol)
+newEnd: (prototype, descriptor) => {
+    stream: standardStreams {
+        number: descriptor
+        event: if(prototype === inputProtocol) { 4 } else { 1 }
+        isFile: false
+        operations: newQueue()
+        object: null
+        isOfChild: true
+        isClosed: false
+        closed: null
+    }
+    stream.object = Runtime.freeze(Runtime.attach(prototype {}, stream))
+    watched = [...watched, stream]
+    stream
+}
+
+// ---- Children
+
+// The children that the grant has not forgotten, each one until it has ended and its three ends
+// are closed, and for a leader until its group has ended.
+childTable: [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]
+
+childProtocol: {}
+childOf: (value) => {
+    record: recordIn(value, childProcesses)
+    Runtime.require(record !== null, "a ChildProcess was expected")
+    record
+}
+childProtocol.stdin: () => {
+    record: childOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.input.object
+}
+childProtocol.stdout: () => {
+    record: childOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.output.object
+}
+childProtocol.stderr: () => {
+    record: childOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    record.errors.object
+}
+// The record of the child is watched while some wait has not ended.
+childProtocol.wait: () => {
+    record: childOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    future: askFirst((state) => {
+        if(look(record)) {
+            answerWait(state, record.status)
+        } else {
+            enqueue(record.operations, newOperation(state, (ignored) => look(record)))
+        }
+    })
+    keepOperation(stateOf(future))
+    future
+}
+childProtocol.terminate: () => {
+    record: childOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    askFirst((state) => {
+        if(look(record) || (Runtime.send_signal(record.pid, 15) >= 0)) {
+            resolve(state, null)
+        } else {
+            reject(state, IOError {})
+        }
+    })
+}
+childProtocol.endGroup: () => {
+    record: childOf(this)
+    Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+    if(!record.isGroup) { return failed(InvalidIOArgument) }
+    askFirst((state) => {
+        state.task = committed
+        if(record.isEnded) {
+            resolve(state, null)
+        } else {
+            copyWhenEnded(state, if(record.ending === null) { startEnd(record) } else { record.ending })
+        }
+    })
+}
+Runtime.share(childProtocol)
+
+// Answers whether the child can be forgotten.
+isFinished: (record) => {
+    if((record.input.number >= 0) || (record.output.number >= 0) || (record.errors.number >= 0)) { return false }
+    if(!look(record)) { return false }
+    if(!record.isGroup || record.isEnded) { return true }
+    if((record.ending !== null) || (groupExecutes(record.pid) !== false)) { return false }
+    if(!record.isReaped) { reap(record) }
+    record.isEnded = true
+    true
+}
+// A position of the table for another child, or -1.
+freePlace: () => {
+    found: -1
+    for(index, 0, 16) {
+        record: Runtime.element(childTable, index)
+        if((record !== null) && isFinished(record)) {
+            Runtime.replace(childTable, index, null)
+            record = null
+        }
+        if((record === null) && (found < 0)) { found = index }
+    }
+    found
+}
+// The number of the new process, or the failure of the last file that it tried.
+spawnProgram: (request, files) => {
+    candidates: candidatesOf(request.name)
+    size: Runtime.length(candidates)
+    // `ENOENT`, as when there is no directory to search.
+    answer: -2
+    index: 0
+    // `ENOENT`, `ENOTDIR` and `EACCES` let the next directory have it.
+    while((index < size) && ((answer == -2) || (answer == -20) || (answer == -13))) {
+        answer = Runtime.spawn(candidates[index], request.values, request.variables, request.directory, files,
+            request.flags)
+        index = index + 1
+    }
+    answer
+}
+// The record of a new child, or null.
+spawnChild: (request) => {
+    input: newPipe()
+    output: if(input === null) { null } else { newPipe() }
+    errors: if(output === null) { null } else { newPipe() }
+    if(errors === null) {
+        if(input !== null) { closeNumbers(input) }
+        if(output !== null) { closeNumbers(output) }
+        return null
+    }
+    given: [input[0], output[1], errors[1]]
+    kept: [input[1], output[0], errors[0]]
+    started: spawnProgram(request, given)
+    closeNumbers(given)
+    if(started < 0) {
+        closeNumbers(kept)
+        return null
+    }
+    watch: Runtime.open_child(started)
+    if(watch < 0) {
+        // A child that cannot be watched does not stay.
+        Runtime.send_signal(started, 9)
+        Runtime.observe_child(started, 4, newObservation())
+        closeNumbers(kept)
+        return null
+    }
+    usesStreams = true
+    record: childProcesses {
+        pid: started
+        isGroup: request.flags == 14
+        number: watch
+        event: 1
+        operations: newQueue()
+        status: null
+        isReaped: false
+        isEnded: false
+        ending: null
+        input: newEnd(inputProtocol, kept[0])
+        output: newEnd(outputProtocol, kept[1])
+        errors: newEnd(outputProtocol, kept[2])
+        object: null
+    }
+    record.object = Runtime.freeze(Runtime.attach(childProtocol {}, record))
+    watched = [...watched, record]
+    record
+}
+launchChild: (state, request) => {
+    place: freePlace()
+    if(place < 0) { return reject(state, IOCapacityExhausted {}) }
+    record: if(request.isRelative) { null } else { spawnChild(request) }
+    if(record === null) {
+        reject(state, IOError {})
+    } else {
+        Runtime.replace(childTable, place, record)
+        resolve(state, record.object)
+    }
+}
+
+// ---- What the program receives
+
+executionProtocol: {}
+requireGrant: (value, count) => {
+    Runtime.require(recordIn(value, executions) !== null, "an Execution was expected")
+    Runtime.require(count == 4, "the number of arguments is wrong")
+}
+beginStart: (given, flags) => {
+    request: requestOf(given, flags)
+    if(request === null) { return failed(InvalidIOArgument) }
+    askFirst((state) => launchChild(state, request))
+}
+// The flags are `SETSIGDEF` and `SETSIGMASK`, and `SETPGROUP` for a group.
+executionProtocol.start: (...given) => {
+    requireGrant(this, Runtime.length(given))
+    beginStart(given, 12)
+}
+executionProtocol.startGroup: (...given) => {
+    requireGrant(this, Runtime.length(given))
+    beginStart(given, 14)
+}
+Runtime.share(executionProtocol)
+execution: Runtime.freeze(Runtime.attach(executionProtocol {}, executions {}))
+
+// The program ends with its children: those that still run are asked to, and the groups that have
+// not ended are forced to. It does not wait for them.
+leaveChildren = () => {
+    for(record in childTable) {
+        if((record !== null) && !record.isEnded) {
+            if(!look(record)) { Runtime.send_signal(record.pid, 15) }
+            if(record.isGroup) { Runtime.send_signal(0 - record.pid, 9) }
+        }
+    }
+}

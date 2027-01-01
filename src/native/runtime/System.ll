@@ -771,6 +771,145 @@ define internal i64 @read_random(i64 %buffer, i64 %first, i64 %size) {
   ret i64 %integer
 }
 
+; Writes in a buffer two numbers of 4 octets, that of what reads a new pipe and that of what
+; writes in it. A program that takes the place of this one does not have them.
+define internal i64 @new_pipe(i64 %buffer) {
+  %text = call ptr @text_of(i64 %buffer)
+  %failed = call i32 @pipe2(ptr %text, i32 524288)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+; Another number, of at least 3, for an open file, which a program that takes the place of this one
+; does not have either.
+define internal i64 @raise_file(i64 %file) {
+  %number = call i64 @number_of(i64 %file)
+  %descriptor = trunc i64 %number to i32
+  %other = call i32 (i32, i32, ...) @fcntl(i32 %descriptor, i32 1030, i32 3)
+  %wide = sext i32 %other to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+; The addresses of the texts of an Array, and then null. The collector sees them.
+define internal ptr @texts_of(i64 %word) {
+start:
+  %array = inttoptr i64 %word to ptr
+  %elements_place = getelementptr %Array, ptr %array, i32 0, i32 1
+  %elements = load ptr, ptr %elements_place
+  %size_place = getelementptr %Array, ptr %array, i32 0, i32 2
+  %size = load i64, ptr %size_place
+  %entries = add i64 %size, 1
+  %bytes = mul i64 %entries, 8
+  %texts = call ptr @allocate(i64 %bytes)
+  br label %loop
+loop:
+  %index = phi i64 [ 0, %start ], [ %next, %write ]
+  %ended = icmp eq i64 %index, %size
+  br i1 %ended, label %done, label %write
+write:
+  %element_place = getelementptr i64, ptr %elements, i64 %index
+  %element = load i64, ptr %element_place
+  %text = call ptr @text_of(i64 %element)
+  %place = getelementptr ptr, ptr %texts, i64 %index
+  store ptr %text, ptr %place
+  %next = add i64 %index, 1
+  br label %loop
+done:
+  %last = getelementptr ptr, ptr %texts, i64 %size
+  store ptr null, ptr %last
+  ret ptr %texts
+}
+
+; Starts a program in a directory, with three open files as its standard streams and no other one,
+; and answers the number of its process, or the failure as a negative number. It does not ignore
+; SIGPIPE, as this one does, and blocks no signal. `flags` are those of `posix_spawnattr_t`.
+define internal i64 @spawn(i64 %path, i64 %arguments, i64 %environment, i64 %directory, i64 %files, i64 %flags) {
+  %actions = alloca [80 x i8], align 8
+  %attributes = alloca [336 x i8], align 8
+  %defaults = alloca [128 x i8], align 8
+  %mask = alloca [128 x i8], align 8
+  %process = alloca i32
+  store i32 0, ptr %process
+  %program = call ptr @text_of(i64 %path)
+  %values = call ptr @texts_of(i64 %arguments)
+  %variables = call ptr @texts_of(i64 %environment)
+  %place = call ptr @text_of(i64 %directory)
+  %array = inttoptr i64 %files to ptr
+  %elements_place = getelementptr %Array, ptr %array, i32 0, i32 1
+  %elements = load ptr, ptr %elements_place
+  %output_place = getelementptr i64, ptr %elements, i64 1
+  %error_place = getelementptr i64, ptr %elements, i64 2
+  %input_word = load i64, ptr %elements
+  %output_word = load i64, ptr %output_place
+  %error_word = load i64, ptr %error_place
+  %input_number = call i64 @number_of(i64 %input_word)
+  %output_number = call i64 @number_of(i64 %output_word)
+  %error_number = call i64 @number_of(i64 %error_word)
+  %input = trunc i64 %input_number to i32
+  %output = trunc i64 %output_number to i32
+  %error = trunc i64 %error_number to i32
+  %wide_flags = call i64 @number_of(i64 %flags)
+  %short_flags = trunc i64 %wide_flags to i16
+  call i32 @posix_spawn_file_actions_init(ptr %actions)
+  call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %input, i32 0)
+  call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %output, i32 1)
+  call i32 @posix_spawn_file_actions_adddup2(ptr %actions, i32 %error, i32 2)
+  call i32 @posix_spawn_file_actions_addclosefrom_np(ptr %actions, i32 3)
+  call i32 @posix_spawn_file_actions_addchdir_np(ptr %actions, ptr %place)
+  call i32 @sigemptyset(ptr %defaults)
+  call i32 @sigaddset(ptr %defaults, i32 13)
+  call i32 @sigemptyset(ptr %mask)
+  call i32 @posix_spawnattr_init(ptr %attributes)
+  call i32 @posix_spawnattr_setsigdefault(ptr %attributes, ptr %defaults)
+  call i32 @posix_spawnattr_setsigmask(ptr %attributes, ptr %mask)
+  call i32 @posix_spawnattr_setflags(ptr %attributes, i16 signext %short_flags)
+  %refused = call i32 @posix_spawn(ptr %process, ptr %program, ptr %actions, ptr %attributes, ptr %values, ptr %variables)
+  call i32 @posix_spawnattr_destroy(ptr %attributes)
+  call i32 @posix_spawn_file_actions_destroy(ptr %actions)
+  %started = icmp eq i32 %refused, 0
+  %id = load i32, ptr %process
+  %failure = sub i32 0, %refused
+  %answer = select i1 %started, i32 %id, i32 %failure
+  %wide = sext i32 %answer to i64
+  %integer = call i64 @integer_of(i64 %wide)
+  ret i64 %integer
+}
+
+; The number of an open file that can be read when a process has ended, with `pidfd_open`.
+define internal i64 @open_child(i64 %process) {
+  %number = call i64 @number_of(i64 %process)
+  %file = call i64 (i64, ...) @syscall(i64 434, i64 %number, i64 0)
+  %integer = call i64 @outcome(i64 %file)
+  ret i64 %integer
+}
+
+; Writes in a buffer what `waitid` says about a child.
+define internal i64 @observe_child(i64 %process, i64 %options, i64 %buffer) {
+  %number = call i64 @number_of(i64 %process)
+  %id = trunc i64 %number to i32
+  %chosen = call i64 @number_of(i64 %options)
+  %which = trunc i64 %chosen to i32
+  %text = call ptr @text_of(i64 %buffer)
+  %failed = call i32 @waitid(i32 1, i32 %id, ptr %text, i32 %which)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+; Sends a signal to a process, or to a group when the number is negative.
+define internal i64 @send_signal(i64 %process, i64 %signal) {
+  %number = call i64 @number_of(i64 %process)
+  %id = trunc i64 %number to i32
+  %chosen = call i64 @number_of(i64 %signal)
+  %which = trunc i64 %chosen to i32
+  %failed = call i32 @kill(i32 %id, i32 %which)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
 ; Writes what `print` has kept, so that what is written directly comes after it.
 define internal i64 @flush_printed() {
   call i32 @fflush(ptr null)

@@ -100,6 +100,20 @@ tests: [
             "f: (local) => local.entries(1)", "f: (file) => file.position()"
         ]) { Assertions.require(has(source)) }
     }),
+    Test("has the part of the prelude for processes only in the programs that can have the grant", () => {
+        has: (files) => Text.indexOf(compile(files), "call i64 @spawn(") !== null
+        for(source in ["print(1)", "a: { start: () => 1 }; a.start()", "clock.epochNanoseconds()"]) {
+            Assertions.require(!has(%{ "program.protos": source }))
+        }
+        for(source in [
+            "execution.start(\"true\", [], %{}, null)", "this.slotValue(\"execution\")",
+            "f: (local) => local.startGroup(\"true\", [], %{}, null)"
+        ]) { Assertions.require(has(%{ "program.protos": source })) }
+        Assertions.require(has(%{
+            "program.protos": "import(\"std:io/commands\")"
+            "io/commands/module.protos": "x: 1"
+        }))
+    }),
     Test("has the other optional parts of the prelude only in the programs that need them", () => {
         has: (files) => Text.indexOf(compile(files), "a value of this family was expected") !== null
         Assertions.require(!has(%{ "program.protos": "print(1)" }))

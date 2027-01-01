@@ -224,3 +224,9 @@ the slot already exists|clock: 1
 the slot already exists|entropy: 1
 an Entropy was expected|(entropy {}).bytes(1)
 the slot already exists|(timing, b): [1, 2]
+the slot already exists|execution: 1
+an Execution was expected|(execution {}).start("true", [], %{}, null)
+the number of arguments is wrong|execution.start("true", [], %{})
+a ChildProcess was expected|c: execution.start("true", [], %{}, null).value(); o: { wait: c.wait }; o.wait()
+the number of arguments is wrong|execution.start("true", [], %{}, null).value().wait(1)
+an ExitStatus was expected|s: execution.start("true", [], %{}, null).value().wait().value(); o: { exited: s.exited }; o.exited()

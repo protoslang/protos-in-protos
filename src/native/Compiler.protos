@@ -245,6 +245,11 @@ compileWith: (owner, path, read, files) => {
         survey(module.body)
         index = index + 1
     }
+    // What `Executions.protos` uses.
+    if(needed.containsKey("Executions.protos")) {
+        needed["Clocks.protos"] = true
+        needed["Filesystems.protos"] = true
+    }
     if((needed.size() > 0) && (files.size() == preludeFiles.size())) { return null }
     // A computed name can be that of `parallel`.
     projects = projects || escapesNaming
@@ -266,13 +271,14 @@ preludeFiles: [
 // Every domain has a place for each site of the prelude, so the other programs would pay for them.
 // A program that names `Actor` needs the first one, and `grantFiles` has others.
 optionalFiles: [
-    "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "SquareRoots.protos",
-    "LinearAlgebra.protos", "Network.protos", "Sealed.protos", "Lifecycles.protos", "UnicodeTables.protos",
-    "Regexes.protos", "Logging.protos"
+    "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "Executions.protos",
+    "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos", "Lifecycles.protos",
+    "UnicodeTables.protos", "Regexes.protos", "Logging.protos"
 ]
 // Those that a module of the Standard Library needs.
 moduleFiles: %{
     "io/files/module.protos": "Filesystems.protos"
+    "io/commands/module.protos": "Executions.protos"
     "math/math/module.protos": "SquareRoots.protos"
     "math/linear_algebra/module.protos": "LinearAlgebra.protos"
     "network/ip_addresses/module.protos": "Network.protos"
@@ -341,12 +347,13 @@ facilities: %{
 // The variables that the program finds, but not the files that it imports.
 granted: %{
     "process": "process"; "filesystem": "filesystem"; "hostPaths": "hostPaths"; "clock": "clock"
-    "timing": "timing"; "entropy": "entropy"; "print": "printer"
+    "timing": "timing"; "entropy": "entropy"; "execution": "execution"; "print": "printer"
 }
 // The optional files of the prelude that have some of them.
 grantFiles: %{
     "clock": "Clocks.protos"; "timing": "Clocks.protos"; "entropy": "Entropy.protos"
     "filesystem": "Filesystems.protos"; "hostPaths": "Filesystems.protos"
+    "execution": "Executions.protos"
 }
 // Those that have a message that a file can send to what it receives with another name.
 messageFiles: %{
@@ -356,6 +363,8 @@ messageFiles: %{
     "entries": "Filesystems.protos"; "replace": "Filesystems.protos"; "position": "Filesystems.protos"
     "seek": "Filesystems.protos"; "seekBy": "Filesystems.protos"; "seekToEnd": "Filesystems.protos"
     "truncate": "Filesystems.protos"
+    // Not `start`, which many objects have: what gives the grant to a file names `execution`.
+    "startGroup": "Executions.protos"
 }
 
 // Finds the files that a node needs because it has one of those names, or gives it to a message that

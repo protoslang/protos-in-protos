@@ -1,0 +1,292 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `execution`, with programs that any Linux has.
+
+kinds: [
+    ["InvalidIOArgument", InvalidIOArgument], ["IOLifecycleError", IOLifecycleError],
+    ["IOCapacityExhausted", IOCapacityExhausted], ["IOError", IOError], ["Cancelled", Cancelled],
+    ["NonTransferableValue", NonTransferableValue], ["NonParallelValue", NonParallelValue],
+    ["RequestOutcomeUncertain", RequestOutcomeUncertain], ["Error", Error]
+]
+errorOf: (work) => Error.handle(() => { work(); "none" }, (error) => {
+    name: "another"
+    for(kind in kinds) { if(error.parent() === kind[1]) { name = kind[0] } }
+    name
+})
+
+paths: %{ "PATH": "/usr/bin:/bin" }
+start: (name, arguments) => execution.start(name, arguments, paths, null).value()
+shell: (script) => start("sh", ["-c", script])
+
+encoded: (text) => Encoding.UTF8.encode(text)
+// All that an end of a child gives.
+bytesOf: (end) => {
+    bytes: encoded("")
+    chunk: end.read(65536).value()
+    while(chunk !== null) {
+        bytes.addRange(chunk, 0, chunk.size())
+        chunk = end.read(65536).value()
+    }
+    bytes
+}
+textOf: (end) => Encoding.UTF8.decode(bytesOf(end))
+// What an end gives up to the end of a line.
+lineOf: (end) => {
+    bytes: encoded("")
+    while((bytes.size() == 0) || (bytes[bytes.size() - 1] != 10)) {
+        chunk: end.read(1).value()
+        bytes.addRange(chunk, 0, chunk.size())
+    }
+    Encoding.UTF8.decode(bytes)
+}
+// Closes the three ends and waits, so the grant can forget the child.
+done: (child) => {
+    child.stdin().close().value()
+    child.stdout().close().value()
+    child.stderr().close().value()
+    child.wait().value()
+}
+show: (status) => {
+    print(status.exited())
+    print(status.exitCode())
+    print(status.signaled())
+}
+run: (child) => {
+    print(textOf(child.stdout()))
+    print(textOf(child.stderr()))
+    show(done(child))
+}
+
+// ---- Results, arguments, environment and directory
+
+run(start("true", []))
+run(shell("exit 3"))
+run(shell("kill -KILL $$"))
+run(shell("echo out; echo error >&2"))
+run(start("sh", ["-c", "printf '%s|' \"$@\"", "name", "a b", "", "ñ", "*"]))
+run(execution.start("env", [], %{ "ONE": "1" }, null).value())
+run(execution.start("env", [], %{}, null).value())
+run(execution.start("pwd", [], %{}, "/usr").value())
+run(execution.start("/bin/sh", ["-c", "pwd"], %{}, "/").value())
+// What the program changes afterwards does not reach the child.
+arguments: ["before"]
+variables: %{}
+variables["A"] = "before"
+changed: execution.start("echo", arguments, variables, null)
+arguments[0] = "after"
+variables["A"] = "after"
+run(changed.value())
+
+// ---- Pipes
+
+// Much more than what the pipes keep, in both directions at once.
+big: encoded("0123456789abcdef")
+for(index, 0, 16) {
+    twice: encoded("")
+    twice.addRange(big, 0, big.size())
+    twice.addRange(big, 0, big.size())
+    big = twice
+}
+cat: start("cat", [])
+writing: (() => {
+    written: cat.stdin().write(big).value()
+    cat.stdin().close().value()
+    written === cat.stdin()
+}).future()
+received: bytesOf(cat.stdout())
+print(received.size())
+for(index, 0, 16) { print(received[index * 65537]) }
+print(writing.value())
+done(cat)
+
+// Writes and reads keep their order.
+cat = start("cat", [])
+first: cat.stdout().read(1)
+second: cat.stdout().read(1)
+one: cat.stdin().write(encoded("x"))
+two: cat.stdin().write(encoded("y"))
+three: cat.stdin().write(encoded("z"))
+print(Encoding.UTF8.decode(first.value()))
+print(Encoding.UTF8.decode(second.value()))
+one.value()
+two.value()
+three.value()
+cat.stdin().close().value()
+print(textOf(cat.stdout()))
+print(cat.stdout().read(10).value())
+print(cat.stdout().read(10).value())
+done(cat)
+
+// ---- Ends
+
+cat = start("cat", [])
+print(cat.stdin() === cat.stdin())
+print(cat.stdout() === cat.stdout())
+print(cat.stderr() === cat.stderr())
+print(cat.stdout() === cat.stderr())
+print(errorOf(() => cat.stdout().read(0).value()))
+print(errorOf(() => cat.stdout().read("1").value()))
+print(errorOf(() => cat.stdin().write("text").value()))
+print(errorOf(() => cat.stdout().read()))
+print(errorOf(() => cat.stdin().close(1)))
+pending: cat.stdout().read(10)
+print(cat.stdout().close().value() === cat.stdout())
+print(errorOf(() => pending.value()))
+print(cat.stdout().close().value() === cat.stdout())
+print(errorOf(() => cat.stdout().read(10).value()))
+print(cat.stdin().close().value() === cat.stdin())
+print(errorOf(() => cat.stdin().write(encoded("a")).value()))
+done(cat)
+
+// Writing what nothing reads fails.
+gone: start("true", [])
+gone.wait().value()
+attempts: 0
+outcome: "none"
+while((outcome == "none") && (attempts < 1000)) {
+    outcome = errorOf(() => gone.stdin().write(big).value())
+    attempts = attempts + 1
+}
+print(outcome)
+done(gone)
+
+// ---- Waits, cancellation and termination
+
+cat = start("cat", [])
+early: cat.wait()
+other: cat.wait()
+print(early === other)
+early.cancel()
+print(errorOf(() => early.value()))
+reading: cat.stdout().read(10)
+reading.cancel()
+print(errorOf(() => reading.value()))
+cat.stdin().write(encoded("kept")).value()
+cat.stdin().close().value()
+print(textOf(cat.stdout()))
+show(other.value())
+later: [cat.wait(), cat.wait(), cat.wait()]
+for(wait in later) { print(wait.value().exitCode()) }
+print(cat.terminate().value())
+print(errorOf(() => cat.endGroup().value()))
+done(cat)
+
+sleeper: start("sleep", ["30"])
+print(sleeper.terminate().value())
+print(sleeper.terminate().value())
+show(done(sleeper))
+print(sleeper.terminate().value())
+
+// Other Tasks run while one waits.
+cat = start("cat", [])
+waiting: (() => {
+    print("waiting")
+    status: cat.wait().value()
+    print("ended")
+    status.exitCode()
+}).future()
+closing: (() => {
+    print("other")
+    cat.stdin().close().value()
+    "done"
+}).future()
+print(waiting.value())
+print(closing.value())
+done(cat)
+
+// ---- What does not start
+
+for(name in ["no-such-program-of-protos", "/no/such/program", "/"]) {
+    print(errorOf(() => execution.start(name, [], %{}, null).value()))
+}
+print(errorOf(() => execution.start("true", [], %{}, "/no/such/directory").value()))
+print(errorOf(() => execution.start("true", [], %{}, "relative").value()))
+for(wrong in [1, null, "", "a/b", "a\u{0}", Path.relative()]) {
+    print(errorOf(() => execution.start(wrong, [], %{}, null).value()))
+}
+for(wrong in [null, "a", %{}, [1], ["a\u{0}"]]) {
+    print(errorOf(() => execution.start("true", wrong, %{}, null).value()))
+}
+for(wrong in [null, [], %{ 1: "a" }, %{ "a": 1 }, %{ "": "a" }, %{ "A=B": "a" }, %{ "A": "\u{0}" }]) {
+    print(errorOf(() => execution.start("true", [], wrong, null).value()))
+}
+for(wrong in [1, "", "/\u{0}", Path.relative()]) {
+    print(errorOf(() => execution.start("true", [], %{}, wrong).value()))
+}
+print(errorOf(() => execution.start("true", [], %{})))
+print(errorOf(() => execution.start("true", [], %{}, null, 1)))
+print(errorOf(() => (execution {}).start("true", [], %{}, null)))
+print(errorOf(() => (execution {}).startGroup("true", [], %{}, null)))
+
+// ---- Groups
+
+group: execution.startGroup("sh", ["-c", "sleep 30 & echo ready; wait"], paths, null).value()
+print(lineOf(group.stdout()))
+print(group.endGroup().value())
+show(group.wait().value())
+print(group.stdout().read(10).value())
+print(group.endGroup().value())
+done(group)
+
+// The descendant stays after the leader.
+group = execution.startGroup("sh", ["-c", "sleep 30 & exit 5"], paths, null).value()
+show(group.wait().value())
+ending: [group.endGroup(), group.endGroup()]
+for(end in ending) { print(end.value()) }
+print(group.stdout().read(10).value())
+done(group)
+
+// ---- Boundaries
+
+cat = start("cat", [])
+print(errorOf(() => ((given) => 1).parallel(execution).value()))
+print(errorOf(() => ((given) => 1).parallel(cat).value()))
+print(errorOf(() => ((given) => 1).parallel(cat.stdin()).value()))
+status: done(cat)
+print(((given) => given.exitCode()).parallel(status).value())
+
+runners: [
+    Actor.spawn("./modules/Runner.protos", "runner", execution),
+    Actor.spawn("./modules/Runner.protos", "runner", execution)
+]
+answers: [runners[0].request("echo", "first"), runners[1].request("pipe", "second")]
+for(answer in answers) { print(answer.value()) }
+print(errorOf(() => runners[0].request("give").value()))
+cat = start("cat", [])
+print(errorOf(() => runners[0].request("take", cat).value()))
+print(errorOf(() => runners[0].request("take", cat.stdout()).value()))
+print(runners[0].request("take", status).value())
+print(runners[0].request("take", execution).value())
+done(cat)
+blocked: runners[1].request("block")
+runners[1].stop()
+runners[1].termination().value()
+print(errorOf(() => blocked.value()) != "none")
+runners[0].stop()
+
+// ---- The limit
+
+children: []
+refused: "none"
+while((refused == "none") && (children.size() < 20)) {
+    refused = errorOf(() => {
+        child: start("cat", [])
+        children = [...children, child]
+    })
+}
+print(refused)
+print(children.size() > 8)
+for(child in children) { done(child) }

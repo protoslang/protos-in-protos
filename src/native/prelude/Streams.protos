@@ -16,7 +16,8 @@
 //! The standard streams of the process, and the readers and writers of text and Bytes. This is a
 //! part of the prelude, which `Errors.protos` describes.
 //!
-//! Only the first carrier uses the standard streams. The others send it their operations.
+//! Only the first carrier uses the standard streams, and the other files that it waits for. The
+//! others send it their operations.
 
 // The entry program receives this Closure as an ordinary local binding.
 printer: (value) => {
@@ -41,6 +42,18 @@ available: [stateOfFile(0).failure == 0, stateOfFile(1).failure == 0, stateOfFil
 streams: [null, null, null]
 standardStreams: {}
 Runtime.share(standardStreams)
+// The other records with a number, an event and operations that the first carrier waits for. Only
+// `Executions.protos` has them.
+watched: []
+unwatch: (record) => {
+    count: 0
+    for(other in watched) { if(other !== record) { count = count + 1 } }
+    left: Runtime.newArray(count)
+    for(other in watched) { if(other !== record) { Runtime.append(left, other) } }
+    watched = left
+}
+// What the program does with its children when it ends, or null.
+leaveChildren: null
 
 // Forgets the cancelled operations, and answers whether one is left.
 isBusy: (stream) => {
@@ -48,12 +61,15 @@ isBusy: (stream) => {
     while((operations.first !== null) && !operations.first.item.state.isPending) { dequeue(operations) }
     operations.first !== null
 }
-// Whether some stream has an operation.
+// Whether some stream or watched record has an operation.
 hasOperations: () => {
     index: 2
     while((index >= 0) && ((Runtime.element(streams, index) === null) || !isBusy(Runtime.element(streams, index)))) {
         index = index - 1
     }
+    if(index >= 0) { return true }
+    index = Runtime.length(watched) - 1
+    while((index >= 0) && !isBusy(Runtime.element(watched, index))) { index = index - 1 }
     index >= 0
 }
 // Asks the system which streams can work now, waiting for one up to `time` milliseconds. The
@@ -70,7 +86,11 @@ poll: (asked, time) => {
     index = 0
     while(index < size) {
         stream: Runtime.element(asked, index.div(8))
-        Runtime.write(requests, index, stream.number)
+        number: stream.number
+        for(octet, 0, 4) {
+            Runtime.write(requests, index + octet, number % 256)
+            number = number.div(256)
+        }
         Runtime.write(requests, index + 4, stream.event)
         index = index + 8
     }
@@ -93,9 +113,12 @@ operate: (stream) => {
 // limit when it is negative. Answers whether some stream had an operation. `signal`, which is not
 // null when the carrier rests, also ends the wait.
 attend: (time, signal) => {
-    busy: Runtime.newArray(3)
+    busy: Runtime.newArray(3 + Runtime.length(watched))
     for(stream in streams) {
         if((stream !== null) && isBusy(stream)) { Runtime.append(busy, stream) }
+    }
+    for(record in watched) {
+        if(isBusy(record)) { Runtime.append(busy, record) }
     }
     size: Runtime.length(busy)
     if(size == 0) { return false }
@@ -113,6 +136,7 @@ finishOutput: () => {
         stream: Runtime.element(streams, index)
         while((stream !== null) && isBusy(stream)) { attend(-1, null) }
     }
+    if(leaveChildren !== null) { leaveChildren() }
 }
 
 streamOf: (value) => {
@@ -121,15 +145,40 @@ streamOf: (value) => {
     stream
 }
 beginOperation: (stream, work) => {
-    if(Runtime.carrier() !== mainCarrier) { return sendToFirst(stream, work) }
+    future: askFirst((state) => {
+        if(stream.isClosed) {
+            reject(state, IOLifecycleError {})
+        } else {
+            enqueue(stream.operations, newOperation(state, work))
+            operate(stream)
+        }
+    })
+    if(stream.isOfChild) { keepOperation(stateOf(future)) }
+    future
+}
+// An Actor that stops cancels what it asked of a child and has no effects.
+keepOperation: (state) => {
+    if((keepRequest !== null) && state.isPending) {
+        if(state.task === null) {
+            state.task = {
+                isRequested: false
+                isIsolated: false
+                wake: () => if(state.isPending) { abandon(state) }
+            }
+        }
+        keepRequest(state)
+    }
+}
+// Runs `perform` in the first carrier, with the state of the Future that this answers.
+askFirst: (perform) => {
+    if(Runtime.carrier() !== mainCarrier) { return sendToFirst(perform) }
     state: newState(null)
-    enqueue(stream.operations, newOperation(state, work))
-    operate(stream)
+    perform(state)
     newFuture(state)
 }
 // The same from another carrier. The first one has a state of its own for the operation, and sends
 // back how it ends.
-sendToFirst: (stream, work) => {
+sendToFirst: (perform) => {
     state: newState(null)
     remote: newState(null)
     place: Runtime.task().place
@@ -144,17 +193,25 @@ sendToFirst: (stream, work) => {
         if(remote.isCancelled) {
             abandon(state)
         } else {
-            if(remote.error === null) { resolve(state, valueOf(remote)) } else { reject(state, IOError {}) }
+            if(remote.error === null) {
+                resolve(state, valueOf(remote))
+            } else {
+                // A new Error of the same kind, for this domain.
+                prototype: Runtime.parent(remote.error)
+                reject(state, prototype {})
+            }
         }
     }))
-    sendJob(programPlace, () => {
-        enqueue(stream.operations, newOperation(remote, work))
-        operate(stream)
-    })
+    sendJob(programPlace, () => perform(remote))
     newFuture(state)
+}
+// An end of the pipe of a child does not take another number of arguments.
+requireOne: (stream, count) => {
+    Runtime.require(!stream.isOfChild || (count == 1), "the number of arguments is wrong")
 }
 readStream: (maximum) => {
     stream: streamOf(this)
+    requireOne(stream, Runtime.count())
     if((Runtime.count() != 1) || !Runtime.isInteger(maximum) || (maximum < 1)) { return failed(InvalidIOArgument) }
     size: if(maximum > 65536) { 65536 } else { maximum }
     beginOperation(stream, (state) => {
@@ -170,6 +227,7 @@ readStream: (maximum) => {
 // A pipe that can receive something receives 4096 octets without waiting, and a file any number.
 writeStream: (source) => {
     stream: streamOf(this)
+    requireOne(stream, Runtime.count())
     if((Runtime.count() != 1) || !Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
     written: this
     size: Runtime.extent(source)
@@ -210,6 +268,9 @@ standardStream: (descriptor) => {
             isFile: kindIn(stateOfFile(descriptor)) == 8
             operations: newQueue()
             object: null
+            // Only the ends of the pipes of a child change these.
+            isOfChild: false
+            isClosed: false
         }
         stream.object = Runtime.freeze(Runtime.attach(object, stream))
         Runtime.replace(streams, descriptor, stream)

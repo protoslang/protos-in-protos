@@ -42,7 +42,7 @@ versioned = { cat $(1); opt --version | awk '/LLVM version/ { \
 unicode:
 	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -78,14 +78,14 @@ test:
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
 # Each test prints a line when it passes, and the last line says that all of them did.
-test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-package
+test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Print PrintContext Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Clocks Entropy Contexts Streams Indexing)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Print PrintContext Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Clocks Entropy Contexts Streams Indexing Executions ManyFiles)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -95,7 +95,7 @@ test-native-same-%:
 	@echo "passed: tests/native/$*.protos"
 
 # The programs that run in several threads must print the same when there is only one processor.
-test-native-one-processor: $(addprefix test-native-one-processor-,Futures Isolation Actors Carriers Clocks)
+test-native-one-processor: $(addprefix test-native-one-processor-,Futures Isolation Actors Carriers Clocks Executions)
 
 test-native-one-processor-%: test-native-same-%
 	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/$* > target/native/$*.single
@@ -214,6 +214,17 @@ test-native-streams:
 	@printf 'no input\nbroken\n' | cmp - target/native/Broken.message
 	@echo "passed: tests/native/Broken.protos"
 
+# A program that ends asks its children to end, and forces the end of its groups.
+test-native-children:
+	@$(MAKE) -s native PROGRAM=tests/native/ChildEnd.protos
+	@rm -f target/native/ChildEnd.stopped target/native/ChildEnd.alive
+	@timeout 10 target/native/ChildEnd > target/native/ChildEnd.printed
+	@printf 'ready\nready\n' | cmp - target/native/ChildEnd.printed
+	@sleep 2
+	@echo stopped | cmp - target/native/ChildEnd.stopped
+	@test ! -e target/native/ChildEnd.alive
+	@echo "passed: tests/native/ChildEnd.protos"
+
 # The same for programs that import the Standard Library, and what it has without support
 # must end the program with a message, only when it runs.
 test-native-library:
@@ -225,6 +236,7 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Regexes
 	@$(MAKE) -s test-native-same-Logging
 	@$(MAKE) -s test-native-same-Filesystems
+	@$(MAKE) -s test-native-same-Commands
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos
