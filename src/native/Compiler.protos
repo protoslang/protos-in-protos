@@ -181,6 +181,11 @@ compilePackage: (logical, read) => {
     compileEntry(place[0], place[1], read)
 }
 
+/// What the programs that are compiled from now on can load: an Array with the name of each native
+/// library and then its file, as the system finds it.
+allowLibraries: (given) => { allowed = given }
+allowed: []
+
 compileEntry: (owner, path, read) => {
     text: compileWith(owner, path, read, preludeFiles)
     if(text !== null) { return text }
@@ -251,6 +256,12 @@ compileWith: (owner, path, read, files) => {
     if(needed.containsKey("Texts.protos")) {
         if(readText("std", textsPath) === null) { needed.remove("Texts.protos") } else { needed["LinearAlgebra.protos"] = true }
     }
+    // `std:ffi` has memory also without libraries, and without it they need the same file.
+    if(needed.containsKey("ForeignMemory.protos")) { needed["LibraryNames.protos"] = true }
+    if(needed.containsKey("LibraryNames.protos") && (allowed.size() > 0)) {
+        needed["ForeignMemory.protos"] = true
+        needed["Libraries.protos"] = true
+    }
     // What `Executions.protos` uses.
     if(needed.containsKey("Executions.protos")) {
         needed["Clocks.protos"] = true
@@ -268,6 +279,8 @@ runtimeFiles: [
     "Data.ll", "Memory.ll", "Objects.ll", "Calls.ll", "Maps.ll", "Strings.ll", "Operators.ll",
     "Numbers.ll", "System.ll"
 ]
+// The others, which are only in the programs with the file of the prelude of the same name.
+foreignFiles: ["ForeignMemory.ll", "Libraries.ll"]
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
     "Collections.protos", "Carriers.protos", "Futures.protos", "Parallel.protos", "Unicode.protos",
@@ -279,7 +292,8 @@ preludeFiles: [
 optionalFiles: [
     "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "Executions.protos",
     "Derivations.protos", "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos",
-    "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos", "Logging.protos", "Texts.protos"
+    "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos", "Logging.protos", "Texts.protos",
+    "LibraryNames.protos", "ForeignMemory.protos", "Libraries.protos"
 ]
 // The module that writes the text of any value.
 textsPath: "text/internal/value_text/module.protos"
@@ -296,7 +310,7 @@ moduleFiles: %{
     "text/styled_text/module.protos": "Sealed.protos"
     "text/ansi/module.protos": "Sealed.protos"
     "ffi/module.protos": "Sealed.protos"
-    "interop/module.protos": "Sealed.protos"
+    "interop/module.protos": "ForeignMemory.protos"
     "terminal/screen/module.protos": "Lifecycles.protos"
     "sqlite/module.protos": "Lifecycles.protos"
     "inspect/module.protos": "Lifecycles.protos"
@@ -465,6 +479,7 @@ addModule: (owningName, file, text) => {
     if((owningName == "std") && moduleFiles.containsKey(file)) {
         needed[moduleFiles[file]] = true
         if(moduleFiles[file] == "Regexes.protos") { needed["UnicodeTables.protos"] = true }
+        if(file == "ffi/module.protos") { needed["ForeignMemory.protos"] = true }
     }
     modules = [...modules, new]
     facilitiesOf(new).each((name, origin) => {
@@ -570,6 +585,7 @@ callPrelude: (name, words) => {
 compileImport: (node) => {
     specifier: specifierOf(node)
     if(specifier === null) { return callPrelude("importValue", [resolved(importArgument(node))]) }
+    if(Specifiers.isLibrary(specifier)) { return callPrelude("moduleAt", [stringWord(specifier)]) }
     imported: importedAs(specifier)
     if(imported === null) {
         check("false", noModule(specifier))
@@ -606,6 +622,7 @@ compileImporter: (node) => {
 // Continues only when a written specifier can name a module. The path of a file can, also
 // without the file.
 requireName: (specifier) => {
+    if(Specifiers.isLibrary(specifier)) { return null }
     isRight: (importedAs(specifier) !== null) || (Specifiers.isPath(specifier) && (placeOf(specifier) !== null))
     if(!isRight) { check("false", noModule(specifier)) }
 }
@@ -613,6 +630,7 @@ requireName: (specifier) => {
 // A new resolved reference to the module that a written specifier names. Without the module,
 // its position is 0.
 compileReference: (specifier) => {
+    if(Specifiers.isLibrary(specifier)) { return callPrelude("newReference", [stringWord(specifier)]) }
     imported: importedAs(specifier)
     callPrelude("newReference", [integerWord(if(imported === null) { 0 } else { imported.number })])
 }
@@ -762,8 +780,13 @@ addSlotName: (name) => {
 // Finds the slots and the modules of the program, and rejects the nodes without support.
 survey: (node) => {
     specifier: specifierOf(node)
-    if(specifier !== null) { importedAs(specifier) }
-    if(namesModule(node) && (specifier === null)) { load("native", resolverPath) }
+    if(specifier !== null) {
+        if(Specifiers.isLibrary(specifier)) { needed["LibraryNames.protos"] = true } else { importedAs(specifier) }
+    }
+    if(namesModule(node) && (specifier === null)) {
+        load("native", resolverPath)
+        needed["LibraryNames.protos"] = true
+    }
     if(isLookup(node, "Actor")) { needed["Actors.protos"] = true }
     if(isOfProgram(module) || (module.owner == "modules")) {
         findGrants(node)
@@ -993,7 +1016,10 @@ moduleText: () => {
     }
     states: "[" + Text.decimal(modules.size()) + " x ptr]"
     texts.add("%Domain = type { ptr, i64, %Site, %Site, [" + Text.decimal(shared) + " x ptr], " + states + " }")
-    texts.add(joined("runtime/", runtimeFiles))
+    texts.add(joined("runtime/", [...runtimeFiles, ...Arrays.filter(foreignFiles, (file) => {
+        // The files of the runtime and of the prelude have the same names.
+        needed.containsKey(Text.slice(file, 0, file.size() - 2) + "protos")
+    })]))
     for(module in modules) {
         size: "i64 ptrtoint (ptr getelementptr (" + stateOf(module) + ", ptr null, i32 1) to i64)"
         record: numbered("{ ptr @body", module.number) + numbered(", i64 ", module.number) + ", " + size + " }"
@@ -2717,6 +2743,9 @@ primitives["home"] = (node) => {
 }
 // A buffer with the version of LLVM, which the build of the program defines.
 primitives["llvmVersion"] = (node) => callRuntime("buffer_of", ["ptr @llvm_version"])
+
+// The libraries that the program can load, in an Array.
+primitives["libraries"] = (node) => compileArray(Arrays.map(allowed, (text) => Canonicalizer.literal(text)))
 
 // The Closure has no slots, so nothing fails before its code runs.
 primitives["attempt"] = (node) => {

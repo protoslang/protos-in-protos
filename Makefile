@@ -39,24 +39,28 @@ versioned = { cat $(1); opt --version | awk '/LLVM version/ { \
 	printf "@llvm_version = internal constant [%d x i8] c\"%s\\00\"\n", length($$3) + 1, $$3 }'; }
 
 # Links the object `$(1).o` to the executable $(1). Only a program that uses passwords, whose
-# optimized IR `$(1).opt.ll` calls Argon2id, needs libargon2.
+# optimized IR `$(1).opt.ll` calls Argon2id, needs libargon2. Only one that can load a library needs
+# libffi, and libm, so that the library can find its functions in it.
 define link
-cc $(1).o -lgc -lgmp $$(grep -q '@argon2id_hash_raw(' $(1).opt.ll && echo -largon2) -o $(1)
+cc $(1).o -lgc -lgmp $$(grep -q '@argon2id_hash_raw(' $(1).opt.ll && echo -largon2) \
+	$$(grep -q '@ffi_call(' $(1).opt.ll && echo -lffi -Wl,--no-as-needed -lm) -o $(1)
 endef
 
 # Writes the data of the prelude that comes from the directory UNICODE, with files of its database.
 unicode:
 	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test-native-foreign test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
-# Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
+# Compiles PROGRAM, a Protos file, to the executable of the same name in `target`. LIBRARIES has
+# the native libraries that it can load, each one as `--allow-library name=file`.
+LIBRARIES ?=
 PROGRAM ?= benchmarks/native/Fibonacci.protos
 EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
 
 native:
 	mkdir -p target/native
-	$(PROTOS) src/NativeMain.protos src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
+	$(PROTOS) src/NativeMain.protos $(LIBRARIES) src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
 	$(call versioned,$(EXECUTABLE).ll) | opt -S -passes='default<O2>' - -o $(EXECUTABLE).opt.ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
 	$(call link,$(EXECUTABLE))
@@ -247,6 +251,7 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Filesystems
 	@$(MAKE) -s test-native-same-Commands
 	@$(MAKE) -s test-native-same-ValueTexts
+	@$(MAKE) -s test-native-foreign
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos
@@ -261,6 +266,38 @@ test-native-library:
 	@diff -r --no-dereference target/native/files-direct target/native/files-compiled
 	@cmp target/native/files-direct.output target/native/files-compiled.output
 	@echo "passed: tests/native/Files.protos"
+
+# A C library compiled for the tests, and another one that does not exist.
+FOREIGN = $(CURDIR)/target/native/libForeign.so
+FOREIGN_LIBRARIES = --allow-library first=$(FOREIGN) --allow-library missing=libnope.so.9
+
+# Programs that call the library, also while Actors work, with what they release when they end,
+# and one without libraries, which does not need libffi.
+test-native-foreign:
+	@mkdir -p target/native
+	@cc -O1 -shared -fPIC tests/native/Foreign.c -o $(FOREIGN)
+	@$(MAKE) -s native PROGRAM=tests/native/Foreign.protos LIBRARIES="$(FOREIGN_LIBRARIES)"
+	@target/native/Foreign > target/native/Foreign.printed
+	@tail -n 1 target/native/Foreign.printed | grep -qx libraries && ! grep WRONG target/native/Foreign.printed
+	@echo "passed: tests/native/Foreign.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/ForeignEnd.protos LIBRARIES="$(FOREIGN_LIBRARIES)"
+	@target/native/ForeignEnd > target/native/ForeignEnd.printed
+	@printf 'closed 2\nreleased 2\nthe end\nclosed 5\nclosed 4\nclosed 3\nclosed 1\n' | cmp - target/native/ForeignEnd.printed
+	@! target/native/ForeignEnd fails > target/native/ForeignEnd.printed 2>&1
+	@printf 'closed 2\nreleased 2\nclosed 5\nclosed 4\nclosed 3\nclosed 1\nError: nothing handled an Error of the program\n' | \
+		cmp - target/native/ForeignEnd.printed
+	@echo "passed: tests/native/ForeignEnd.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/ForeignActors.protos LIBRARIES="$(FOREIGN_LIBRARIES)"
+	@target/native/ForeignActors > target/native/ForeignActors.printed
+	@printf '800010\nthey worked meanwhile\ntrue\n' | cmp - target/native/ForeignActors.printed
+	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/ForeignActors > target/native/ForeignActors.single
+	@cmp target/native/ForeignActors.printed target/native/ForeignActors.single
+	@echo "passed: tests/native/ForeignActors.protos"
+	@$(MAKE) -s native PROGRAM=tests/native/ForeignMemory.protos LIBRARIES=
+	@target/native/ForeignMemory > target/native/ForeignMemory.printed
+	@printf 'unauthorized-library\n42\nreleased\n' | cmp - target/native/ForeignMemory.printed
+	@! grep -q '@ffi_call(\|@GC_dlopen(' target/native/ForeignMemory.ll
+	@echo "passed: tests/native/ForeignMemory.protos"
 
 # Derivations run in their own threads, so this only runs as native code, also with one processor.
 PASSWORD_TASKS = true\n18\ncapacity\ncancelled\ncapacity\n18\ncancelled\n3\ntrue\n

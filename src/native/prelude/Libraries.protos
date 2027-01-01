@@ -1,0 +1,718 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `execution` and the processes that it starts. This is a part of the prelude, which
+//! Native libraries and the calls to their functions. This is a part of the prelude, which
+//! `Errors.protos` describes, but only in the programs that the user has given libraries. It goes
+//! after `ForeignMemory.protos`.
+//!
+//! A call needs two buffers. That of its function has how the system passes each argument, and is
+//! prepared once. That of each call is its block: the answer, the address of each argument, the
+//! arguments, and the texts and the groups that they name.
+
+// ---- The carrier of the program
+
+// A call can block the first carrier, so after a library loads it takes no more places, and there can
+// be another carrier instead. The jobs that no carrier can start yet wait in their own queue, where
+// the first one does not find them.
+isReserved: false
+waitingJobs: newQueue()
+forwardAny: forward
+forward = (job) => {
+    if(!isReserved || (job.place.carrier !== null)) { return forwardAny(job) }
+    index: Runtime.length(carriers) - 1
+    while((index > 0) && !Runtime.element(carriers, index).isResting) { index = index - 1 }
+    if(index == 0) {
+        if(Runtime.length(carriers) < carrierLimit) { addCarrier() }
+        // The new one looks at its inbox when it starts, and that needs the lock.
+        if(Runtime.length(carriers) > 1) {
+            index = Runtime.length(carriers) - 1
+            if(!Runtime.element(carriers, index).isSearching) { return enqueue(waitingJobs, job) }
+        }
+    }
+    job.place.carrier = Runtime.element(carriers, index)
+    forwardAny(job)
+}
+endSearchAny: endSearch
+endSearch = (carrier) => {
+    endSearchAny(carrier)
+    isFree: (carrier.ready.first === null) || ((carrier.turns % 61) == 0)
+    if((carrier !== mainCarrier) && (waitingJobs.first !== null) && (carrier.inbox.first === null) && isFree) {
+        job: dequeue(waitingJobs)
+        if(job.place.carrier === null) { job.place.carrier = carrier }
+        forwardAny(job)
+    }
+}
+reserveCarrier: () => {
+    Runtime.lock()
+    if(!isReserved) {
+        carrierLimit = if(carrierLimit === null) { Runtime.processors() + 1 } else { carrierLimit + 1 }
+        isReserved = true
+        job: dequeue(unplaced)
+        while(job !== null) {
+            forward(job)
+            job = dequeue(unplaced)
+        }
+    }
+    Runtime.unlock()
+}
+
+// ---- Types
+
+newType: (kind) => {
+    record: foreignTypes { style: kind }
+    record.value: foreignValue(foreignProtocol, record)
+    record
+}
+voidType: newType("void")
+textPointerType: newType("utf8z")
+borrowedType: newType("borrowed")
+textType: newType("text")
+octetsType: newType("octets")
+inputLengthType: newType("inputLength")
+copyDestructorType: newType("copyDestructor")
+remainderType: newType("remainder")
+
+isGroup: (type) => {
+    (type.style == "storage") && ((type.shape == "struct") || (type.shape == "union")) &&
+        (type.identity !== null) && (Runtime.length(type.members) > 0)
+}
+isOneOf: (type, styles) => {
+    for(style in styles) { if(type.style == style) { return true } }
+    false
+}
+isOutTarget: (type) => {
+    isOneOf(type, ["number", "opaque", "owned", "borrowed", "pointer", "remainder"]) || isGroup(type)
+}
+isReturn: (type) => (type === voidType) || ((type !== remainderType) && isOutTarget(type))
+isParameter: (type) => {
+    if(type.style == "pointer") { return !type.isBorrowed }
+    isOneOf(type, ["number", "utf8z", "opaque", "out", "text", "octets", "inputLength", "copyDestructor"]) || isGroup(type)
+}
+isVariadicParameter: (type) => isParameter(type) && isOneOf(type, ["number", "utf8z", "opaque", "pointer"])
+isInput: (type) => (type === textType) || (type === octetsType)
+isTextType: (type) => (type === textType) || (type === textPointerType)
+takesArgument: (type) => !isOneOf(type, ["out", "inputLength", "copyDestructor"])
+
+// Whether a type is of this library, or of none.
+isOfLibrary: (type, library) => {
+    if(type.style == "out") { return isOfLibrary(type.target, library) }
+    if(type.style == "owned") { return type.opaque.library === library }
+    (type.style != "opaque") || (type.library === library)
+}
+sameType: (left, right) => {
+    if(left === right) { return true }
+    if(left.style != right.style) { return false }
+    if(left.style == "out") { return sameType(left.target, right.target) }
+    (left.style == "opaque") && (left.name == right.name) && (left.library === right.library) &&
+        (left.isNullable == right.isNullable)
+}
+
+// ---- Signatures
+
+signatures: {}
+Runtime.share(signatures)
+newSignature: (record) => foreignValue(foreignProtocol, record)
+requireSignature: (value) => {
+    record: recordIn(value, signatures)
+    Runtime.require(record !== null, "a signature was expected")
+    record
+}
+hasBefore: (signature, accepts) => {
+    for(type in signature.parameters) { if(accepts(type)) { return true } }
+    false
+}
+canAppend: (signature, type) => {
+    if(signature.fixed >= 0) { return isVariadicParameter(type) }
+    if(!isParameter(type)) { return false }
+    if((type === inputLengthType) || (type === copyDestructorType)) { return hasBefore(signature, isInput) }
+    if((type.style == "out") && (type.target === remainderType)) { return hasBefore(signature, isTextType) }
+    true
+}
+requireOwn: (signature, library) => {
+    isOwn: isOfLibrary(signature.returns, library)
+    for(type in signature.parameters) { isOwn = isOwn && isOfLibrary(type, library) }
+    Runtime.require(isOwn, "the signature is of another library")
+}
+sameSignature: (left, right) => {
+    count: Runtime.length(left.parameters)
+    if((left.fixed != right.fixed) || (left.isPreserving != right.isPreserving)) { return false }
+    if((Runtime.length(right.parameters) != count) || !sameType(left.returns, right.returns)) { return false }
+    for(index, 0, count) {
+        if(!sameType(left.parameters[index], right.parameters[index])) { return false }
+    }
+    true
+}
+
+// ---- How the system passes a group
+
+// A group of up to 16 octets goes in registers, each 8 octets in one of integers when they have
+// something that is not a Float. Here `found` says which ones do.
+markIntegers: (found, place) => {
+    storage: place.storage
+    if(storage.shape == "number") {
+        if(storage.number.first !== null) { found[place.offset.div(8)] = true }
+    }
+    if(storage.shape == "pointer") { found[place.offset.div(8)] = true }
+    if(storage.shape == "array") {
+        for(index, 0, storage.count) {
+            markIntegers(found, { offset: place.offset + index * storage.stride; storage: storage.element })
+        }
+    }
+    if((storage.shape == "struct") || (storage.shape == "union")) {
+        for(member in storage.members) {
+            markIntegers(found, { storage: member.storage; offset: place.offset + member.offset })
+        }
+    }
+}
+// The types that describe each 8 octets. A longer group goes in memory, whatever it has.
+partTypes: (group) => {
+    if(group.size > 16) { return [11] }
+    found: [false, false]
+    markIntegers(found, { storage: group; offset: 0 })
+    first: if(found[0]) { 11 } else { 3 }
+    if(group.size <= 8) { return [first] }
+    [first, if(found[1]) { 11 } else { 3 }]
+}
+groupDescription: 48
+// Writes the description of a group at an address, which it answers.
+describeGroup: (address, group) => {
+    Runtime.write_memory(address, 11, group.size)
+    Runtime.write_memory(address + 8, 7, group.align)
+    Runtime.write_memory(address + 10, 7, 13)
+    Runtime.write_memory(address + 16, 11, address + 24)
+    place: address + 24
+    for(type in partTypes(group)) {
+        Runtime.write_memory(place, 11, Runtime.foreign_type(type))
+        place = place + 8
+    }
+    Runtime.write_memory(place, 11, 0)
+    address
+}
+
+// ---- Functions
+
+roundedSize: (size) => (size + 7).div(8) * 8
+// The type of an argument for the system. Those after the fixed ones are promoted.
+codeOf: (type, isVariadic) => {
+    if(type === inputLengthType) { return 10 }
+    if(type.style != "number") { return addressCode }
+    if(isVariadic && (type.code == 2)) { return 3 }
+    if(isVariadic && (type.size < 4)) { return 10 }
+    type.code
+}
+// A function with a signature. Each part has a type, its code, where the argument is in the block,
+// and where the result of an `out` is.
+newFunction: (place, shape) => {
+    count: Runtime.length(shape.parameters)
+    groups: if(isGroup(shape.returns)) { 1 } else { 0 }
+    for(type in shape.parameters) { if(isGroup(type)) { groups = groups + 1 } }
+    buffer: Runtime.blank(32 + 8 * count + groupDescription * groups)
+    base: Runtime.address_of(buffer)
+    next: base + 32 + 8 * count
+    end: 16 + 8 * count
+    parts: []
+    outs: false
+    consumed: 0
+    for(index, 0, count) {
+        kind: shape.parameters[index]
+        part: { type: kind; code: codeOf(kind, (shape.fixed >= 0) && (index >= shape.fixed)); place: end; slot: 0 }
+        end = end + 8
+        description: null
+        if(isGroup(kind)) {
+            description = describeGroup(next, kind)
+            next = next + groupDescription
+            end = end - 8 + roundedSize(kind.size)
+        } else {
+            description = Runtime.foreign_type(part.code)
+        }
+        if(kind.style == "out") {
+            outs = true
+            part.slot = end
+            end = end + 8
+        }
+        if(takesArgument(kind)) { consumed = consumed + 1 }
+        Runtime.write_memory(base + 32 + 8 * index, 11, description)
+        parts = [...parts, part]
+    }
+    returned: if(isGroup(shape.returns)) { describeGroup(next, shape.returns) } else {
+        Runtime.foreign_type(if(shape.returns === voidType) { 0 } else { codeOf(shape.returns, false) })
+    }
+    status: Runtime.prepare_call(buffer, shape.fixed, count, returned)
+    Runtime.require(status == 0, "the signature is not supported")
+    ({ address: place; signature: shape; description: buffer; parts: parts; size: end; hasOuts: outs; arity: consumed })
+}
+
+// ---- Arguments
+
+// The octets of a String where each scalar is an octet, or null.
+octetsOf: (text) => {
+    size: Runtime.scalars(text)
+    if(size == Runtime.octets(text)) { return text }
+    made: Runtime.blank(size)
+    position: 0
+    for(index, 0, size) {
+        octet: Runtime.octet(text, position)
+        if(octet > 195) { return null }
+        position = position + 1
+        if(octet > 127) {
+            octet = (octet - 192) * 64 + Runtime.octet(text, position) - 128
+            position = position + 1
+        }
+        Runtime.write(made, index, octet)
+    }
+    made
+}
+resourceFor: (type, value) => {
+    record: recordIn(value, resources)
+    Runtime.require((record !== null) && isLive(record), "a live resource was expected")
+    Runtime.require(
+        (record.type.name == type.name) && (record.type.library === type.library),
+        "the resource is of another type"
+    )
+    record.address
+}
+// What goes in the block for an argument: a number, an address, the octets of a text, or a region.
+admitted: (type, value) => {
+    style: type.style
+    if(style == "number") {
+        Runtime.require(admitsNumber(type, value), "the argument is not of this type")
+        return value
+    }
+    if(style == "pointer") { return addressFor(type, value) }
+    if(style == "opaque") {
+        if(value !== null) { return resourceFor(type, value) }
+        Runtime.require(type.isNullable, "the argument cannot be null")
+        return 0
+    }
+    if(style == "storage") {
+        region: regionOf(value)
+        Runtime.require(
+            (region.storage.identity === type.identity) && (region.storage.size == type.size),
+            "a region of this layout was expected"
+        )
+        return region
+    }
+    Runtime.require(Runtime.isString(value), "a String was expected")
+    if(type === textPointerType) { Runtime.require(!hasOctet(value, 0), "the text has the scalar 0") }
+    octets: if(type === octetsType) { octetsOf(value) } else { value }
+    Runtime.require(octets !== null, "the String has a scalar that is not an octet")
+    Runtime.require((type === textPointerType) || (Runtime.octets(octets) <= 2147483639), "the text is too long")
+    octets
+}
+
+// ---- Calls
+
+// Writes a number for the system. A promoted Float has been first one of 32 bits.
+writeNumber: (place, part) => {
+    if((part.type.style == "number") && (part.type.code == 2) && (part.code == 3)) {
+        Runtime.write_memory(place, 2, part.given)
+        part.given = Runtime.read_memory(place, 2)
+    }
+    Runtime.write_memory(place, part.code, part.given)
+}
+newRoots: (function) => {
+    roots: []
+    types: [function.signature.returns]
+    for(part in function.parts) { types = [...types, if(part.type.style == "out") { part.type.target } else { voidType }] }
+    for(type in types) {
+        root: null
+        if(isGroup(type)) {
+            root = allocateRoot(type)
+            if(root === null) {
+                for(other in roots) { if(other !== null) { freeRoot(other) } }
+                failCall("native-failure", "the native call failed")
+            }
+        }
+        roots = [...roots, root]
+    }
+    roots
+}
+enter: (function, call) => {
+    if(!function.signature.isPreserving) { borrowEpoch = borrowEpoch + 1 }
+    Runtime.make_call(function.description, function.address, call.block, 16, call.answer)
+}
+invoke: (function, given) => {
+    parts: function.parts
+    count: Runtime.length(parts)
+    values: Runtime.newArray(count)
+    size: function.size
+    next: 0
+    for(index, 0, count) {
+        part: parts[index]
+        value: null
+        if(takesArgument(part.type)) {
+            value = admitted(part.type, Runtime.element(given, next))
+            next = next + 1
+            if(isTextType(part.type) || isInput(part.type)) { size = size + Runtime.octets(value) + 1 }
+        }
+        Runtime.append(values, value)
+    }
+    roots: newRoots(function)
+    block: Runtime.blank(size)
+    base: Runtime.address_of(block)
+    end: function.size
+    // Where each text starts, and its octets.
+    starts: Runtime.newArray(count)
+    lastInput: 0
+    for(index, 0, count) {
+        part: parts[index]
+        type: part.type
+        value: values[index]
+        place: base + part.place
+        start: 0
+        Runtime.write_memory(base + 16 + 8 * index, 11, place)
+        if(type.style == "storage") {
+            Runtime.copy_memory(place, value.address, type.size)
+        } else {
+            if(isTextType(type) || isInput(type)) {
+                octets: Runtime.octets(value)
+                Runtime.copy(block, end, value, 0, octets)
+                Runtime.write(block, end + octets, 0)
+                start = base + end
+                end = end + octets + 1
+                if(isInput(type)) { lastInput = octets }
+                value = start
+            }
+            if(type === inputLengthType) { value = lastInput }
+            if(type === copyDestructorType) { value = -1 }
+            if(type.style == "out") {
+                Runtime.write_memory(base + part.slot, 11, 0)
+                root: roots[index + 1]
+                value = if(root === null) { base + part.slot } else { root.address }
+            }
+            writeNumber(place, { type: type; code: part.code; given: value })
+        }
+        Runtime.append(starts, start)
+    }
+    result: roots[0]
+    call: { block: block; answer: if(result === null) { base } else { result.address } }
+    enter(function, call)
+    completeCall(function, { call: call; base: base; roots: roots; starts: starts; values: values })
+}
+// Reads all that the library answered before converting it, and adopts what the program owns
+// first, so a failure of another result does not lose it.
+completeCall: (function, call) => {
+    returns: function.signature.returns
+    found: [{ type: returns; raw: rawAt(returns, call.call.answer); root: call.roots[0]; index: 0 }]
+    for(index, 0, Runtime.length(function.parts)) {
+        part: function.parts[index]
+        if(part.type.style == "out") {
+            target: part.type.target
+            found = [...found, {
+                type: target; raw: rawAt(target, call.base + part.slot); root: call.roots[index + 1]; index: index
+            }]
+        }
+    }
+    // The block was needed up to here.
+    Runtime.octet(call.call.block, 0)
+    adopted: []
+    for(result in found) {
+        isOwned: (result.type.style == "owned") && (result.raw != 0)
+        adopted = [...adopted, if(isOwned) { adoptResource(result.type, result.raw) } else { null }]
+    }
+    answers: []
+    for(index, 0, Runtime.length(found)) {
+        value: adopted[index]
+        if(value === null) {
+            result: found[index]
+            value = if(result.type === remainderType) {
+                remainderOf(result, { function: function; call: call })
+            } else {
+                converted(result.type, result)
+            }
+        }
+        answers = [...answers, value]
+    }
+    if(!function.hasOuts) { return answers[0] }
+    newIndexed(Runtime.length(answers), (index) => answers[index])
+}
+rawAt: (type, address) => {
+    if((type === voidType) || (type.style == "storage")) { return null }
+    Runtime.read_memory(address, if(type.style == "number") { type.code } else { addressCode })
+}
+newResource: (type, content) => {
+    resources {
+        address: content.raw; type: type; isOwned: content.owned !== null; owned: content.owned
+        isReleased: false; epoch: null; sources: []; previous: null; next: null
+    }
+}
+adoptResource: (type, address) => {
+    record: own(newResource(type.opaque, { raw: address; owned: type }))
+    foreignValue(foreignProtocol, record)
+}
+converted: (type, result) => {
+    style: type.style
+    raw: result.raw
+    if((style == "number") || (style == "void")) { return raw }
+    if(style == "storage") { return result.root.value }
+    if(raw == 0) {
+        if((style == "opaque") && !type.isNullable) { failCall("null-result", "a non-nullable reference was NULL") }
+        if((style == "pointer") && !type.isNullable) { failCall("null-result", "a non-nullable pointer was NULL") }
+        return null
+    }
+    if(style == "opaque") { return foreignValue(foreignProtocol, newResource(type, { raw: raw; owned: null })) }
+    if(style == "borrowed") {
+        return foreignValue(foreignProtocol, borrows {
+            address: raw; isReleased: false; epoch: borrowEpoch; sources: []
+        })
+    }
+    newPointer(pointers {
+        address: raw; pointee: type.identity; hasOwner: false; extent: null; isWritable: true; isOurs: false
+        isReleased: false; epoch: if(type.isBorrowed) { borrowEpoch } else { null }; sources: []
+    })
+}
+// How many octets of the last text before this result are after the address that it has.
+remainderOf: (result, origin) => {
+    if(result.raw == 0) { return null }
+    index: result.index - 1
+    while(!isTextType(origin.function.parts[index].type)) { index = index - 1 }
+    octets: Runtime.octets(origin.call.values[index])
+    used: result.raw - origin.call.starts[index]
+    if((used < 0) || (used > octets)) { failCall("invalid-result", "the tail is outside the input") }
+    octets - used
+}
+
+// Calls the destructor of a resource that has been retired.
+destroy = (record) => {
+    function: record.owned.destructor
+    block: Runtime.blank(function.size)
+    base: Runtime.address_of(block)
+    place: base + function.parts[0].place
+    Runtime.write_memory(base + 16, 11, place)
+    Runtime.write_memory(place, 11, record.address)
+    borrowEpoch = borrowEpoch + 1
+    Runtime.make_call(function.description, function.address, block, 16, base)
+    answer: rawAt(function.signature.returns, base)
+    Runtime.octet(block, 0)
+    answer
+}
+
+// ---- Libraries
+
+// A function that the program can call, while its sources are live.
+newBinding: (function, sources) => {
+    lifetime: { isReleased: false; epoch: null; sources: sources }
+    foreignOperation(function.arity, (given) => {
+        Runtime.require(isLive(lifetime), "the function is not live")
+        invoke(function, given)
+    })
+}
+// The function of a library with a name and a signature, which is created once.
+functionOf: (library, wanted) => {
+    for(known in library.functions) {
+        if((known.name == wanted.name) && sameSignature(known.function.signature, wanted.signature)) { return known }
+    }
+    address: Runtime.find_symbol(library.handle, terminated(wanted.name))
+    if(address == 0) { failCall("symbol-not-found", "the symbol is not exported by the library") }
+    made: newFunction(address, wanted.signature)
+    // Reading the Closure from a slot would answer another one.
+    entry: { name: wanted.name; function: made; kept: [newBinding(made, [])] }
+    library.functions = [...library.functions, entry]
+    entry
+}
+requireIdentifier: (name) => {
+    Runtime.require(Runtime.isString(name) && isIdentifier(name), "a name of C was expected")
+    name
+}
+plainOpaque: (value, library) => {
+    type: typeOf(value)
+    Runtime.require(
+        hasStyle(type, "opaque") && !type.isNullable && (type.library === library),
+        "an opaque type of this library was expected"
+    )
+    type
+}
+newOpaque: (identifier, owner) => {
+    formOf: (nullable) => {
+        record: newType("opaque")
+        record.name: identifier
+        record.library: owner
+        record.isNullable: nullable
+        record
+    }
+    record: formOf(false)
+    other: formOf(true)
+    record.nullableForm: other.value
+    record.value
+}
+requireType: (value, accepts) => {
+    type: typeOf(value)
+    Runtime.require((type !== null) && accepts(type), "this type cannot be here")
+    type
+}
+ownedResource: (value) => {
+    record: recordIn(value, resources)
+    Runtime.require(
+        (record !== null) && record.isOwned && isLive(record), "a live resource that the program owns was expected"
+    )
+    record
+}
+ownLibraryType: (value, content) => {
+    type: requireType(value, content.accepts)
+    Runtime.require(isOfLibrary(type, content.library), "the type is of another library")
+    type
+}
+copyOctets: (given) => {
+    record: recordIn(given[0], borrows)
+    length: given[1]
+    Runtime.require((record !== null) && isLive(record), "live borrowed memory was expected")
+    Runtime.require(Runtime.isSmall(length) && (length >= 0) && (length <= 16777216), "the length is not valid")
+    copied: Runtime.blank(length)
+    Runtime.copy_memory(Runtime.address_of(copied), record.address, length)
+    newIndexed(length, (index) => Runtime.octet(copied, index))
+}
+// The operations of a library, which its value inherits. The program can give that other slots.
+operationsOf: (library) => ({
+    parent: foreignProtocol.parent
+    void: voidType.value
+    i8: numberTypes["i8"].value
+    u8: numberTypes["u8"].value
+    i16: numberTypes["i16"].value
+    u16: numberTypes["u16"].value
+    i32: numberTypes["i32"].value
+    u32: numberTypes["u32"].value
+    i64: numberTypes["i64"].value
+    u64: numberTypes["u64"].value
+    f32: numberTypes["f32"].value
+    f64: numberTypes["f64"].value
+    sizeT: numberTypes["sizeT"].value
+    utf8z: textPointerType.value
+    borrowed: borrowedType.value
+    text: textType.value
+    octets: octetsType.value
+    inputLength: inputLengthType.value
+    copyDestructor: copyDestructorType.value
+    remainder: remainderType.value
+    isLive: commonOperations.isLive
+    pointerType: commonOperations.pointerType
+    nullablePointerType: commonOperations.nullablePointerType
+    borrowedPointerType: commonOperations.borrowedPointerType
+    opaque: foreignOperation(1, (given) => newOpaque(requireIdentifier(given[0]), library))
+    nullable: foreignOperation(1, (given) => {
+        type: plainOpaque(given[0], library)
+        type.nullableForm
+    })
+    owned: foreignOperation(3, (given) => {
+        type: plainOpaque(given[0], library)
+        symbol: requireIdentifier(given[1])
+        returned: requireType(given[2], (type) => (type === voidType) || (type === numberTypes["i32"]))
+        known: functionOf(library, {
+            name: symbol; signature: { returns: returned; parameters: [type]; fixed: -1; isPreserving: false }
+        })
+        record: newType("owned")
+        record.opaque: type
+        record.destructor: known.function
+        record.value
+    })
+    out: foreignOperation(1, (given) => {
+        type: ownLibraryType(given[0], { accepts: isOutTarget; library: library })
+        record: newType("out")
+        record.target: type
+        record.value
+    })
+    signature: foreignOperation(1, (given) => {
+        type: ownLibraryType(given[0], { accepts: isReturn; library: library })
+        newSignature(signatures { returns: type; parameters: []; fixed: -1; isPreserving: false })
+    })
+    param: foreignOperation(2, (given) => {
+        known: requireSignature(given[0])
+        type: ownLibraryType(given[1], { accepts: (type) => canAppend(known, type); library: library })
+        newSignature(signatures {
+            returns: known.returns; parameters: [...known.parameters, type]; fixed: known.fixed
+            isPreserving: known.isPreserving
+        })
+    })
+    preserving: foreignOperation(1, (given) => {
+        known: requireSignature(given[0])
+        newSignature(signatures {
+            returns: known.returns; parameters: known.parameters; fixed: known.fixed; isPreserving: true
+        })
+    })
+    variadic: foreignOperation(1, (given) => {
+        known: requireSignature(given[0])
+        count: Runtime.length(known.parameters)
+        Runtime.require((known.fixed < 0) && (count > 0), "a fixed signature with parameters was expected")
+        newSignature(signatures {
+            returns: known.returns; parameters: known.parameters; fixed: count; isPreserving: known.isPreserving
+        })
+    })
+    bind: foreignOperation(2, (given) => {
+        symbol: requireIdentifier(given[0])
+        known: requireSignature(given[1])
+        requireOwn(known, library)
+        entry: functionOf(library, { name: symbol; signature: known })
+        entry.kept[0]
+    })
+    bindPointer: foreignOperation(3, (given) => {
+        pointer: pointerOf(given[0])
+        known: requireSignature(given[1])
+        anchor: ownedResource(given[2])
+        Runtime.require(
+            pointer.pointee.isVoid && !pointer.hasOwner && (pointer.epoch === null) && (pointer.extent === null),
+            "this pointer cannot be that of a function"
+        )
+        requireOwn(known, library)
+        newBinding(newFunction(pointer.address, known), [pointer, anchor])
+    })
+    release: foreignOperation(1, (given) => {
+        record: ownedResource(given[0])
+        disown(record)
+        destroy(record)
+    })
+    copy: foreignOperation(2, copyOctets)
+    addressOf: foreignOperation(2, (given) => {
+        record: ownedResource(given[0])
+        Runtime.require(record.type.library === library, "the resource is of another library")
+        newPointer(pointers {
+            address: record.address; pointee: requireVoid(given[1]); hasOwner: true; extent: null; isWritable: true
+            isOurs: false; isReleased: false; epoch: null; sources: [record]
+        })
+    })
+    assumeStaticExtent: foreignOperation(3, (given) => {
+        assertForeign(pointerOf(given[0]), { length: given[1]; writes: isWriteAccess(given[2]); anchor: null })
+    })
+})
+memberNames: [
+    "void", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "sizeT", "utf8z", "borrowed",
+    "text", "octets", "inputLength", "copyDestructor", "remainder", "isLive", "pointerType",
+    "nullablePointerType", "borrowedPointerType", "opaque", "nullable", "owned", "out", "signature", "param",
+    "preserving", "variadic", "bind", "bindPointer", "release", "copy", "addressOf", "assumeStaticExtent"
+]
+
+// The libraries that have been loaded, by their names, and where the user said that each one is.
+libraries: %{}
+findLibrary = (name) => {
+    known: libraries.atIfAbsent(name, () => null)
+    if(known !== null) { return known }
+    targets: Runtime.libraries()
+    target: null
+    for(index, 0, Runtime.length(targets), 2) { if(targets[index] == name) { target = targets[index + 1] } }
+    if(target === null) {
+        failForeign("import", ["unauthorized-library", "the library is not authorized by the host"])
+    }
+    address: Runtime.open_library(terminated(target))
+    if(address == 0) {
+        failForeign("import", ["library-unavailable", "the authorized library could not be loaded"])
+    }
+    reserveCarrier()
+    record: facades { handle: address; functions: []; members: %{} }
+    operations: operationsOf(record)
+    for(member in memberNames) { record.members[member] = Runtime.stored(operations, newName(member)) }
+    Runtime.freeze(operations)
+    made: Runtime.attach(operations {}, record)
+    libraries[name] = made
+    made
+}

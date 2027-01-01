@@ -25,6 +25,7 @@ places: _places
 // The resolved reference to the module that `name` names in the module at `origin`. The
 // position 0 is for the path of a file that is not in the program.
 resolveName: (origin, name) => {
+    if(Specifiers.isLibrary(name)) { return _newReference(name) }
     place: Specifiers.resolve(places[origin * 2], places[origin * 2 + 1], name)
     if(place === null) { return _newReference(null) }
     for(index, 0, places.size().div(2)) {

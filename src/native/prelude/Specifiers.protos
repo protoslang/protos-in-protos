@@ -103,6 +103,9 @@ isPath: (specifier) => {
     (after(specifier, "./") !== null) || (after(specifier, "../") !== null)
 }
 
+/// Whether `specifier` names a native library, which is not a file.
+isLibrary: (specifier) => after(specifier, "ffi:") !== null
+
 /// Answers the owner and the path of the file that `specifier` names in the file `path` of
 /// `owner`, or null when it cannot name any.
 resolve: (owner, path, specifier) => {

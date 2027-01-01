@@ -13,8 +13,8 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Sealed families of values, and what `std:ffi` and `std:interop` receive. This is a part of the
-//! prelude, which `Errors.protos` describes, but only in the programs that need it.
+//! Sealed families of values, and how `std:ffi` recognizes objects. This is a part of the prelude,
+//! which `Errors.protos` describes, but only in the programs that need it.
 
 // Whether a value is an object without a kind of its own.
 isOrdinary: (value) => {
@@ -94,26 +94,3 @@ objectRecognition: {
     }
 }
 Runtime.share(objectRecognition)
-
-// There is no provider of native libraries.
-nativeContexts: {
-    acquire: () => {
-        Runtime.require(false, "there is no provider of native libraries")
-        null
-    }
-    isLibraryAnchor: (pointer, anchor) => false
-}
-Runtime.share(nativeContexts)
-
-// Nothing here is a foreign value, so its operations always fail.
-rejectForeign: (...given) => {
-    Runtime.require(false, "a foreign value was expected")
-    null
-}
-foreignValues: {
-    invoke: rejectForeign
-    instantiate: rejectForeign
-    readMember: rejectForeign
-    writeMember: rejectForeign
-}
-Runtime.share(foreignValues)

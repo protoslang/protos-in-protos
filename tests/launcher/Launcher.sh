@@ -146,6 +146,21 @@ grep -qF "Error: nothing handled an Error of the program" "$work/compiled-error"
 is_clean "an Error of a package"
 echo "passed: an Error of a package"
 
+# A native library, with a space in its path, before and after `run`.
+cc -shared -fPIC "$sources/tests/native/Foreign.c" -o "$work/some programs/a library.so"
+library="first=$work/some programs/a library.so"
+mkdir Foreign
+cat > Foreign/module.protos <<END
+$writer
+FFI: import("std:ffi")
+same: FFI.bind(import("ffi:first"), "same_i32", FFI.i32, [FFI.i32])
+writer.writeLine(process.args()[0]).value()
+writer.writeLine(if(same(-7) == -7) { "called" } else { "WRONG" }).value()
+END
+same "a library of an entry" --allow-library "$library" --allow-library other=libc.so.6 run Foreign one
+same "a library after run" --allow-library other=libc.so.6 run --allow-library "$library" Foreign --allow-library
+fails "a repeated library" 2 "alias may be given only once: first" --allow-library "$library" run --allow-library first=x Foreign
+
 fails "run without an entry" 2 "usage: protos-llvm" run
 fails "an option of run" 2 "unknown option: --help" run --help
 fails "an empty name" 1 "invalid name: " run ""
@@ -154,6 +169,23 @@ fails "a name that ends with a slash" 1 "invalid name: Args/" run Args/
 fails "a missing module" 1 "cannot read None/module.protos" run None
 cd "$work/some programs"
 fails "a directory without package.toml" 1 "there is no package.toml" run Args
+
+cat > foreign.protos <<'END'
+FFI: import("std:ffi")
+same: FFI.bind(import("ffi:first"), "same_i32", FFI.i32, [FFI.i32])
+print(same(-7))
+process.args().each((argument) => print(argument))
+END
+same "a program with a library" --allow-library "$library" foreign.protos --allow-library x
+same "a library that is not used" --allow-library '_a1=$HOME "`x' helloworld.protos
+for text in "" value; do fails "no assignment" 2 "--allow-library requires alias=target" --allow-library $text; done
+for text in =x 1a=x a-b=x "a b=x" ñ=x; do
+	fails "the alias of $text" 2 "requires an alias matching [A-Za-z_][A-Za-z0-9_]{0,127}" --allow-library "$text" foreign.protos
+done
+fails "an empty target" 2 "requires a non-empty target" --allow-library a= foreign.protos
+fails "a relative target" 2 "must be an exact load name or an absolute path" --allow-library a=./b.so foreign.protos
+fails "libraries without a file" 2 "usage: protos-llvm" --allow-library a=b
+fails "an option with its value" 2 "unknown option: --allow-library=a=b" --allow-library=a=b foreign.protos
 
 fails "no arguments" 2 "usage: protos-llvm"
 fails "an unknown option" 2 "unknown option: --restricted" --restricted helloworld.protos

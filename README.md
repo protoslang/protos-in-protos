@@ -125,16 +125,21 @@ current directory, as `protos run Entry` does. That directory must have a `packa
 is not read or validated, and no directory above it is searched. Its modules are imported with
 `self:`; `dep:` is not supported.
 
-It has no other forms than `protos-llvm file.protos [argument...]` and that of `run`, so a file
-with the name `run` has to be written as `./run`. All that comes after the file or the entry is
-for the program, which has the permissions of any executable: there are no options to limit
-them. It runs in the directory of the caller, with its standard streams, and its exit status is that of the
+Before the file, and before or after `run`, each `--allow-library alias=target` lets the program load
+a [native library](#native-libraries), as the same option of `protos` does:
+
+    protos-llvm --allow-library ncursesw=libncursesw.so.6 --allow-library libc=libc.so.6 editor.protos
+
+It has no other forms or options, so a file with the name `run` has to be written as `./run`. All
+that comes after the file or the entry is for the program, which has the permissions of any
+executable: no option limits them. It runs in the directory of the caller, with its standard streams, and its exit status is that of the
 program. When the program cannot be compiled, nothing of it runs, the reason is in the standard error
 and the status is 1. A wrong use of the command gives 2.
 
 It needs Linux on x86-64 with `/proc`, and on the PATH `opt` and `llc`, of LLVM, and `cc`. It also
 needs `libgc` and `libgmp`, with their development files, as [below](#native-code), where the part
-of Protos that works is too, and `libargon2` only for programs that use `std:crypto/password`.
+of Protos that works is too, `libargon2` only for programs that use `std:crypto/password`, and `libffi` only for those that
+can load a native library.
 Some systems have the tools of LLVM in a directory such as `/usr/lib/llvm-20/bin`, which has to be on
 the PATH. Every run compiles the program again, in a new
 directory of `TMPDIR`, or of `/tmp`, where executables have to be allowed. It is removed before the
@@ -160,16 +165,17 @@ To install another version, remove `~/.local/lib/protos-llvm` first.
 
 ### Native code
 
-    make native PROGRAM=program.protos [LIBRARY=/path/to/protos/lib]
+    make native PROGRAM=program.protos [LIBRARY=/path/to/protos/lib] [LIBRARIES="--allow-library name=file"]
     target/native/program [argument...]
 
 `LIBRARY` is only for programs that import the Standard Library. Without it, those imports signal
-an Error when they run.
+an Error when they run. `LIBRARIES` has the [native libraries](#native-libraries) that the program
+can load.
 
 It needs `opt` and `llc`, of LLVM, `cc`, the Boehm collector, `libgc`, which manages the
 memory of the program, and GMP, `libgmp`, for its large Integers and its Fractions, both with their development
-files. A program that imports `std:crypto/password` also needs `libargon2`, with its development
-files. The programs are for Linux on x86-64. The build keeps the original `.ll` for
+files. A program that imports `std:crypto/password` also needs `libargon2`, and one that can load a native library needs `libffi`, with their
+development files. The programs are for Linux on x86-64. The build keeps the original `.ll` for
 self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM's
 `default<O2>` pipeline before generating the object file. Only a part of Protos works:
 
@@ -341,6 +347,28 @@ As in Protos, `import.resolve` of the path of a file does not look for the file:
 reference fails, and an Actor of it ends when it starts. The executable of a program with computed
 names contains the paths of its modules, relative to the program.
 
+#### Native libraries
+
+A program calls functions of C libraries with `std:ffi` and `import("ffi:name")`, so
+`std:terminal/screen`, `std:clipboard`, `std:sqlite` and `std:llvm` work. The program can load only
+the libraries that were given when it was compiled, each one with its name there and its file, which
+is a path or a name that the system finds:
+
+    make native PROGRAM=notes.protos LIBRARY=... LIBRARIES="--allow-library sqlite3=libsqlite3.so.0"
+
+Any other name signals `unauthorized-library`. The library is opened in the first `import` of it, and
+one that is not there signals `library-unavailable` then. Only the Actor of the program can use
+libraries. A call stops its thread until it returns. The Actors of other threads continue, and after
+the first library is loaded the thread of the program takes no new Actors, so they also continue with
+one processor. What the program did not release is released when it ends, the last one first, also
+after an Error. A library can do all that the process can, and an error in it can end the program.
+
+There are some differences with Protos. Without any library, `import("ffi:name")` signals
+`unauthorized-library`, where Protos signals an ordinary Error, and `FFI.allocate` works. Protos only
+calls the signatures that its executable was built with, and here any signature that `std:ffi`
+accepts works. A function read from a library is a Closure: it has the same messages, but
+each read answers another object.
+
 ## Development
 
 `make test` runs the tests. It needs `protos` on the PATH; use
@@ -355,7 +383,8 @@ streams, run in two domains of the same process, or run in several threads, also
 processor. `make test-native-package`, which it includes, does the same as the first with a
 [package](tests/native/package). When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
-Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
+Standard Library, and with programs that use files, and `make test-native-foreign`, which it
+includes, with a [C library](tests/native/Foreign.c). `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
 and does the same with a small program. `make test-native-launcher LIBRARY=...` builds the
 distribution of `protos-llvm` and [tests it](tests/launcher/Launcher.sh) without Protos on the PATH.
@@ -389,7 +418,7 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Without `AREAS`, it runs the whole suite: the 7833 tests of its 431 files pass. It needs about 1 GB in `target`.
+Without `AREAS`, it runs the whole suite: the 7854 tests of its 434 files pass. It needs about 1 GB in `target`.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

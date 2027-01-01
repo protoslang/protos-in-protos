@@ -1,0 +1,250 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+// The calls of `std:ffi` with the functions of `Foreign.c`, in the library `first`. Each part
+// prints a line, and a wrong result prints WRONG.
+
+FFI: import("std:ffi")
+first: import("ffi:first")
+
+check: (label, condition) => { if(condition !== true) { print("WRONG: " + label) } }
+// What a body signals: the category of a ForeignError, "Error", or "nothing".
+failureOf: (body) => {
+    answer: "nothing"
+    Error.handle(body, (error) => {
+        answer = if(error.hasSlot("foreignCategory")) { error.foreignCategory } else { "Error" }
+        null
+    })
+    answer
+}
+same: (left, right) => (left === right) || (left == right)
+
+// ---- Numbers
+
+numbers: %{
+    "i8": [-128, -1, 0, 127]; "u8": [0, 128, 255]; "i16": [-32768, -1, 32767]; "u16": [0, 32768, 65535]
+    "i32": [-2147483648, -1, 2147483647]; "u32": [0, 2147483648, 4294967295]
+    "i64": [-9223372036854775808, -4611686018427387905, -1, 4611686018427387904, 9223372036854775807]
+    "u64": [0, 9223372036854775807, 9223372036854775808, 18446744073709551615]
+    "f32": [0.0, -0.5, 3.25]; "f64": [0.1, -1.0e300, 5.0e-324]
+}
+outside: %{
+    "i8": [-129, 128]; "u8": [-1, 256]; "i16": [-32769, 32768]; "u16": [-1, 65536]
+    "i32": [-2147483649, 2147483648]; "u32": [-1, 4294967296]
+    "i64": [-9223372036854775809, 9223372036854775808]; "u64": [-1, 18446744073709551616]
+    "f32": [1]; "f64": [1]
+}
+numbers.each((name, values) => {
+    type: FFI.slotValue(name)
+    identity: FFI.bind(first, "same_" + name, type, [type])
+    writes: FFI.bind(first, "out_" + name, FFI.i32, [type, FFI.out(type)])
+    region: FFI.allocate(type)
+    for(value in values) {
+        check(name, same(identity(value), value))
+        answer: writes(value)
+        check(name + " out", (answer[0] == 7) && same(answer[1], value))
+        region[0] = value
+        check(name + " in memory", same(region[0], value))
+    }
+    for(value in outside[name]) {
+        check(name + " outside", failureOf(() => identity(value)) == "Error")
+        check(name + " outside memory", failureOf(() => { region[0] = value }) == "Error")
+    }
+    FFI.release(region)
+})
+half: FFI.bind(first, "same_f32", FFI.f32, [FFI.f32])
+check("f32 rounds", half(0.1) == 0.10000000149011612)
+check("-0.0", (1.0 / half(-0.0)) < 0.0)
+print("numbers")
+
+integers: FFI.bind(first, "many_integers", FFI.i64, [
+    FFI.i8, FFI.u8, FFI.i16, FFI.u16, FFI.i32, FFI.u32, FFI.i64, FFI.i8, FFI.u16, FFI.i32
+])
+check("many integers", integers(-1, 200, -3, 60000, -5, 4000000000, -7, -8, 50000, -10) == 24000690152)
+floats: FFI.bind(first, "many_floats", FFI.f64, [
+    FFI.f32, FFI.f64, FFI.f32, FFI.f64, FFI.f32, FFI.f64, FFI.f32, FFI.f64, FFI.f32, FFI.f64
+])
+check("many floats", floats(0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5) == 357.5)
+mixed: FFI.bind(first, "many_mixed", FFI.f64, [
+    FFI.i32, FFI.f64, FFI.i64, FFI.f32, FFI.i32, FFI.f64, FFI.i64, FFI.f32, FFI.i32, FFI.f64, FFI.i64, FFI.f32,
+    FFI.i32, FFI.f64, FFI.i64, FFI.f32, FFI.i32, FFI.f64
+])
+check("mixed", mixed(1, 2.0, 3, 4.0, 5, 6.0, 7, 8.0, 9, 10.0, 11, 12.0, 13, 14.0, 15, 16.0, 17, 18.0) == 2109.0)
+print("arguments in registers and in the stack")
+
+// ---- Groups
+
+for(size, 1, 41) {
+    name: size.toString()
+    type: FFI.struct([FFI.field("octets", FFI.array(FFI.u8, size))])
+    add: FFI.bind(first, "add_" + name, type, [type, FFI.i32])
+    late: FFI.bind(first, "late_" + name, type, [
+        FFI.i64, FFI.i64, FFI.i64, FFI.i64, FFI.i64, type, FFI.i32, FFI.i32
+    ])
+    given: FFI.allocate(type)
+    for(index, 0, size) { given["octets"][index] = 3 * index + 1 }
+    more: add(given, 100)
+    other: late(1, 2, 3, 4, 5, given, 20, 30)
+    for(index, 0, size) {
+        check("group of " + name, more["octets"][index] == 3 * index + 101)
+        check("late group of " + name, other["octets"][index] == 3 * index + 51)
+        check("the argument of " + name, given["octets"][index] == 3 * index + 1)
+    }
+    for(region in [given, more, other]) { FFI.release(region) }
+}
+for(size, 1, 11) {
+    name: size.toString()
+    type: FFI.struct([FFI.field("numbers", FFI.array(FFI.f32, size))])
+    double: FFI.bind(first, "double_" + name, type, [type, FFI.f64])
+    given: FFI.allocate(type)
+    for(index, 0, size) { given["numbers"][index] = index + 0.5 }
+    more: double(given, 0.25)
+    for(index, 0, size) { check("Floats of " + name, more["numbers"][index] == 2 * index + 1.25) }
+    FFI.release(given)
+    FFI.release(more)
+}
+print("groups of 1 to 40 octets")
+
+// Binds a function with one type for its group and another one for its answer.
+turn: (name, from, to) => FFI.bind(first, name, to, [from])
+FloatFirst: FFI.struct([FFI.field("real", FFI.f64), FFI.field("whole", FFI.i64)])
+FloatLast: FFI.struct([FFI.field("whole", FFI.i32), FFI.field("near", FFI.f32), FFI.field("real", FFI.f64)])
+FloatPair: FFI.struct([FFI.field("first", FFI.f32), FFI.field("second", FFI.f32), FFI.field("whole", FFI.i16)])
+last: FFI.allocate(FloatLast)
+FFI.writeFields(last, %{ "whole": -7; "near": 0.25; "real": 1.5 }, [])
+turned: turn("turn_float_first", FloatLast, FloatFirst)(last)
+check("float first", (turned["real"] == 1.75) && (turned["whole"] == -7))
+back: turn("turn_float_last", FloatFirst, FloatLast)(turned)
+check("float last", (back["whole"] == -7) && (back["near"] == 0.5) && (back["real"] == 1.75))
+pair: FFI.allocate(FloatPair)
+FFI.writeFields(pair, %{ "first": 1.5; "second": 2.5; "whole": -9 }, [])
+swapped: turn("turn_float_pair", FloatPair, FloatPair)(pair)
+check("float pair", (swapped["first"] == 2.5) && (swapped["second"] == 1.5) && (swapped["whole"] == -8))
+Words: FFI.struct([FFI.field("first", FFI.i64), FFI.field("second", FFI.i64)])
+words: (one, two) => {
+    made: FFI.allocate(Words)
+    made["first"] = one
+    made["second"] = two
+    made
+}
+add: FFI.bind(first, "add_words", FFI.i64, [Words, Words, FFI.i64, Words, FFI.i64])
+check("words", add(words(1, 2), words(3, 4), 5, words(6, 7), 8) == 204)
+print("groups in two classes of registers")
+
+WordOrFloat: FFI.union([FFI.field("whole", FFI.i64), FFI.field("real", FFI.f64)])
+AnyFloat: FFI.union([FFI.field("near", FFI.f32), FFI.field("real", FFI.f64)])
+TwoUnions: FFI.struct([FFI.field("number", AnyFloat), FFI.field("other", WordOrFloat)])
+Pair: FFI.struct([FFI.field("real", FFI.f64), FFI.field("whole", FFI.i32)])
+MixedUnion: FFI.union([FFI.field("numbers", FFI.array(FFI.f64, 2)), FFI.field("pair", Pair)])
+FloatUnion: FFI.union([FFI.field("numbers", FFI.array(FFI.f32, 4)), FFI.field("pair", FFI.array(FFI.f64, 2))])
+LongUnion: FFI.union([FFI.field("numbers", FFI.array(FFI.f64, 3)), FFI.field("octet", FFI.i8)])
+word: FFI.allocate(WordOrFloat)
+word["whole"] = 41
+check("word", turn("turn_word", WordOrFloat, WordOrFloat)(word)["whole"] == -42)
+any: FFI.allocate(AnyFloat)
+any["real"] = 2.5
+check("any float", turn("turn_float", AnyFloat, AnyFloat)(any)["real"] == -2.5)
+both: FFI.allocate(TwoUnions)
+both["number"]["real"] = 1.5
+both["other"]["whole"] = 8
+more: turn("turn_two", TwoUnions, TwoUnions)(both)
+check("two unions", (more["number"]["real"] == 2.5) && (more["other"]["whole"] == 9))
+either: FFI.allocate(MixedUnion)
+either["pair"]["real"] = 0.5
+either["pair"]["whole"] = 6
+changed: turn("turn_mixed", MixedUnion, MixedUnion)(either)
+check("mixed union", (changed["pair"]["real"] == 1.5) && (changed["pair"]["whole"] == 7))
+four: FFI.allocate(FloatUnion)
+four["pair"][0] = 1.0
+four["pair"][1] = 2.0
+sums: turn("turn_floats", FloatUnion, FloatUnion)(four)
+check("float union", (sums["pair"][0] == 2.0) && (sums["pair"][1] == 4.0))
+long: FFI.allocate(LongUnion)
+for(index, 0, 3) { long["numbers"][index] = index + 0.5 }
+longer: turn("turn_long", LongUnion, LongUnion)(long)
+check("long union", (longer["numbers"][0] == 1.5) && (longer["numbers"][1] == 1.5) && (longer["numbers"][2] == 5.5))
+print("unions")
+
+// ---- Variable arguments
+
+variadic: (types) => FFI.bindVariadic(first, "add_all", FFI.f64, [FFI.utf8z], types)
+check("no variable argument", variadic([])("") == 0.0)
+check("promoted", variadic([FFI.i8, FFI.u8, FFI.i16, FFI.u16, FFI.f32])("iiiid", -1, 255, -2, 65535, 0.5) == 65787.5)
+check("rounded", variadic([FFI.f32])("d", 0.1) == 0.10000000149011612)
+check("all", variadic([
+    FFI.i32, FFI.f64, FFI.u32, FFI.f64, FFI.i64, FFI.f64, FFI.utf8z, FFI.f64, FFI.i32, FFI.f64, FFI.f64, FFI.f64,
+    FFI.f64, FFI.f64, FFI.f64, FFI.i64
+])("idudldsdiddddddl", 1, 0.5, 4000000000, 0.5, 5, 0.5, "abc", 0.5, 2, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 7) ==
+    4000000023.0)
+print("variable arguments")
+
+// ---- Texts, memory and pointers
+
+size: FFI.bind(first, "text_size", FFI.i32, [FFI.utf8z])
+check("text", (size("") == 0) && (size("a€") == 4))
+check("text with 0", failureOf(() => size("a\u{0}")) == "Error")
+Four: FFI.array(FFI.u8, 4)
+octets: FFI.allocate(Four)
+for(index, 0, 4) { octets[index] = 10 * index }
+sum: FFI.bind(first, "sum_octets", FFI.i32, [FFI.pointer(Four), FFI.i32])
+address: FFI.addressOf(octets)
+check("sum", sum(address, 4) == 60)
+slice: FFI.slice(octets, 1, 2)
+check("slice", slice[1] == 20)
+check("another type", failureOf(() => sum(FFI.addressOf(slice), 2)) == "Error")
+FFI.release(octets)
+check("released region", failureOf(() => octets[0]) == "Error")
+check("released slice", failureOf(() => slice[0]) == "Error")
+check("released pointer", failureOf(() => sum(address, 4)) == "Error")
+check("released twice", failureOf(() => FFI.release(octets)) == "Error")
+Row: FFI.array(FFI.i32, 4)
+loose: FFI.bind(first, "static_numbers", FFI.pointer(Row), [])()
+check("unknown extent", failureOf(() => FFI.view(loose, Row)) == "Error")
+row: FFI.view(FFI.assumeExtent(loose, 16, first, "read"), Row)
+check("static memory", row[3] == 4)
+check("read only", failureOf(() => { row[3] = 5 }) == "Error")
+check("null", FFI.bind(first, "nothing", FFI.nullable(FFI.pointer(FFI.i32)), [])() === null)
+check("null that is not allowed", failureOf(FFI.bind(first, "nothing", FFI.pointer(FFI.i32), [])) == "null-result")
+print("texts, memory and pointers")
+
+Thing: FFI.opaque(first, "thing")
+open: FFI.bind(first, "open_thing", FFI.owned(Thing, "close_thing", FFI.i32), [FFI.i32])
+number: FFI.bindPreserving(first, "number_of_thing", FFI.i32, [Thing])
+thing: open(3)
+check("resource", number(thing) == 3)
+// The library prints it in the order of the calls.
+check("release", FFI.release(thing) == 5)
+check("released resource", failureOf(() => number(thing)) == "Error")
+check("resource released twice", failureOf(() => FFI.release(thing)) == "Error")
+lent: FFI.bind(first, "static_numbers", FFI.borrowedPointer(FFI.pointer(FFI.i32)), [])
+read: FFI.bindPreserving(first, "sum_octets", FFI.i32, [FFI.pointer(FFI.i32), FFI.i32])
+borrowed: lent()
+check("borrowed", read(borrowed, 1) == 1)
+size("")
+check("expired", failureOf(() => read(borrowed, 1)) == "Error")
+print("resources and borrows")
+
+// ---- Libraries
+
+check("without authorization", failureOf(() => import("ffi:unknown")) == "unauthorized-library")
+check("missing library", failureOf(() => import("ffi:missing")) == "library-unavailable")
+check("missing symbol", failureOf(() => FFI.bind(first, "no_symbol", FFI.void, [])) == "symbol-not-found")
+check("the same library", import("ffi:first") === first)
+computed: "first"
+check("computed name", import("ffi:" + computed) === first)
+check("computed name without authorization", failureOf(() => import("ffi:no" + computed)) == "unauthorized-library")
+check("resolved name", import(import.resolve("ffi:first")) === first)
+check("wrong name", failureOf(() => import("ffi:a-b")) == "Error")
+print("libraries")

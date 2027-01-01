@@ -1,0 +1,70 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `execution` and the processes that it starts. This is a part of the prelude, which
+//! The imports of native libraries, as `import("ffi:name")`, which fail here because the user has not
+//! given any library. This is a part of the prelude, which `Errors.protos` describes, but only in the
+//! programs that can import one, which are also those that compute names.
+
+// A failure of an operation that has begun. What is wrong before that is an ordinary Error. The
+// reason is the category and the message.
+failForeign: (wanted, reason) => {
+    signal(ForeignError {
+        language: "ffi"
+        operation: wanted
+        category: "ffi"
+        foreignCategory: reason[0]
+        message: reason[1]
+        cause: null
+    })
+}
+
+// Whether the program has ended.
+isSessionClosed: false
+// Only the Actor of the program has native memory and libraries.
+requireProgram: () => {
+    Runtime.require(Runtime.domain() === programPlace.domain, "only the Actor of the program uses native code")
+    Runtime.require(!isSessionClosed, "the native session is closed")
+}
+// What `import("ffi:name")` does. `Libraries.protos` replaces `findLibrary` in the programs that the
+// user has given libraries.
+isIdentifier: (name) => {
+    size: Runtime.octets(name)
+    if((size == 0) || (size > 128)) { return false }
+    index: 0
+    while(index < size) {
+        octet: Runtime.octet(name, index)
+        isLetter: ((octet >= 65) && (octet <= 90)) || ((octet >= 97) && (octet <= 122)) || (octet == 95)
+        isDigit: (octet >= 48) && (octet <= 57)
+        if(!isLetter && (!isDigit || (index == 0))) { return false }
+        index = index + 1
+    }
+    true
+}
+findLibrary: (name) => {
+    failForeign("import", ["unauthorized-library", "the library is not authorized by the host"])
+}
+importLibrary: (name) => {
+    requireProgram()
+    Runtime.require(isIdentifier(name), "the name of a library was expected")
+    findLibrary(name)
+}
+
+// The position of a module is, for a library, its whole specifier.
+moduleAtAny: moduleAt
+moduleAt = (position) => {
+    if(!Runtime.isString(position)) { return moduleAtAny(position) }
+    importLibrary(after(position, 4))
+}

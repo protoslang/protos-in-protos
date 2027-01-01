@@ -1,0 +1,671 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `execution` and the processes that it starts. This is a part of the prelude, which
+//! Foreign values, native memory and who owns it. This is a part of the prelude, which
+//! `Errors.protos` describes, but only in the programs that import `std:ffi`, `std:interop` or a
+//! native library, after `LibraryNames.protos`. `Libraries.protos` has the libraries and their calls.
+//!
+//! Only the Actor of the program can use native memory, so nothing here needs a lock. An address
+//! is an Integer that only this module sees.
+
+// ---- Foreign values
+
+// The kinds of the records of foreign values. Those that can expire have these slots:
+//
+//     isReleased   whether the program, or its end, has released it
+//     epoch        the borrow epoch when it was created, or null when that does not limit it
+//     sources      the records that have to be live too
+foreignTypes: {}
+regions: {}
+pointers: {}
+resources: {}
+borrows: {}
+indexedValues: {}
+executables: {}
+nativeContextKind: {}
+facades: {}
+Runtime.share(foreignTypes)
+Runtime.share(regions)
+Runtime.share(pointers)
+Runtime.share(resources)
+Runtime.share(borrows)
+Runtime.share(indexedValues)
+Runtime.share(executables)
+Runtime.share(nativeContextKind)
+Runtime.share(facades)
+
+// What every foreign value finds. It has no slots of its own that a program can write.
+foreignProtocol: {
+    toString: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        "<foreign>"
+    }
+    parent: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        Object
+    }
+    call: (...given) => {
+        Runtime.require(false, "this foreign value cannot be called")
+        null
+    }
+}
+Runtime.share(foreignProtocol)
+foreignValue: (protocol, record) => Runtime.freeze(Runtime.attach(protocol {}, record))
+
+failCall: (kind, text) => failForeign("execute", [kind, text])
+
+// An operation of a library or of the native context, which is a Closure, so the slots that have it
+// answer messages. `action` receives the Array of arguments.
+runExecutable: (record, given) => {
+    Runtime.require(record !== null, "this foreign value cannot be called")
+    Runtime.require(Runtime.length(given) == record.arity, "the number of arguments is wrong")
+    Runtime.require(!isSessionClosed, "the native session is closed")
+    record.action(given)
+}
+foreignOperation: (count, block) => {
+    record: executables { arity: count; action: block }
+    made: (...given) => runExecutable(record, given)
+    made.toString: foreignProtocol.toString
+    made.parent: foreignProtocol.parent
+    Runtime.freeze(Runtime.attach(made, record))
+}
+
+// Values that a program reads by position: the octets of a copy, or the results of a call.
+indexedProtocol: foreignProtocol {
+    at: (index) => {
+        record: recordIn(this, indexedValues)
+        Runtime.require(record !== null, "an indexed foreign value was expected")
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        if(!Runtime.isSmall(index) || (index < 0) || (index >= record.size)) {
+            failForeign("readElement", ["invalid-index", "index out of range"])
+        }
+        record.read(index)
+    }
+}
+Runtime.share(indexedProtocol)
+newIndexed: (count, reader) => {
+    made: Runtime.attach(indexedProtocol {}, indexedValues { size: count; read: reader })
+    made.size: count
+    Runtime.freeze(made)
+}
+
+// The explicit operations of `std:interop`.
+membersOf: (value) => {
+    for(kind in [facades, nativeContextKind, indexedValues]) {
+        record: recordIn(value, kind)
+        if(record !== null) { return record }
+    }
+    null
+}
+rejectForeign: (...given) => {
+    Runtime.require(false, "a foreign value with this operation was expected")
+    null
+}
+foreignValues: {
+    invoke: (...given) => {
+        Runtime.require(Runtime.length(given) > 0, "the number of arguments is wrong")
+        rest: Runtime.newArray(Runtime.length(given))
+        for(index, 1, Runtime.length(given)) { Runtime.append(rest, Runtime.element(given, index)) }
+        runExecutable(recordIn(Runtime.element(given, 0), executables), rest)
+    }
+    instantiate: rejectForeign
+    readMember: (value, name) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        record: membersOf(value)
+        Runtime.require((record !== null) && Runtime.isString(name), "a foreign value with members was expected")
+        answer: null
+        if(Runtime.parent(record) === indexedValues) {
+            if(name == "size") { answer = record.size }
+        } else {
+            answer = record.members.atIfAbsent(name, () => null)
+        }
+        if(answer === null) { failForeign("readMember", ["unknown-member", "unknown ffi member"]) }
+        answer
+    }
+    writeMember: rejectForeign
+}
+Runtime.share(foreignValues)
+
+// ---- The session
+
+// What a call that is not preserving changes, so what was borrowed before it expires.
+borrowEpoch: 0
+// The last one of what the program owns. Each record has the previous and the next one.
+lastOwned: null
+
+own: (record) => {
+    record.previous = lastOwned
+    if(lastOwned !== null) { lastOwned.next = record }
+    lastOwned = record
+    record
+}
+// Retires what is owned, before its memory or its destructor.
+disown: (record) => {
+    record.isReleased = true
+    if(record.previous !== null) { record.previous.next = record.next }
+    if(record.next === null) { lastOwned = record.previous } else { record.next.previous = record.previous }
+    record.previous = null
+    record.next = null
+}
+isLive: (record) => {
+    if(isSessionClosed || record.isReleased) { return false }
+    if((record.epoch !== null) && (record.epoch != borrowEpoch)) { return false }
+    for(source in record.sources) { if(!isLive(source)) { return false } }
+    true
+}
+// `Libraries.protos` gives it, and calls the destructor of a resource.
+destroy: null
+// Releases what is left, the last one first. What fails does not stop the rest.
+closeSession: () => {
+    isSessionClosed = true
+    borrowEpoch = borrowEpoch + 1
+    while(lastOwned !== null) {
+        record: lastOwned
+        disown(record)
+        if(Runtime.parent(record) === regions) {
+            Runtime.free_memory(record.address)
+        } else {
+            Runtime.attempt(() => destroy(record))
+        }
+    }
+}
+// It runs after the Tasks of the program end, and before its Error is shown.
+finishAll: (error) => {
+    finish(error)
+    closeSession()
+}
+Runtime.install(signal, fail, work, finishAll, numberText, seek, carry)
+
+// ---- Types
+
+// The type of a number has the code that `read_memory` uses, and the first and the last Integer
+// that it admits, or null when it is that of a Float.
+numberTypes: %{}
+twoTo63: Runtime.shiftLeft(1, 63)
+addNumberType: (...given) => {
+    record: foreignTypes {
+        style: "number"
+        name: given[0]
+        code: given[1]
+        size: given[2]
+        first: given[3]
+        last: given[4]
+        value: null
+    }
+    record.value = foreignValue(foreignProtocol, record)
+    numberTypes[record.name] = record
+}
+addNumberType("i8", 6, 1, -128, 127)
+addNumberType("u8", 5, 1, 0, 255)
+addNumberType("i16", 8, 2, -32768, 32767)
+addNumberType("u16", 7, 2, 0, 65535)
+addNumberType("i32", 10, 4, -2147483648, 2147483647)
+addNumberType("u32", 9, 4, 0, 4294967295)
+addNumberType("i64", 12, 8, Runtime.subtract(0, twoTo63), Runtime.subtract(twoTo63, 1))
+addNumberType("u64", 11, 8, 0, Runtime.subtract(Runtime.add(twoTo63, twoTo63), 1))
+addNumberType("sizeT", 11, 8, 0, Runtime.subtract(Runtime.add(twoTo63, twoTo63), 1))
+addNumberType("f32", 2, 4, null, null)
+addNumberType("f64", 3, 8, null, null)
+addressCode: 11
+
+admitsNumber: (type, value) => {
+    if(type.first === null) { return Runtime.isFloat(value) }
+    Runtime.isInteger(value) && (Runtime.compare(value, type.first) >= 0) && (Runtime.compare(value, type.last) <= 0)
+}
+typeOf: (value) => recordIn(value, foreignTypes)
+hasStyle: (type, wanted) => (type !== null) && (type.style == wanted)
+
+// The type of a pointer, with its forms that admit null and that are borrowed. All of them have the
+// same identity, the first one.
+newPointerType: (unknown) => {
+    formOf: (nullable, loan) => {
+        record: foreignTypes {
+            style: "pointer"
+            isVoid: unknown
+            isNullable: nullable
+            isBorrowed: loan
+            identity: null
+            value: null
+        }
+        record.value = foreignValue(foreignProtocol, record)
+        record
+    }
+    plain: formOf(false, false)
+    plain.identity = plain
+    plain.nullableForm: formOf(true, false)
+    plain.borrowedForm: formOf(false, true)
+    plain.nullableForm.identity = plain
+    plain.borrowedForm.identity = plain
+    plain.value
+}
+// The plain type of a pointer that a value is, or null.
+plainPointer: (value) => {
+    type: typeOf(value)
+    if(hasStyle(type, "pointer") && (type.identity === type)) { type } else { null }
+}
+requirePlain: (value) => {
+    type: plainPointer(value)
+    Runtime.require(type !== null, "the plain type of a pointer was expected")
+    type
+}
+requireVoid: (value) => {
+    type: requirePlain(value)
+    Runtime.require(type.isVoid, "a pointer to void was expected")
+    type
+}
+// What tells a layout from the others with the same parts.
+identityIn: (value) => {
+    type: requirePlain(value)
+    Runtime.require(!type.isVoid, "the identity of a layout was expected")
+    type
+}
+
+// ---- Storage
+
+// How a layout is in memory: `shape` is "number", "pointer", "struct", "union" or "array".
+newStorage: (content) => {
+    record: content
+    record.style: "storage"
+    made: foreignValue(foreignProtocol, record)
+    record.value: made
+    record
+}
+requireStorage: (value) => {
+    type: typeOf(value)
+    Runtime.require(hasStyle(type, "storage"), "a layout was expected")
+    type
+}
+isPowerOfTwo: (number) => {
+    power: 1
+    while(power < number) { power = power * 2 }
+    power == number
+}
+requireSize: (size, align) => {
+    Runtime.require(Runtime.isInteger(size) && Runtime.isSmall(align), "a size and an alignment were expected")
+    Runtime.require((size > 0) && (size < twoTo63), "the size is not valid")
+    Runtime.require((align > 0) && isPowerOfTwo(align) && ((size % align) == 0), "the alignment is not valid")
+}
+byteStorage: newStorage(foreignTypes {
+    shape: "number"; size: 1; align: 1; number: numberTypes["u8"]; identity: null
+})
+// The storage of some octets, which can be none.
+bytesStorage: (length) => newStorage(foreignTypes {
+    shape: "array"; size: length; align: 1; element: byteStorage; count: length; stride: 1; identity: null
+})
+scalarStorage: (given) => {
+    type: typeOf(given[0])
+    known: identityIn(given[3])
+    Runtime.require(hasStyle(type, "number"), "the type of a number was expected")
+    Runtime.require((given[1] == type.size) && (given[2] == type.size), "the size of the number is wrong")
+    made: newStorage(foreignTypes {
+        shape: "number"; size: type.size; align: type.size; number: type; identity: known
+    })
+    made.value
+}
+pointerStorage: (given) => {
+    type: typeOf(given[0])
+    known: identityIn(given[1])
+    Runtime.require(hasStyle(type, "pointer") && !type.isBorrowed, "the type of a pointer was expected")
+    made: newStorage(foreignTypes { shape: "pointer"; size: 8; align: 8; pointer: type; identity: known })
+    made.value
+}
+aggregateStorage: (given) => {
+    kind: given[0]
+    known: identityIn(given[3])
+    Runtime.require(Runtime.isString(kind) && ((kind == "struct") || (kind == "union")), "struct or union was expected")
+    requireSize(given[1], given[2])
+    made: newStorage(foreignTypes {
+        shape: kind; size: given[1]; align: given[2]; members: []; identity: known
+    })
+    made.value
+}
+memberNamed: (storage, name) => {
+    for(member in storage.members) { if(member.name == name) { return member } }
+    null
+}
+// The same group with another member after those that it has.
+memberStorage: (given) => {
+    group: requireStorage(given[0])
+    place: given[2]
+    child: requireStorage(given[3])
+    Runtime.require((group.shape == "struct") || (group.shape == "union"), "a struct or a union was expected")
+    Runtime.require(Runtime.isString(given[1]) && (memberNamed(group, given[1]) === null), "a new name was expected")
+    Runtime.require(Runtime.isInteger(place) && (place >= 0), "an offset was expected")
+    Runtime.require(((place % child.align) == 0) && (child.align <= group.align), "the member is not aligned")
+    Runtime.require(place + child.size <= group.size, "the member is outside the group")
+    if(group.shape == "union") {
+        Runtime.require(place == 0, "the members of a union start at 0")
+    } else {
+        count: Runtime.length(group.members)
+        if(count > 0) {
+            last: group.members[count - 1]
+            Runtime.require(place >= last.offset + last.storage.size, "the members overlap")
+        }
+    }
+    made: newStorage(foreignTypes {
+        shape: group.shape; size: group.size; align: group.align; identity: group.identity
+        members: [...group.members, { name: given[1]; offset: place; storage: child }]
+    })
+    made.value
+}
+arrayStorage: (given) => {
+    part: requireStorage(given[0])
+    known: identityIn(given[3])
+    times: given[1]
+    step: given[2]
+    Runtime.require(Runtime.isInteger(times) && Runtime.isInteger(step), "a count and a stride were expected")
+    Runtime.require((times > 0) && (step >= part.size) && ((step % part.align) == 0), "the array is not valid")
+    requireSize(times * step, part.align)
+    made: newStorage(foreignTypes {
+        shape: "array"; size: times * step; align: part.align; element: part; count: times; stride: step
+        identity: known
+    })
+    made.value
+}
+
+// ---- Regions
+
+// A region is typed memory: the root of an allocation, which the program owns, or a part of a root
+// or of what a pointer names. `isOurs` is whether the memory comes from an allocation.
+regionProtocol: foreignProtocol {
+    at: (key) => {
+        record: regionOf(this)
+        Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+        readPlace(record, placeIn(record, key))
+    }
+    atPut: (key, value) => {
+        record: regionOf(this)
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        place: placeIn(record, key)
+        Runtime.require(record.isWritable, "the region is read only")
+        writePlace(place, value)
+        value
+    }
+}
+Runtime.share(regionProtocol)
+newRegion: (record) => {
+    record.value: foreignValue(regionProtocol, record)
+    record
+}
+// The record of a live region.
+regionOf: (value) => {
+    record: recordIn(value, regions)
+    Runtime.require((record !== null) && isLive(record), "a live region was expected")
+    record
+}
+rootOf: (value) => {
+    record: regionOf(value)
+    Runtime.require(record.isRoot, "the root of an allocation was expected")
+    record
+}
+// A new root with zeros, or null.
+allocateRoot: (type) => {
+    place: 0
+    if(Runtime.isSmall(type.size)) { place = Runtime.allocate_memory(if(type.size == 0) { 1 } else { type.size }) }
+    if(place == 0) { return null }
+    own(newRegion(regions {
+        address: place; storage: type; isWritable: true; isRoot: true; isOurs: true
+        isReleased: false; epoch: null; sources: []; previous: null; next: null
+    }))
+}
+freeRoot: (record) => {
+    disown(record)
+    Runtime.free_memory(record.address)
+}
+// A part keeps the root, or what the region came from, and not each region in between.
+partOf: (region, place) => {
+    newRegion(regions {
+        address: region.address + place.offset; storage: place.storage
+        isWritable: region.isWritable; isRoot: false; isOurs: region.isOurs
+        isReleased: false; epoch: null; sources: if(region.isRoot) { [region] } else { region.sources }
+    })
+}
+// Where a key is in a region, and with which storage.
+placeIn: (region, key) => {
+    storage: region.storage
+    shape: storage.shape
+    if((shape == "struct") || (shape == "union")) {
+        member: if(Runtime.isString(key)) { memberNamed(storage, key) } else { null }
+        Runtime.require(member !== null, "the region has no such member")
+        return { region: region; offset: member.offset; storage: member.storage }
+    }
+    Runtime.require(Runtime.isSmall(key) && (key >= 0), "an index of the region was expected")
+    if(shape == "array") {
+        Runtime.require(key < storage.count, "the index is outside the region")
+        return { region: region; offset: key * storage.stride; storage: storage.element }
+    }
+    Runtime.require(key == 0, "the index is outside the region")
+    { region: region; offset: 0; storage: storage }
+}
+readPlace: (region, place) => {
+    storage: place.storage
+    if(storage.shape == "number") { return Runtime.read_memory(region.address + place.offset, storage.number.code) }
+    if(storage.shape != "pointer") {
+        part: partOf(region, place)
+        return part.value
+    }
+    found: Runtime.read_memory(region.address + place.offset, addressCode)
+    if(found == 0) {
+        if(!storage.pointer.isNullable) {
+            failForeign("readElement", ["null-result", "a non-nullable pointer field was NULL"])
+        }
+        return null
+    }
+    newPointer(pointers {
+        address: found; pointee: storage.pointer.identity; hasOwner: false; extent: null
+        isWritable: region.isWritable; isOurs: false; isReleased: false; epoch: null; sources: [region]
+    })
+}
+// Everything is checked before the memory changes.
+writePlace: (place, value) => {
+    storage: place.storage
+    address: place.region.address + place.offset
+    if(storage.shape == "number") {
+        Runtime.require(admitsNumber(storage.number, value), "the value is not of this type")
+        return Runtime.write_memory(address, storage.number.code, value)
+    }
+    if(storage.shape == "pointer") { return Runtime.write_memory(address, addressCode, addressFor(storage.pointer, value)) }
+    source: regionOf(value)
+    Runtime.require(
+        (storage.identity !== null) && (source.storage.identity === storage.identity) &&
+            (source.storage.size == storage.size),
+        "a region of this layout was expected"
+    )
+    Runtime.copy_memory(address, source.address, storage.size)
+}
+
+// ---- Pointers
+
+// A pointer names memory that the program cannot read through it. `extent` is how many octets are
+// known to be there, or null. `hasOwner` is whether it is the address of a resource.
+newPointer: (record) => foreignValue(foreignProtocol, record)
+pointerOf: (value) => {
+    record: recordIn(value, pointers)
+    Runtime.require((record !== null) && isLive(record), "a live pointer was expected")
+    record
+}
+// The address that a value is for a type of pointer.
+addressFor: (type, value) => {
+    if(value === null) {
+        Runtime.require(type.isNullable, "the pointer cannot be null")
+        return 0
+    }
+    record: pointerOf(value)
+    Runtime.require((record.pointee === type.identity) || type.isVoid, "the pointer is of another type")
+    record.address
+}
+isWriteAccess: (access) => {
+    Runtime.require(
+        Runtime.isString(access) && ((access == "read") || (access == "readWrite")),
+        "read or readWrite was expected"
+    )
+    access == "readWrite"
+}
+// The same pointer with a known extent, while it and its anchor are live.
+accredited: (pointer, content) => {
+    newPointer(pointers {
+        address: pointer.address; pointee: pointer.pointee; hasOwner: pointer.hasOwner; extent: content.length
+        isWritable: pointer.isWritable && content.writes; isOurs: pointer.isOurs; isReleased: false
+        epoch: pointer.epoch
+        sources: if(content.anchor === null) { [pointer] } else { [pointer, content.anchor] }
+    })
+}
+requireExtent: (pointer, content) => {
+    length: content.length
+    Runtime.require(Runtime.isInteger(length) && (length > 0) && (length < twoTo63), "the length is not valid")
+    Runtime.require(!content.writes || pointer.isWritable, "the pointer is read only")
+    Runtime.require((pointer.extent === null) || (length <= pointer.extent), "the extent of the pointer is known")
+}
+// What the program says about memory of a library. The others are checked against an allocation.
+assertForeign: (pointer, content) => {
+    Runtime.require(!pointer.isOurs, "the memory is that of an allocation")
+    requireExtent(pointer, content)
+    accredited(pointer, content)
+}
+assumeExtent: (given) => {
+    pointer: pointerOf(given[0])
+    root: recordIn(given[2], regions)
+    resource: recordIn(given[2], resources)
+    content: { length: given[1]; writes: isWriteAccess(given[3]); anchor: null }
+    if(root !== null) {
+        rootOf(given[2])
+        requireExtent(pointer, content)
+        start: pointer.address - root.address
+        Runtime.require(
+            (start >= 0) && (start + content.length <= root.storage.size),
+            "the extent is outside the allocation"
+        )
+        content.anchor = root
+        return accredited(pointer, content)
+    }
+    if(resource !== null) {
+        Runtime.require(resource.isOwned && isLive(resource), "a live resource that the program owns was expected")
+        content.anchor = resource
+        return assertForeign(pointer, content)
+    }
+    Runtime.require((given[2] === given[0]) && (pointer.epoch !== null), "this value cannot be the anchor")
+    assertForeign(pointer, content)
+}
+
+// ---- The native context
+
+isLiveValue: (given) => {
+    for(kind in [regions, pointers, resources, borrows]) {
+        record: recordIn(given[0], kind)
+        if(record !== null) { return isLive(record) }
+    }
+    Runtime.require(false, "a foreign value that can expire was expected")
+    null
+}
+commonOperations: {
+    isLive: foreignOperation(1, isLiveValue)
+    pointerType: foreignOperation(1, (given) => {
+        Runtime.require((given[0] === true) || (given[0] === false), "a Boolean was expected")
+        newPointerType(given[0])
+    })
+    nullablePointerType: foreignOperation(1, (given) => {
+        type: requirePlain(given[0])
+        type.nullableForm.value
+    })
+    borrowedPointerType: foreignOperation(1, (given) => {
+        type: requirePlain(given[0])
+        type.borrowedForm.value
+    })
+}
+contextMembers: %{
+    "isLive": commonOperations.isLive
+    "pointerType": commonOperations.pointerType
+    "nullablePointerType": commonOperations.nullablePointerType
+    "borrowedPointerType": commonOperations.borrowedPointerType
+    "scalarStorage": foreignOperation(4, scalarStorage)
+    "pointerStorage": foreignOperation(2, pointerStorage)
+    "aggregateStorage": foreignOperation(4, aggregateStorage)
+    "memberStorage": foreignOperation(4, memberStorage)
+    "arrayStorage": foreignOperation(4, arrayStorage)
+    "assumeExtent": foreignOperation(4, assumeExtent)
+}
+numberTypes.each((name, type) => { contextMembers[name] = type.value })
+contextMembers["allocate"] = foreignOperation(1, (given) => {
+    root: allocateRoot(requireStorage(given[0]))
+    if(root === null) { failCall("native-failure", "the native call failed") }
+    root.value
+})
+contextMembers["release"] = foreignOperation(1, (given) => {
+    freeRoot(rootOf(given[0]))
+    null
+})
+contextMembers["regionAddress"] = foreignOperation(2, (given) => {
+    region: regionOf(given[0])
+    unknown: requireVoid(given[1])
+    newPointer(pointers {
+        address: region.address; pointee: if(region.storage.identity === null) { unknown } else { region.storage.identity }
+        hasOwner: false; extent: region.storage.size; isWritable: region.isWritable; isOurs: region.isOurs
+        isReleased: false; epoch: null; sources: [region]
+    })
+})
+contextMembers["slice"] = foreignOperation(3, (given) => {
+    region: regionOf(given[0])
+    start: given[1]
+    length: given[2]
+    Runtime.require(Runtime.isInteger(start) && Runtime.isInteger(length), "an offset and a length were expected")
+    Runtime.require(
+        (start >= 0) && (length >= 0) && (start + length <= region.storage.size),
+        "the slice is outside the region"
+    )
+    part: partOf(region, { offset: start; storage: bytesStorage(length) })
+    part.value
+})
+contextMembers["view"] = foreignOperation(2, (given) => {
+    pointer: pointerOf(given[0])
+    type: requireStorage(given[1])
+    Runtime.require(type.identity !== null, "a declared layout was expected")
+    Runtime.require((pointer.extent !== null) && (pointer.extent >= type.size), "the extent of the pointer is not enough")
+    Runtime.require((pointer.pointee === type.identity) || pointer.pointee.isVoid, "the pointer is of another type")
+    Runtime.require((pointer.address % type.align) == 0, "the pointer is not aligned")
+    region: newRegion(regions {
+        address: pointer.address; storage: type; isWritable: pointer.isWritable; isRoot: false
+        isOurs: pointer.isOurs; isReleased: false; epoch: null; sources: [pointer]
+    })
+    region.value
+})
+contextMembers["regionStorage"] = foreignOperation(2, (given) => {
+    region: regionOf(given[0])
+    Runtime.require((given[1] === true) || (given[1] === false), "a Boolean was expected")
+    Runtime.require(region.storage.identity !== null, "the region has no declared layout")
+    Runtime.require(!given[1] || region.isWritable, "the region is read only")
+    region.storage.value
+})
+contextMembers["copyRegion"] = foreignOperation(2, (given) => {
+    target: regionOf(given[0])
+    Runtime.require(target.isWritable, "the region is read only")
+    writePlace({ region: target; offset: 0; storage: target.storage }, given[1])
+    given[0]
+})
+nativeContext: foreignValue(foreignProtocol, nativeContextKind { members: contextMembers })
+
+nativeContexts: {
+    acquire: () => {
+        Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
+        requireProgram()
+        nativeContext
+    }
+    // Whether the memory of a pointer can be that of a library, which is an open one.
+    isLibraryAnchor: (pointer, anchor) => {
+        Runtime.require(Runtime.count() == 2, "the number of arguments is wrong")
+        !isSessionClosed && (recordIn(pointer, pointers) !== null) && (recordIn(anchor, facades) !== null)
+    }
+}
+Runtime.share(nativeContexts)

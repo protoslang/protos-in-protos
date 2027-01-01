@@ -27,8 +27,11 @@
 //! `self:` is the directory of the package, which is the current one when it is empty, and what
 //! comes after is the logical name of the module. Its `package.toml` is not read.
 //!
+//! Before `native`, each `--allow-library name=file` lets the program load a native library.
+//!
 //! `opt`, `llc` and `cc` make an executable of it, as `make native` does.
 
+Arrays: import("std:collections/array")
 Text: import("std:text")
 HostFiles: import("std:io/host_files")
 Lexer: import("std:source/lexer")
@@ -38,6 +41,14 @@ Native: import("./native/Compiler.protos")
 Specifiers: import("./native/prelude/Specifiers.protos")
 
 arguments: process.args()
+libraries: []
+while(arguments[0] == "--allow-library") {
+    parts: Text.split(arguments[1], "=")
+    file: Text.slice(arguments[1], parts[0].size() + 1, arguments[1].size())
+    libraries = [...libraries, parts[0], file]
+    arguments = Arrays.drop(arguments, 2)
+}
+Native.allowLibraries(libraries)
 packageParts: Text.split(arguments[1], "self:")
 isPackage: packageParts.size() > 1
 names: Text.split(arguments[1], "/")

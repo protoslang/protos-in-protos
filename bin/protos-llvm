@@ -18,8 +18,8 @@
 # Compiles a Protos program to native code and runs it. `make distribution` puts this file
 # with the compiler and what it reads.
 
-usage='usage: protos-llvm file.protos [argument...]
-       protos-llvm run Entry [argument...]'
+usage='usage: protos-llvm [--allow-library alias=target]... file.protos [argument...]
+       protos-llvm [--allow-library alias=target]... run Entry [argument...]'
 
 # A failure before the program runs, with its message and its status.
 fail() {
@@ -27,6 +27,44 @@ fail() {
 	exit "$2"
 }
 
+# The options of the compiler, as code for `eval`, and the native libraries that they name.
+options=
+aliases=' '
+
+is_alias() (
+	LC_ALL=C
+	case $1 in
+		'' | [!A-Za-z_]* | *[!A-Za-z0-9_]*) return 1 ;;
+	esac
+	[ ${#1} -le 128 ]
+)
+
+# Takes the value of `--allow-library`, which is missing without an argument.
+allow_library() {
+	case ${1-} in
+		*=*) ;;
+		*) fail '--allow-library requires alias=target' 2 ;;
+	esac
+	alias=${1%%=*} target=${1#*=}
+	is_alias "$alias" || fail '--allow-library requires an alias matching [A-Za-z_][A-Za-z0-9_]{0,127}' 2
+	case $target in
+		'') fail '--allow-library requires a non-empty target' 2 ;;
+		/*) ;;
+		*/*) fail '--allow-library target must be an exact load name or an absolute path' 2 ;;
+	esac
+	case $aliases in
+		*" $alias "*) fail "--allow-library alias may be given only once: $alias" 2 ;;
+	esac
+	aliases="$aliases$alias "
+	eval "library_$alias=\$1"
+	options="$options --allow-library \"\$library_$alias\""
+}
+
+while [ "${1-}" = --allow-library ]; do
+	shift
+	allow_library "$@"
+	shift
+done
 [ $# -gt 0 ] || fail "$usage" 2
 case $1 in
 	--help) printf '%s\n' "$usage"; exit 0 ;;
@@ -34,6 +72,11 @@ case $1 in
 	# The module `Entry` of the package in the current directory. Its `package.toml` is not read.
 	run)
 		shift
+		while [ "${1-}" = --allow-library ]; do
+			shift
+			allow_library "$@"
+			shift
+		done
 		[ $# -gt 0 ] || fail "$usage" 2
 		case $1 in
 			-*) fail "unknown option: $1" 2 ;;
@@ -70,7 +113,7 @@ trap 'exit 143' TERM
 work=$(mktemp -d) || fail 'cannot create a temporary directory' 1
 
 # The compiler says why it fails. The standard input and output are only for the program.
-"$root/libexec/protos-llvm" "$root/native" "$input" "$work/program.ll" "$root/protos/lib" < /dev/null >&2 || exit 1
+eval '"$root/libexec/protos-llvm"' "$options" '"$root/native" "$input" "$work/program.ll" "$root/protos/lib"' < /dev/null >&2 || exit 1
 {
 	# The programs that import `std:runtime` read the version of LLVM.
 	version=$(opt --version) &&
@@ -79,8 +122,10 @@ work=$(mktemp -d) || fail 'cannot create a temporary directory' 1
 	printf '@llvm_version = internal constant [%d x i8] c"%s\\00"\n' $((${#version} + 1)) "$version" >> "$work/program.ll" &&
 	opt -S -passes='default<O2>' "$work/program.ll" -o "$work/program.opt.ll" &&
 	llc -O2 -relocation-model=pic -filetype=obj "$work/program.opt.ll" -o "$work/program.o" &&
-	# Only a program that uses passwords calls Argon2id, and needs libargon2.
-	cc "$work/program.o" -lgc -lgmp $(grep -q '@argon2id_hash_raw(' "$work/program.opt.ll" && echo -largon2) -o "$work/program"
+	# Only a program that uses passwords calls Argon2id, and needs libargon2. Only one that can
+	# load a library needs libffi, and libm, so that the library can find its functions in it.
+	cc "$work/program.o" -lgc -lgmp $(grep -q '@argon2id_hash_raw(' "$work/program.opt.ll" && echo -largon2) \
+		$(grep -q '@ffi_call(' "$work/program.opt.ll" && echo -lffi -Wl,--no-as-needed -lm) -o "$work/program"
 } < /dev/null >&2 || fail "cannot build the executable of $1" 1
 shift
 
