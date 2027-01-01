@@ -1,0 +1,97 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Log events, frozen structured snapshots, recognition without callbacks and private state.
+
+LogEvent: import("std:logging/log_event")
+Level: import("std:logging/level")
+Logger: import("std:logging/logger")
+MemorySink: import("std:logging/memory_sink")
+TextFormatter: import("std:logging/text_formatter")
+Instant: import("std:datetime/instant")
+
+fails: (body) => print(Error.handle(() => { body(); "finished" }, (error) => "failed"))
+frozen: (value) => value.freeze()
+shaped: (fields, timestamp) => {
+    event: (LogEvent) {
+        level: Level.INFO
+        message: "message"
+        fields: fields
+        error: null
+        timestamp: timestamp
+    }
+    event.freeze()
+}
+
+list: [1, true, null, "text", 2.5]
+fields: %{ "list": list; "map": %{ "key": 7 } }
+error: Error()
+instant: Instant(0)
+event: LogEvent(Level.WARN, "message", fields, error, instant)
+list[0] = 100
+fields["map"]["key"] = 200
+print(LogEvent.recognizes(event))
+print(event.parent() === LogEvent)
+print(event.fields["list"][0])
+print(event.fields["map"]["key"])
+print(event.error === error)
+print(event.timestamp === instant)
+fails(() => { event.message = "changed" })
+fails(() => { event.fields["list"][0] = 2 })
+print(TextFormatter.format(event))
+for(value in [null, true, 1, "INFO", [], %{}, {}, LogEvent, event {}]) {
+    print(LogEvent.recognizes(value))
+}
+fails(() => LogEvent(Level.INFO, "message", null, Error))
+fails(() => LogEvent(Level.INFO, "message", null, {}))
+fails(() => LogEvent(Level.INFO, "message", null, null, 0))
+
+calls: 0
+hostile: () => { calls = calls + 1; Error().signal() }
+nested: [1]
+nested.each: hostile
+nested.parent: hostile
+nested.slotNames: hostile
+nested.freeze()
+print(LogEvent.recognizes(shaped(frozen(%{ "nested": nested }), null)))
+print(calls)
+behavior: { equals: hostile }
+timestamp: (Instant) {
+    nanoseconds: 123
+    ...behavior.alias("equals", "==")
+    hash: hostile
+}
+timestamp.freeze()
+print(LogEvent.recognizes(shaped(frozen(%{}), timestamp)))
+print(calls)
+
+cycle: Array(null)
+cycle[0] = cycle
+cycle.freeze()
+print(LogEvent.recognizes(shaped(frozen(%{ "cycle": cycle }), null)))
+fails(() => LogEvent(Level.INFO, "cycle", %{ "cycle": cycle }, null))
+shared: frozen([1])
+print(LogEvent.recognizes(shaped(frozen(%{ "left": shared; "right": shared }), null)))
+print(LogEvent.recognizes(shaped(frozen(%{ 1: "not a String key" }), null)))
+print(LogEvent.recognizes(shaped(frozen(%{ "open": [1] }), null)))
+
+sink: MemorySink()
+log: Logger(Level.INFO, sink)
+log.debug("skipped")
+log.with(%{ "service": "test" }).info("started", %{ "count": 2 })
+print(sink.events().size())
+print(TextFormatter.format(sink.events()[0]))
+print(LogEvent.hasSlot("_logEventFacility"))
+fails(() => _logEventFacility)

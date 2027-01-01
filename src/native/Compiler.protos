@@ -67,7 +67,7 @@ unsupported: (reason) => {
 // The modules: the prelude, the program, and the files that they import. Each one has:
 //
 //     number    its position here
-//     owner     "program", "std", "modules" or "native"
+//     owner     "program", "package", "std", "modules" or "native"
 //     path      its file inside the owner
 //     body      its code
 //     names     the names of its variables, with their positions
@@ -165,22 +165,31 @@ width: 0
 current: null
 
 /// Answers the LLVM IR of the program in the file `path`. `read` answers the text of a file of
-/// an owner, "program" or "std", or null when it cannot be read. The paths of the program are
-/// relative to its directory. The owner "native" has the files of `runtime` and `prelude`,
-/// which `read` must always answer.
+/// an owner, "program", "package", "std" or "modules", or null when it cannot be read. The paths
+/// of the program are relative to its directory, and those of a package to its root. The owner
+/// "native" has the files of `runtime` and `prelude`, which `read` must always answer.
 ///
 /// What has no support in a file of the Standard Library ends the program when it runs, and
 /// in one of the program signals `Unsupported`.
-compile: (path, read) => {
-    text: compileWith(path, read, preludeFiles)
+compile: (path, read) => compileEntry("program", path, read)
+
+/// The same for the program of a package, whose entry is its module with the logical name
+/// `logical`. Its files have the owner "package".
+compilePackage: (logical, read) => {
+    place: Specifiers.resolve("package", "", "self:" + logical)
+    if(place === null) { unsupported("the entry self:" + logical) }
+    compileEntry(place[0], place[1], read)
+}
+
+compileEntry: (owner, path, read) => {
+    text: compileWith(owner, path, read, preludeFiles)
     if(text !== null) { return text }
     wanted: Arrays.filter(optionalFiles, (file) => needed.containsKey(file))
-    compileWith(path, read, [...preludeFiles, ...wanted])
+    compileWith(owner, path, read, [...preludeFiles, ...wanted])
 }
 
 // The same with these files of the prelude, or null when the program needs also optional ones.
-compileWith: (path, read, files) => {
-    if(Specifiers.fileName(path) == Specifiers.initializer) { unsupported("a " + Specifiers.initializer) }
+compileWith: (owner, path, read, files) => {
     // An unsupported program can have left its function here.
     current = null
     contextUses = IdentityMap()
@@ -208,7 +217,9 @@ compileWith: (path, read, files) => {
     grants = %{}
     granted.each((name, origin) => {
         file: grantFiles.atIfAbsent(name, () => null)
-        if((file === null) || Arrays.any(files, (known) => known == file)) { grants[name] = origin }
+        // Only a standalone program receives `print`.
+        isGiven: (name != "print") || (owner == "program")
+        if(isGiven && ((file === null) || Arrays.any(files, (known) => known == file))) { grants[name] = origin }
     })
     provided = %{}
     module = addModule("prelude", "", joined("prelude/", files))
@@ -222,7 +233,7 @@ compileWith: (path, read, files) => {
     inPrelude = false
     // The prelude creates slots only in its own objects.
     added = %{}
-    entry = load("program", path)
+    entry = load(owner, path)
     first: entry.number
     // Its context can be asked for any name.
     if(entry.isExposed) { grantFiles.each((name, file) => { needed[file] = true }) }
@@ -256,7 +267,8 @@ preludeFiles: [
 // A program that names `Actor` needs the first one, and `grantFiles` has others.
 optionalFiles: [
     "Actors.protos", "Clocks.protos", "Entropy.protos", "SquareRoots.protos", "LinearAlgebra.protos",
-    "Network.protos", "Sealed.protos", "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos"
+    "Network.protos", "Sealed.protos", "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos",
+    "Logging.protos"
 ]
 // Those that a module of the Standard Library needs.
 moduleFiles: %{
@@ -274,11 +286,12 @@ moduleFiles: %{
     "inspect/module.protos": "Lifecycles.protos"
     "runtime/module.protos": "Lifecycles.protos"
     "regex/regex/module.protos": "Regexes.protos"
+    "logging/log_event/module.protos": "Logging.protos"
 }
 
 joined: (place, names) => Text.join(Arrays.map(names, (name) => readText("native", place + name)), "\n")
 
-treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source).root)
+treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source, maxScalars: source.size()).root)
 
 // ---- Modules -----------------------------------------------------------------
 
@@ -321,11 +334,13 @@ facilities: %{
     "sqlite/module.protos": %{ "_terminalFutureFacility": "terminalFutures" }
     "inspect/module.protos": %{ "_inspectFacility": "refuseInspection" }
     "runtime/module.protos": %{ "_runtimeMetadataFacility": "runtimeMetadata" }
+    "logging/log_event/module.protos": %{ "_logEventFacility": "logEventFacility" }
 }
 
 // The variables that the program finds, but not the files that it imports.
 granted: %{
     "process": "process"; "hostPaths": "hostPaths"; "clock": "clock"; "timing": "timing"; "entropy": "entropy"
+    "print": "printer"
 }
 // The optional files of the prelude that have some of them, and also those that have a message that a
 // file can send to what it receives with another name.
@@ -351,12 +366,16 @@ findGrants: (node) => {
 
 facilitiesOf: (module) => {
     if((module.owner == "std") || (module.owner == "native")) { return facilities.atIfAbsent(module.path, () => %{}) }
-    if((module.owner == "program") && !module.repeats) { grants } else { %{} }
+    if(isOfProgram(module) && !module.repeats) { grants } else { %{} }
 }
+
+// Whether a module is a file of the program, which can be a package.
+isOfProgram: (module) => (module.owner == "program") || (module.owner == "package")
 
 addModule: (owningName, file, text) => {
     tree: treeOf(text)
-    isPublic: Specifiers.fileName(file) != Specifiers.initializer
+    isPublic: ((owningName == "program") && (entry === null)) ||
+        (Specifiers.fileName(file) != Specifiers.initializer)
     new: {
         number: modules.size()
         owner: owningName
@@ -665,7 +684,7 @@ survey: (node) => {
     if(specifier !== null) { importedAs(specifier) }
     if(namesModule(node) && (specifier === null)) { load("native", resolverPath) }
     if(isLookup(node, "Actor")) { needed["Actors.protos"] = true }
-    if((module.owner == "program") || (module.owner == "modules")) { findGrants(node) }
+    if(isOfProgram(module) || (module.owner == "modules")) { findGrants(node) }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
     if((node.kind == "Create") && isControl(node.name)) { addSlotName(node.name) }
@@ -1737,7 +1756,9 @@ lacksSupport: (name) => {
 requirePlaces: (name) => {
     places: placesOf(name)
     if(isCertain(places)) { return places }
-    if(standardNames.containsKey(name) || ((places.size() == 0) && !isOther(name) && lacksSupport(name))) {
+    localPrint: (name == "print") && (places.size() > 0)
+    if((standardNames.containsKey(name) && !localPrint) ||
+        ((places.size() == 0) && !isOther(name) && lacksSupport(name))) {
         unsupported("the name " + name)
     }
     places
@@ -1989,11 +2010,11 @@ assignSlot: (receiver, name, word) => {
     emit("store i64 " + word + ", ptr " + place.address)
 }
 
-// A file of the Standard Library can use a slot that nothing here creates, which fails when it
-// runs. If the slot is a standard one, the function that uses it has no support.
+// A slot that nothing creates fails when it is read or sent. A standard slot without an
+// implementation still has no support.
 requireSlot: (what, name) => {
     if(slots.containsKey(name) || isVariableOfEntry(name)) { return null }
-    if(((module.owner != "std") && !computesNames) || (missing(name).category == "0")) { unsupported("the " + what + " " + name) }
+    if(missing(name).category == "0") { unsupported("the " + what + " " + name) }
 }
 
 // ---- Control -----------------------------------------------------------------
@@ -3221,10 +3242,5 @@ rules["SuperSend"] = (node) => {
 
 rules["Call"] = (node) => {
     if(isStandardName(node.target, "import")) { return compileImport(node) }
-    // Only the program receives it.
-    if((module === entry) && isStandardName(node.target, "print")) {
-        if(node.arguments.size() != 1) { unsupported("this number of arguments for print") }
-        return continueWith(result("call i64 @print(i64 " + compileNode(node.arguments[0]) + ")"))
-    }
     compileCall(node.target, node.arguments)
 }

@@ -14,8 +14,9 @@
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
 //! The files that the specifiers of `import` name, as `spec/semantics/MODULES.md` defines
-//! them. A file has an owner and a path inside it: `owner` is "program", "std", or
-//! "modules" for a file that a program names without a path, which its reader finds.
+//! them. A file has an owner and a path inside it: `owner` is "program", "package" for the
+//! files of a package, with paths from its root, "std", or "modules" for a file that a
+//! program names without a path, which its reader finds.
 //!
 //! The compilers use this module, and `Modules.protos` puts it in the native programs that
 //! compute names. So it imports nothing.
@@ -61,6 +62,12 @@ isName: (name) => {
     (name != "") && (name != ".") && (name != "..") && (split(name, "\\").size() == 1)
 }
 
+// Whether every part of a logical path is a name.
+areNames: (path) => {
+    for(name in split(path, "/")) { if(!isName(name)) { return false } }
+    true
+}
+
 withoutLast: (names) => {
     kept: []
     for(index, 0, names.size() - 1) { kept = [...kept, names[index]] }
@@ -101,8 +108,14 @@ isPath: (specifier) => {
 resolve: (owner, path, specifier) => {
     library: after(specifier, "std:")
     if(library !== null) {
-        for(name in split(library, "/")) { if(!isName(name)) { return null } }
+        if(!areNames(library)) { return null }
         return ["std", library + "/" + initializer]
+    }
+    // Only a file of a package has its own.
+    logical: after(specifier, "self:")
+    if(logical !== null) {
+        if((owner != "package") || !areNames(logical)) { return null }
+        return ["package", logical + "/" + initializer]
     }
     if(isPath(specifier)) {
         ends: split(specifier, ".")

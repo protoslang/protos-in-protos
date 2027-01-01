@@ -87,6 +87,8 @@ fails() {
 }
 
 same "Hello World" helloworld.protos
+cp helloworld.protos module.protos
+same "a file named module.protos" module.protos
 same "a program with everything" "every thing ñ.protos" one "two  words" "" 'ñ €' '$HOME `id` "*' --help
 cd "$work"
 same "a program of another directory" "some programs/every thing ñ.protos"
@@ -110,7 +112,7 @@ printf 'print("before")\nimport("./syntax.protos")\n' > imports.protos
 fails "a syntax error of an import" 1 "Syntax error: syntax.protos:2:4: " imports.protos
 printf 'import("./none.protos")\n' > missing.protos
 fails "a missing import" 1 "Error: there is no module ./none.protos" missing.protos
-printf 'print("before")\nf: print\n' > unsupported.protos
+printf 'print("before")\n^ 1\n' > unsupported.protos
 fails "something without support" 1 "is not supported yet" unsupported.protos
 printf 'fail()\n' > error.protos
 fails "an Error of the program" 1 "Error: nothing handled an Error of the program" error.protos

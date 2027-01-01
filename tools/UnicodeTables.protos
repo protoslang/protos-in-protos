@@ -16,10 +16,12 @@
 //! Writes `src/native/prelude/UnicodeTables.protos` from the files of the Unicode Character
 //! Database:
 //!
-//!     protos tools/UnicodeTables.protos directory result
+//!     protos tools/UnicodeTables.protos directory result [caseFolding]
 //!
-//! `directory` has DerivedGeneralCategory.txt, DerivedCoreProperties.txt and PropList.txt.
+//! `directory` has DerivedGeneralCategory.txt, DerivedCoreProperties.txt, PropList.txt and
+//! CaseFolding.txt. The optional last argument gives another path for CaseFolding.txt.
 
+Arrays: import("std:collections/array")
 Text: import("std:text")
 HostFiles: import("std:io/host_files")
 
@@ -113,6 +115,49 @@ limitsOf: (ranges) => {
 derived: rangesIn("DerivedCoreProperties.txt")
 listed: rangesIn("PropList.txt")
 
+// Simple default folding is idempotent. All sources with the same target, and that target,
+// form one equivalence class. Full and Turkic mappings do not belong to these classes.
+foldingPath: if(arguments.size() > 2) { arguments[2] } else { arguments[0] + "/CaseFolding.txt" }
+foldingLines: Text.split(HostFiles.readText(hostPaths, foldingPath, Encoding.UTF8).value(), "\n")
+if(foldingLines[0] != "# CaseFolding-" + version + ".txt") { fail() }
+orbits: %{}
+digitsOf: %{}
+for(line in foldingLines) {
+    fields: Text.split(Text.split(line, "#")[0], ";")
+    if(fields.size() >= 3) {
+        status: trimmed(fields[1])
+        if((status == "C") || (status == "S")) {
+            source: trimmed(fields[0])
+            target: trimmed(fields[2])
+            folded: numberOf(target)
+            if(!orbits.containsKey(folded)) { orbits[folded] = [folded] }
+            scalar: numberOf(source)
+            orbits[folded] = [...orbits[folded], scalar]
+            digitsOf[scalar] = short(source)
+            digitsOf[folded] = short(target)
+        }
+    }
+}
+byScalar: %{}
+scalars: []
+orbits.each((folded, members) => {
+    for(scalar in members) {
+        byScalar[scalar] = members
+        scalars = [...scalars, scalar]
+    }
+})
+foldWords: []
+for(scalar in Arrays.sort(scalars)) {
+    members: byScalar[scalar]
+    // A record: scalar, number of other members, then those members. An orbit has at most
+    // four members in Unicode 17, so its count is one hexadecimal digit.
+    count: members.size() - 1
+    if((count < 1) || (count > 3)) { fail() }
+    word: digitsOf[scalar] + " " + Text.decimal(count)
+    for(other in members) { if(other != scalar) { word = word + " " + digitsOf[other] } }
+    foldWords = [...foldWords, word]
+}
+
 notice: Text.split(HostFiles.readText(hostPaths, "tools/UnicodeTables.protos", Encoding.UTF8).value(), "\n//!")[0]
 HostFiles.writeText(hostPaths, arguments[1], Text.join([
     notice,
@@ -127,5 +172,7 @@ HostFiles.writeText(hostPaths, arguments[1], Text.join([
     table("ignorableRanges", limitsOf(derived["Default_Ignorable_Code_Point"])),
     table("spaceRanges", limitsOf(listed["White_Space"])),
     table("joinRanges", limitsOf(listed["Join_Control"])),
-    table("noncharacterRanges", limitsOf(listed["Noncharacter_Code_Point"]))
+    table("noncharacterRanges", limitsOf(listed["Noncharacter_Code_Point"])),
+    "// Simple case-folding equivalence classes, by ascending scalar.",
+    table("caseOrbits", foldWords)
 ], "\n"), Encoding.UTF8).value()

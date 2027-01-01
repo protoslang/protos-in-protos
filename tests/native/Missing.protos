@@ -61,6 +61,15 @@ fails(() => object.nested())
 fails(() => { { value: absent } })
 fails(() => match(1) { absent: 2 })
 
+// Member lookup, assignment and sends fail while running too, with the same evaluation order.
+empty: {}
+fails(() => empty.unknown)
+fails(() => { empty.unknown = print("value") })
+fails(() => empty.unknown(print("argument")))
+fromParent: { read: () => super.unknown(print("argument")) }
+fails(() => fromParent.read())
+print(if(false) { empty.unknown } else { "skipped" })
+
 // What does not run does not fail.
 print(if(false) { missing } else { "skipped" })
 print(true || missing)

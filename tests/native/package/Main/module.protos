@@ -1,0 +1,51 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+
+// The program of a package, which `make test-native` runs with `protos run Main` and as
+// native code.
+
+// A module of a package does not receive `print`.
+writer: TextWriter(process.stdout(), process.stdoutEncoding())
+check: (name, isRight) => {
+    writer.writeLine((if(isRight) { "right: " } else { "WRONG: " }) + name).value()
+}
+
+hidden: 1
+this.x: 2
+
+A: import("self:A")
+check("the same module", A === import("self:A"))
+check("a value", A.value == 41)
+check("a private context", A.separate)
+check("a private variable", SlotNotFound.handle(() => A.secret, (error) => "no slot") == "no slot")
+
+Square: import("self:shapes/Square")
+check("a nested module", Square.area(3) == 9)
+
+helper: import("./Helper.protos")
+check("self: in a file", helper.a === A)
+
+Back: import("self:Back")
+check("the module of the program", Back.main === this)
+check("its slot", Back.seen == 2)
+check("its private variable", Back.hidden == "no slot")
+check("its slot as a variable", x == 2)
+
+names: ["self:A", "self:shapes/Square", "self:Main"]
+check("a computed name", import(names[0]) === A)
+check("a computed nested name", import(names[1]) === Square)
+check("the computed name of the program", import(names[2]) === this)
+check("its own variable", hidden == 1)

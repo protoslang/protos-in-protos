@@ -40,9 +40,9 @@ versioned = { cat $(1); opt --version | awk '/LLVM version/ { \
 
 # Writes the data of the prelude that comes from the directory UNICODE, with files of its database.
 unicode:
-	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos
+	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -78,14 +78,14 @@ test:
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
 # Each test prints a line when it passes, and the last line says that all of them did.
-test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor
+test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-domains test-native-one-processor test-native-package
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 
 # The same programs must print the same directly in Protos and compiled to an executable.
-test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Clocks Entropy Contexts Streams Indexing)
+test-native-same: $(addprefix test-native-same-,Basics Objects Collections Shadowing Control Selectors Names Missing Print PrintContext Maps Matching Equality Keys Construction Forwarding Factories Encodings Modules ModuleNames Reflection Structure Values Integers Floats Fractions Complexes Futures Isolation Actors Carriers Clocks Entropy Contexts Streams Indexing)
 
 test-native-same-%:
 	@$(MAKE) -s native PROGRAM=tests/native/$*.protos
@@ -175,6 +175,20 @@ test-native-domains:
 	@cat target/native/Domains.direct target/native/Domains.direct | cmp - target/native/Domains.compiled
 	@echo "passed: tests/native/Domains.protos"
 
+# The program of a package, compiled with its directory, must print what `protos run` prints
+# there.
+test-native-package:
+	@mkdir -p target/native
+	@$(PROTOS) src/NativeMain.protos src/native tests/native/package/self:Main target/native/Package.ll
+	@$(call versioned,target/native/Package.ll) | opt -S -passes='default<O2>' - -o target/native/Package.opt.ll
+	@llc -O2 -relocation-model=pic -filetype=obj target/native/Package.opt.ll -o target/native/Package.o
+	@cc target/native/Package.o -lgc -lgmp -o target/native/Package
+	@cd tests/native/package && $(PROTOS) run Main > $(CURDIR)/target/native/Package.direct
+	@target/native/Package > target/native/Package.compiled
+	@cmp target/native/Package.direct target/native/Package.compiled
+	@! grep WRONG target/native/Package.compiled
+	@echo "passed: tests/native/package"
+
 # Programs that use the standard streams: a copy of the input, an input that comes late, and an
 # output that nothing reads, without an input.
 LATE_INPUT = { sleep 1; printf a; sleep 1; printf b; sleep 1; }
@@ -209,6 +223,7 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Roots
 	@$(MAKE) -s test-native-same-Vectors
 	@$(MAKE) -s test-native-same-Regexes
+	@$(MAKE) -s test-native-same-Logging
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos

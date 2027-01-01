@@ -53,3 +53,21 @@ print(found.start("month"))
 print(date.replaceAll("2026-12 2027-01", "${month}/${year}"))
 print(Text.join(Regex.compile("\\s*,\\s*").split("a , b,ñ"), "|"))
 print(Error.handle(() => { Regex.compile("(") ; "it did not fail" }, (error) => "failed"))
+
+// Simple default folding is bidirectional and closes complete equivalence classes.
+for(pair in [["a", "A"], ["k", "K"], ["K", "K"], ["s", "ſ"], ["Σ", "ς"], ["σ", "ς"],
+    ["ß", "ẞ"], ["é", "É"], ["𐐀", "𐐨"], ["\u{1C89}", "\u{1C8A}"], ["\u{A7CE}", "\u{A7CF}"]]) {
+    left: pair[0]
+    right: pair[1]
+    print(Regex.compileWithFlags(left, "i").fullMatch(right) !== null)
+    print(Regex.compileWithFlags(right, "i").fullMatch(left) !== null)
+}
+// No full folding, Turkic folding or normalization.
+for(pair in [["ß", "ss"], ["İ", "i"], ["I", "ı"], ["é", "é"]]) {
+    print(Regex.compileWithFlags(pair[0], "i").fullMatch(pair[1]) === null)
+}
+for(source in ["[a-z]", "[^a-z]", "[a-z&&[^k]]", "[a-z--[s]]", "\\p{Lu}", "\\P{Lu}", "\\w", "."]) {
+    print(Regex.compileWithFlags(source, "i").findAll("aAKkKsSſΣσςßẞİiı𐐀𐐨").size())
+}
+print(Regex.compileWithFlags("[\\u{0}-\\u{10FFFF}]", "i").fullMatch("K") !== null)
+print(Regex.compileWithFlags("[^\\u{0}-\\u{10FFFF}]", "i").search("K") === null)

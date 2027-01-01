@@ -18,6 +18,13 @@
 //!
 //! Only the first carrier uses the standard streams. The others send it their operations.
 
+// The entry program receives this Closure as an ordinary local binding.
+printer: (value) => {
+    Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
+    Runtime.print(value)
+}
+Runtime.share(printer)
+
 // An operation that has not ended: the state of its Future, and the Closure that continues it,
 // in an Array because a Closure that is read from a slot gets another `this`.
 newOperation: (pending, work) => ({ state: pending; step: [work] })

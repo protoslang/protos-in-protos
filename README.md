@@ -197,7 +197,8 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   predicate Closures; other receivers use ordinary dispatch when the selector can change.
 - `ifNull` and `ifNotNull` of any value.
 - `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
-  Maps and ranges.
+  Maps and ranges. The entry program receives `print` as an ordinary local Closure,
+  which can be passed, captured, shadowed and reassigned.
 - Objects with any parent, and the creation, reading and assignment of their slots.
 - `==` and `hash` of any value. An object can have its own `==`, whose answer has to be a
   Boolean, and its own `hash`.
@@ -225,9 +226,15 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   the executable, and each one runs in its first `import`. The name can be computed while the
   program runs, also for `import.resolve` and `Actor.spawn`, as [below](#computed-names). A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
+- `import("self:Name")` of the modules of a package, in the compiler, which is given the directory
+  of the package; `protos-llvm` has no command for packages yet.
 - `import` of the modules of the Standard Library, which are the files of the distribution. What
-  they need of the system that is not in this list is missing, and also, in `std:regex/regex`, the
-  scripts of Unicode and the flag `i`. A Pattern or a Match cannot go to another domain.
+  they need of the system that is not in this list is missing. `std:regex/regex` supports
+  Unicode 17 simple case-insensitive matching with the flag `i`; the scripts of Unicode are
+  missing. A Pattern or a Match cannot go to another domain.
+- `std:logging`, including frozen log events, nested field snapshots, optional supplied
+  timestamps, formatters and caller-supplied sinks. Recognition reads stored state without
+  invoking behavior of the candidate. The event facility stays private to its module.
 - `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
   of a domain runs at a time, until it waits, and the program ends when its Tasks do.
 - `parallel` of a Closure, with any arguments. Arrays, Maps, Bytes, Paths, Errors, Closures and other
@@ -266,9 +273,10 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 
 The compiler rejects any other program. In a file of the Standard Library, a function with
 something without support ends the program with a message when it runs, so another module of
-the library works only as far as its functions do. A program in a `module.protos`, `^` in the file of
-the program outside a function, and `print` as a value are missing. The program must create, somewhere, a slot with each name that
-it reads with a point or sends. A variable that nothing creates fails with `SlotNotFound` when
+the library works only as far as its functions do. `^` in the file of
+the program outside a function is missing. A standalone program file can also be named
+`module.protos`. Reading, assigning or sending an unknown member fails with `SlotNotFound`
+when that code runs. A variable that nothing creates fails with `SlotNotFound` when
 it is read or assigned, unless it is a standard name without support, which the compiler rejects. In a function or a module that uses `context`, a name that the program
 can create in a context while it runs is also found.
 
@@ -316,15 +324,19 @@ streams and Actors, also with the compiler run by itself.
 `make -j4 test-native` runs programs directly in Protos and as native code, and others that
 must end with an Error, use little memory, also with Tasks that wait, use the standard
 streams, run in two domains of the same process, or run in several threads, also with only one
-processor. When all pass, its last line is
+processor. `make test-native-package`, which it includes, does the same as the first with a
+[package](tests/native/package). When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with a program that uses files. `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
 and does the same with a small program. `make test-native-launcher LIBRARY=...` builds the
 distribution of `protos-llvm` and [tests it](tests/launcher/Launcher.sh) without Protos on the PATH.
-`make unicode UNICODE=directory` writes the [tables](src/native/prelude/UnicodeTables.protos) of
-`std:regex/regex` again, from the files of the Unicode database that
-`src/test/resources/unicode/17.0.0` of a copy of `protoslang/protos` has.
+`make -j8 unicode UNICODE=directory` writes the [tables](src/native/prelude/UnicodeTables.protos)
+of `std:regex/regex` again. The directory must contain Unicode 17.0.0
+`DerivedGeneralCategory.txt`, `DerivedCoreProperties.txt`, `PropList.txt` and `CaseFolding.txt`.
+`CASE_FOLDING=/path/to/CaseFolding.txt` supplies the last file separately. In a copy of
+`protoslang/protos`, the first three are under `src/test/resources/unicode/17.0.0`; the fourth
+is under `protos/tests/conformance/library/markdown/official/upstream/unicode-17.0.0`.
 `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
