@@ -367,7 +367,8 @@ There are some differences with Protos. Without any library, `import("ffi:name")
 `unauthorized-library`, where Protos signals an ordinary Error, and `FFI.allocate` works. Protos only
 calls the signatures that its executable was built with, and here any signature that `std:ffi`
 accepts works. A function read from a library is a Closure: it has the same messages, but
-each read answers another object.
+each read answers another object. While a `Screen` is open, Ctrl+C ends the
+program with the status 1 and the terminal restored, which ncurses does, where Protos ends with 130.
 
 ## Development
 
