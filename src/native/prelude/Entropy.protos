@@ -19,6 +19,7 @@
 // The kind of its record, which says whether it is closed.
 entropies: {}
 Runtime.share(entropies)
+entropyKind = entropies
 entropyOf: (value) => {
     record: recordIn(value, entropies)
     Runtime.require(record !== null, "an Entropy was expected")

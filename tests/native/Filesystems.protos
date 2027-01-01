@@ -1,0 +1,186 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `filesystem`, the operations of its Files, and those of `std:io/files`. It works in a new
+//! directory inside `target/native`, which it removes, so it has to run from that of the project.
+
+Files: import("std:io/files")
+Paths: import("std:io/paths")
+Text: import("std:text")
+
+check: (name, value, expected) => {
+    if(value == expected) { print(name) } else { print("WRONG"); print(name); print(value) }
+}
+fails: (name, prototype, body) => {
+    check(name, Error.handle(() => { body(); false }, (error) => error.parent() === prototype), true)
+}
+
+utf8: (text) => Encoding.UTF8.encode(text)
+octets: (future) => Encoding.UTF8.decode(future.value())
+root: Files.createTemporaryDirectory(filesystem, Paths.parse("target/native"), entropy, prefix: "files-").value()
+at: (text) => Paths.join(root, Paths.parse(text))
+textOf: (path) => Files.readAllText(filesystem, path, Encoding.UTF8).value()
+// Whether the directory has exactly these entries, each one with its kind.
+hasOnly: (path, expected) => {
+    found: %{}
+    for(entry in filesystem.entries(path).value()) { found[entry.name] = entry.kind }
+    isSame: found.size() == expected.size()
+    expected.each((name, kind) => { isSame = isSame && found.containsKey(name) && (found[name] == kind) })
+    isSame
+}
+
+(() => {
+    // ---- The position of a File
+
+    path: at("numbers")
+    file: filesystem.open(path, write: true, createNew: true).value()
+    check("its messages", file.hasSlot("read") && file.hasSlot("truncate") && !file.hasSlot("sync"), true)
+    check("the first position", file.position().value(), 0)
+    check("write", file.write(utf8("0123456789")).value() === file, true)
+    check("the next position", file.position().value(), 10)
+    check("the end", file.read(1).value(), null)
+    check("seek", file.seek(2).value(), 2)
+    check("read there", octets(file.read(3)), "234")
+    check("seekBy", file.seekBy(-4).value(), 1)
+    check("read after it", octets(file.read(1)), "1")
+    fails("before the start", IOError, () => file.seekBy(-3).value())
+    check("the position stays", file.position().value(), 2)
+    check("replace", file.write(utf8("ab")).value() === file, true)
+    check("seekToEnd", file.seekToEnd().value(), 10)
+    check("size", file.size().value(), 10)
+    check("truncate", file.truncate(5).value() === file, true)
+    check("the new size", file.size().value(), 5)
+    check("the position does not change", file.position().value(), 10)
+    check("truncate never extends", file.truncate(100).value() === file, true)
+    check("nor with a large size", file.truncate(100000000000000000000).value() === file, true)
+    check("the size stays", file.size().value(), 5)
+    check("nothing there", file.read(5).value(), null)
+    check("seek after the end", file.seek(7).value(), 7)
+    check("the size is the same", file.size().value(), 5)
+    file.write(utf8("z")).value()
+    file.seek(0).value()
+    check("zeros in the hole", octets(file.read(20)), "01ab4\u{0}\u{0}z")
+    for(wrong in [-1, "1", null, 1.0]) {
+        fails("seek to a wrong position", InvalidIOArgument, () => file.seek(wrong).value())
+        fails("truncate to a wrong size", InvalidIOArgument, () => file.truncate(wrong).value())
+    }
+    fails("seekBy of a String", InvalidIOArgument, () => file.seekBy("1").value())
+    fails("size with an argument", InvalidIOArgument, () => file.size(1).value())
+    fails("position with an argument", InvalidIOArgument, () => file.position(1).value())
+    fails("size of another object", Error, () => { other: { size: file.size }; other.size() })
+    // The operations keep their order.
+    file.seek(0)
+    pending: [file.write(utf8("one")), file.write(utf8("two")), file.seek(1), file.read(4)]
+    check("several operations", octets(pending[3]), "netw")
+    file.close().value()
+    for(operation in [
+        () => file.position(), () => file.seek(0), () => file.seekBy(0), () => file.seekToEnd(), () => file.size(),
+        () => file.truncate(0)
+    ]) { fails("after close", IOLifecycleError, () => operation().value()) }
+    check("what it has", textOf(path), "onetwo\u{0}z")
+
+    // ---- open
+
+    reading: filesystem.open(path).value()
+    check("only for reading", reading.hasSlot("seek") && !reading.hasSlot("truncate") && !reading.hasSlot("write"), true)
+    reading.close().value()
+    filesystem.open(path, write: true, create: true, truncate: true).value().close().value()
+    check("truncate at open", textOf(path), "")
+    fails("createNew again", IOError, () => filesystem.open(path, write: true, createNew: true).value())
+    fails("without its directory", IOError, () => filesystem.open(at("none/a"), write: true, create: true).value())
+    fails("below a file", IOError, () => filesystem.open(at("numbers/a")).value())
+    fails("a wrong name", IOError, () => filesystem.open(root.child("a/b"), write: true, create: true).value())
+
+    // ---- entries, remove and replace
+
+    Files.createDirectories(filesystem, at("a/b/c")).value()
+    Files.writeNewText(filesystem, at("a/ñ €"), "text", Encoding.UTF8).value()
+    check("entries", hasOnly(at("a"), %{ "b": "directory"; "ñ €": "regular" }), true)
+    check("no entries", filesystem.entries(at("a/b/c")).value().size(), 0)
+    fails("an entry is frozen", Error, () => { filesystem.entries(root).value()[0].name = "" })
+    list: filesystem.entries(root).value()
+    list[0] = "changed"
+    check("but not their Array", list[0], "changed")
+    for(index, 0, 600) {
+        Files.writeNewText(filesystem, at("a/b/c/a file with a long name, number " + Text.decimal(index)), "", Encoding.UTF8).value()
+    }
+    check("many entries", filesystem.entries(at("a/b/c")).value().size(), 600)
+    fails("the entries of a file", IOError, () => filesystem.entries(at("a/ñ €")).value())
+    fails("the entries of nothing", IOError, () => filesystem.entries(at("none")).value())
+    for(wrong in [1, null, "a"]) {
+        fails("the entries of a wrong Path", InvalidIOArgument, () => filesystem.entries(wrong).value())
+        fails("remove a wrong Path", InvalidIOArgument, () => filesystem.remove(wrong).value())
+        fails("replace a wrong Path", InvalidIOArgument, () => filesystem.replace(path, wrong).value())
+    }
+    fails("replace without a target", InvalidIOArgument, () => filesystem.replace(path).value())
+    fails("remove the root", IOError, () => filesystem.remove(Path.relative()).value())
+    fails("remove a directory with entries", IOError, () => filesystem.remove(at("a")).value())
+    fails("remove nothing", IOError, () => filesystem.remove(at("none")).value())
+    fails("replace with nothing", IOError, () => filesystem.replace(at("none"), path).value())
+    fails("replace a directory with a file", IOError, () => filesystem.replace(path, at("a")).value())
+    check("replace", filesystem.replace(at("a/ñ €"), path).value() === filesystem, true)
+    check("its text", textOf(path), "text")
+    check("replace with itself", filesystem.replace(path, path).value() === filesystem, true)
+    opened: filesystem.open(path).value()
+    check("remove", filesystem.remove(path).value() === filesystem, true)
+    check("an open File keeps its text", octets(opened.read(10)), "text")
+    opened.close().value()
+
+    // ---- std:io/files
+
+    fails("a directory that exists", IOError, () => Files.createDirectory(filesystem, at("a")).value())
+    check("unless it can", Files.createDirectory(filesystem, at("a"), existOk: true).value() === filesystem, true)
+    fails("the directory of nothing", IOError, () => Files.createDirectory(filesystem, at("none/b")).value())
+    check("nothing has no metadata", Files.metadata(filesystem, at("none/b")).value(), null)
+    check("exists", Files.exists(filesystem, at("a")).value() && !Files.exists(filesystem, at("none")).value(), true)
+    check("the root is a directory", Files.isDirectory(filesystem, Path.relative()).value(), true)
+    Files.writeNewBytes(filesystem, at("octets"), utf8("12345")).value()
+    metadata: Files.metadata(filesystem, at("octets")).value()
+    check("metadata", (metadata.kind == "regular") && (metadata.size == 5), true)
+    age: clock.epochNanoseconds() - metadata.modifiedEpochNanoseconds
+    check("its time is recent", (-60000000000 < age) && (age < 60000000000), true)
+    for(permissions in [0o640, 0o400, 0o200, 0o777, 0o600]) {
+        Files.setPermissions(filesystem, at("octets"), permissions).value()
+        check("the permissions", Files.metadata(filesystem, at("octets")).value().permissions, permissions)
+    }
+    check("the limit", Files.readBoundedBytes(filesystem, at("octets"), 5).value().size(), 5)
+    fails("more than the limit", IOError, () => Files.readBoundedBytes(filesystem, at("octets"), 4).value())
+    Files.copy(filesystem, at("octets"), filesystem, at("a/copy"), keepPermissions: true).value()
+    check("the copy", textOf(at("a/copy")), "12345")
+    Files.removeTree(filesystem, at("a/b/c")).value()
+    Files.copyTree(filesystem, at("a"), filesystem, at("d"), keepPermissions: true).value()
+    check("copyTree", hasOnly(at("d"), %{ "b": "directory"; "copy": "regular" }), true)
+    fails("moveNew over something", IOError, () => Files.moveNew(filesystem, at("d"), at("a")).value())
+    Files.moveNew(filesystem, at("d"), at("e")).value()
+    Files.moveNew(filesystem, at("octets"), at("moved")).value()
+    check("moveNew", hasOnly(root, %{ "a": "directory"; "e": "directory"; "moved": "regular" }), true)
+    check("glob", Files.glob(filesystem, root, "**/c?py").value().size(), 2)
+    visits: 0
+    Files.walk(filesystem, root, (found, kind) => { visits = visits + 1; true }).value()
+    check("walk", visits, 8)
+    temporary: Files.createTemporaryFile(filesystem, root, entropy).value()
+    fails("the times of a file", IOError, () => Files.setTimes(temporary.file, 0, 0).value())
+    temporary.file.close().value()
+    check("it is private", Files.metadata(filesystem, temporary.path).value().permissions, 0o600)
+    receipt: Files.publishBytes(filesystem, at("published"), entropy, null, utf8("a"), 10)
+    fails("publishBytes", IOError, () => receipt.completion.value())
+    check("it did nothing", receipt.outcome().published || Files.exists(filesystem, at("published")).value(), false)
+    fails("an Entropy that is not one", InvalidIOArgument, () => Files.createTemporaryFile(filesystem, root, {}).value())
+
+    // ---- Where a Filesystem can go
+
+    fails("to another domain", NonParallelValue, () => ((value) => 1).parallel(filesystem).value())
+}).ensure(() => { Files.removeTree(filesystem, root).value() })
+check("removed", Files.exists(filesystem, root).value(), false)

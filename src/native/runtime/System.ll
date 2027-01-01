@@ -487,7 +487,7 @@ failed:
 }
 
 ; The functions from here to `@flush_printed` are the operations of the system. A text for them
-; ends with the octet 0, and a failure answers -1.
+; ends with the octet 0, and a failure answers a negative number.
 
 define internal ptr @text_of(i64 %word) {
   %string = inttoptr i64 %word to ptr
@@ -498,6 +498,23 @@ define internal ptr @text_of(i64 %word) {
 define internal i64 @integer_of(i64 %number) {
   %twice = shl i64 %number, 1
   %integer = or i64 %twice, 1
+  ret i64 %integer
+}
+
+; The answer of the system, or its failure as a negative number.
+define internal i64 @outcome(i64 %answer) {
+start:
+  %failed = icmp slt i64 %answer, 0
+  br i1 %failed, label %failure, label %done
+failure:
+  %place = call ptr @__errno_location()
+  %number = load i32, ptr %place
+  %wide = sext i32 %number to i64
+  %negative = sub i64 0, %wide
+  br label %done
+done:
+  %result = phi i64 [ %answer, %start ], [ %negative, %failure ]
+  %integer = call i64 @integer_of(i64 %result)
   ret i64 %integer
 }
 
@@ -555,7 +572,7 @@ define internal i64 @end_with(i64 %code) {
   ret i64 ptrtoint (ptr @null to i64)
 }
 
-; A buffer with the path of an entry that exists, without links, or null.
+; A buffer with the path of an entry that exists, without links, or a failure.
 define internal i64 @real_path(i64 %path) {
   %text = call ptr @text_of(i64 %path)
   %found = call ptr @realpath(ptr %text, ptr null)
@@ -566,45 +583,120 @@ copy:
   call void @free(ptr %found)
   ret i64 %buffer
 none:
-  ret i64 ptrtoint (ptr @null to i64)
+  %failure = call i64 @outcome(i64 -1)
+  ret i64 %failure
 }
 
-; The size of what a link says, up to 1, or a failure for anything else.
-define internal i64 @link_size(i64 %path) {
-  %octet = alloca i8
+; Writes in a buffer what a link says, and answers how many octets it has.
+define internal i64 @read_link(i64 %path, i64 %buffer) {
   %text = call ptr @text_of(i64 %path)
-  %size = call i64 @readlink(ptr %text, ptr %octet, i64 1)
-  %integer = call i64 @integer_of(i64 %size)
+  %target = call ptr @text_of(i64 %buffer)
+  %octets = call i64 @octets(i64 %buffer)
+  %limit = call i64 @number_of(i64 %octets)
+  %size = call i64 @readlink(ptr %text, ptr %target, i64 %limit)
+  %integer = call i64 @outcome(i64 %size)
   ret i64 %integer
 }
 
-; The number of a new open file. A new one gets the permissions that the process allows.
-define internal i64 @open_file(i64 %path, i64 %options) {
+; The number of a new open file. A new one gets those of these permissions that the process allows.
+define internal i64 @open_file(i64 %path, i64 %options, i64 %permissions) {
   %text = call ptr @text_of(i64 %path)
   %number = call i64 @number_of(i64 %options)
   %flags = trunc i64 %number to i32
-  %file = call i32 (ptr, i32, ...) @open(ptr %text, i32 %flags, i32 438)
+  %bits = call i64 @number_of(i64 %permissions)
+  %mode = trunc i64 %bits to i32
+  %file = call i32 (ptr, i32, ...) @open(ptr %text, i32 %flags, i32 %mode)
   %wide = sext i32 %file to i64
-  %integer = call i64 @integer_of(i64 %wide)
+  %integer = call i64 @outcome(i64 %wide)
   ret i64 %integer
 }
 
-; The kind of an open file, with its permissions.
-define internal i64 @file_mode(i64 %file) {
-  %state = alloca [144 x i8]
+; Writes in a buffer what `fstatat` says about an entry, without following a link, or about the
+; open file itself when the path is empty.
+define internal i64 @read_state(i64 %file, i64 %path, i64 %buffer) {
   %number = call i64 @number_of(i64 %file)
   %descriptor = trunc i64 %number to i32
-  %failed = call i32 @fstat(i32 %descriptor, ptr %state)
-  %known = icmp eq i32 %failed, 0
-  br i1 %known, label %answer, label %reject
-answer:
-  %place = getelementptr i8, ptr %state, i64 24
-  %mode = load i32, ptr %place
-  %wide = zext i32 %mode to i64
-  %integer = call i64 @integer_of(i64 %wide)
+  %text = call ptr @text_of(i64 %path)
+  %state = call ptr @text_of(i64 %buffer)
+  %failed = call i32 @fstatat(i32 %descriptor, ptr %text, ptr %state, i32 4352)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
   ret i64 %integer
-reject:
-  ret i64 -1
+}
+
+; Writes in a buffer some entries of an open directory, as `getdents64` describes, and answers how
+; many octets they have. There are none at the end.
+define internal i64 @read_entries(i64 %file, i64 %buffer) {
+  %number = call i64 @number_of(i64 %file)
+  %descriptor = trunc i64 %number to i32
+  %text = call ptr @text_of(i64 %buffer)
+  %octets = call i64 @octets(i64 %buffer)
+  %limit = call i64 @number_of(i64 %octets)
+  %size = call i64 @getdents64(i32 %descriptor, ptr %text, i64 %limit)
+  %integer = call i64 @outcome(i64 %size)
+  ret i64 %integer
+}
+
+define internal i64 @create_directory(i64 %path, i64 %permissions) {
+  %text = call ptr @text_of(i64 %path)
+  %bits = call i64 @number_of(i64 %permissions)
+  %mode = trunc i64 %bits to i32
+  %failed = call i32 @mkdir(ptr %text, i32 %mode)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+define internal i64 @remove_entry(i64 %path) {
+  %text = call ptr @text_of(i64 %path)
+  %failed = call i32 @remove(ptr %text)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+; Gives an entry another name, which replaces what had it.
+define internal i64 @rename_entry(i64 %from, i64 %to) {
+  %old = call ptr @text_of(i64 %from)
+  %new = call ptr @text_of(i64 %to)
+  %failed = call i32 @rename(ptr %old, ptr %new)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+define internal i64 @change_permissions(i64 %file, i64 %permissions) {
+  %number = call i64 @number_of(i64 %file)
+  %descriptor = trunc i64 %number to i32
+  %bits = call i64 @number_of(i64 %permissions)
+  %mode = trunc i64 %bits to i32
+  %failed = call i32 @fchmod(i32 %descriptor, i32 %mode)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+; Changes the position of an open file, and answers the new one. It counts from the start when
+; `origin` is 0, from the position when it is 1, and from the end when it is 2.
+define internal i64 @seek_file(i64 %file, i64 %offset, i64 %origin) {
+  %number = call i64 @number_of(i64 %file)
+  %descriptor = trunc i64 %number to i32
+  %distance = call i64 @number_of(i64 %offset)
+  %from = call i64 @number_of(i64 %origin)
+  %start = trunc i64 %from to i32
+  %position = call i64 @lseek(i32 %descriptor, i64 %distance, i32 %start)
+  %integer = call i64 @outcome(i64 %position)
+  ret i64 %integer
+}
+
+define internal i64 @truncate_file(i64 %file, i64 %size) {
+  %number = call i64 @number_of(i64 %file)
+  %descriptor = trunc i64 %number to i32
+  %limit = call i64 @number_of(i64 %size)
+  %failed = call i32 @ftruncate(i32 %descriptor, i64 %limit)
+  %wide = sext i32 %failed to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
 }
 
 ; Reads up to `size` octets into a buffer, and answers how many. There are none at the end.

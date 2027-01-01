@@ -13,7 +13,7 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Paths, files and the process. This is a part of the prelude, which `Errors.protos` describes.
+//! Paths, the process, and what the files and the streams use. This is a part of the prelude, which `Errors.protos` describes.
 
 // Whether the String has the octet, which is not part of a longer scalar.
 hasOctet: (text, wanted) => {
@@ -98,116 +98,33 @@ Network.listenTcp: missing
 Network.connectTcp: missing
 Runtime.share(Network)
 
-// An open File. `number` is that of the system, or -1 when it is closed.
-files: {}
-Runtime.share(files)
-fileOf: (value) => {
-    record: recordIn(value, files)
-    Runtime.require(record !== null, "a File was expected")
-    record
-}
-readFile: (maximum) => {
-    record: fileOf(this)
-    if(!Runtime.isSmall(maximum) || (maximum < 1) || (maximum > 2147483647)) {
-        return failed(InvalidIOArgument)
-    }
-    if(record.number < 0) { return failed(IOLifecycleError) }
-    size: maximum
-    if(size > 65536) { size = 65536 }
-    buffer: Runtime.blank(size)
-    count: Runtime.read_file(record.number, buffer, size)
-    if(count < 0) { return failed(IOError) }
-    resolved(if(count == 0) { null } else { Runtime.wrap(buffer, count) })
-}
-writeFile: (source) => {
-    record: fileOf(this)
-    if(!Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
-    if(record.number < 0) { return failed(IOLifecycleError) }
-    size: Runtime.extent(source)
-    position: 0
-    while(position < size) {
-        count: Runtime.write_file(record.number, Runtime.buffer(source), position, size)
-        if(count < 0) { return failed(IOError) }
-        position = position + count
-    }
-    resolved(this)
-}
-closeFile: () => {
-    record: fileOf(this)
-    number: record.number
-    record.number = -1
-    if((number >= 0) && (Runtime.close_file(number) < 0)) { return failed(IOError) }
-    resolved(this)
-}
-newFile: (descriptor, access) => {
-    file: { close: closeFile; position: missing; seek: missing; seekBy: missing; seekToEnd: missing; size: missing }
-    if(access.reads) { file.read: readFile }
-    if(access.writes) {
-        file.truncate: missing
-        file.write: writeFile
-    }
-    Runtime.attach(file, files { number: descriptor })
-}
+// The kind of an Entropy, which only `Entropy.protos` has, or null.
+entropyKind: null
 
-// The options for `open` of the system, in Linux with x86-64.
-writeOnly: 1
-readAndWrite: 2
-createMissing: 64
-onlyNew: 128
-emptyFirst: 512
-// Never waits for the other end of a pipe, follows a link or gives the file to another program.
-safely: 2048 + 131072 + 524288
-
-isBoolean: (value) => (value === true) || (value === false)
-// Answers what finds the argument in a position, or `other` when it is absent.
-reader: (values) => (place, other) => {
-    isGiven: (place < Runtime.length(values)) && !Runtime.isLeft(Runtime.received(values, place))
-    if(isGiven) { Runtime.received(values, place) } else { other }
-}
-
-// `directory` is the text of the directory that it gives access to.
-filesystems: {}
-Runtime.share(filesystems)
-openFile: () => {
-    values: Runtime.named("path", "read", "write", "create", "createNew", "truncate")
-    record: recordIn(this, filesystems)
-    Runtime.require(record !== null, "a Filesystem was expected")
-    given: reader(values)
-    path: recordIn(given(0, null), paths)
-    access: { reads: given(1, true); writes: given(2, false) }
-    creates: given(3, false)
-    createsNew: given(4, false)
-    truncates: given(5, false)
-    if((path === null) || !isBoolean(access.reads) || !isBoolean(access.writes) || !isBoolean(creates) ||
-        !isBoolean(createsNew) || !isBoolean(truncates)) { return failed(InvalidIOArgument) }
-    if((!access.reads && !access.writes) || (truncates && !access.writes) || (creates && createsNew)) {
-        return failed(InvalidIOArgument)
+// A text for the system.
+terminated: (text) => Runtime.concat([text, "\u{0}"])
+// The signed Integer in 8 octets, from the last one.
+signedIn: (buffer, start) => {
+    total: Runtime.octet(buffer, start + 7)
+    if(total > 127) { total = total - 256 }
+    index: start + 6
+    while(index >= start) {
+        total = 256 * total + Runtime.octet(buffer, index)
+        index = index - 1
     }
-    count: path.components.size()
-    Runtime.support(count < 2, "a Path with several components is not supported yet")
-    // The directory itself is not a file.
-    if(count == 0) { return failed(IOError) }
-    name: path.components[0]
-    if(hasOctet(name, 47) || hasOctet(name, 0)) { return failed(IOError) }
-    options: safely
-    if(access.writes) { options = options + (if(access.reads) { readAndWrite } else { writeOnly }) }
-    if(creates) { options = options + createMissing }
-    if(createsNew) { options = options + createMissing + onlyNew }
-    if(truncates) { options = options + emptyFirst }
-    number: Runtime.open_file(Runtime.concat([record.directory, "/", name, "\u{0}"]), options)
-    if(number < 0) { return failed(IOError) }
-    // The kind of a regular file is 8.
-    if(Runtime.file_mode(number).div(4096) != 8) {
-        Runtime.close_file(number)
-        return failed(IOError)
-    }
-    resolved(newFile(number, access))
+    total
 }
-newFilesystem: (text) => {
-    object: { entries: missing; open: openFile; remove: missing; replace: missing }
-    Runtime.attach(object, filesystems { directory: text })
+// What the system says about an entry, in a buffer, unless `failure` is negative. An empty text is
+// the open file itself.
+stateAt: (file, text) => {
+    buffer: Runtime.blank(144)
+    code: Runtime.read_state(file, terminated(text), buffer)
+    ({ failure: code; octets: buffer })
 }
-
+stateOfFile: (number) => stateAt(number, "")
+// The kind of an entry, and then 12 bits for its permissions. That of a regular file is 8.
+modeIn: (state) => Runtime.octet(state.octets, 24) + 256 * Runtime.octet(state.octets, 25)
+kindIn: (state) => modeIn(state).div(4096)
 // The String in a buffer of the system, or null when it is not valid.
 textIn: (buffer) => {
     size: Runtime.octets(buffer)
@@ -223,62 +140,6 @@ nameStart: (text) => {
 // The text before an octet, and from it.
 before: (text, end) => textIn(Runtime.part(text, 0, end, 0))
 after: (text, start) => textIn(Runtime.part(text, start, Runtime.octets(text), 0))
-located: (directory, found) => {
-    // `/.` accepts only a directory.
-    text: Runtime.real_path(Runtime.concat([directory, "/.\u{0}"]))
-    if(text === null) { return failed(IOError) }
-    resolved(Runtime.freeze({ filesystem: newFilesystem(text); path: found }))
-}
-locators: {}
-locate: () => {
-    values: Runtime.named("text", "followLink")
-    Runtime.require(recordIn(this, locators) !== null, "a hostPaths was expected")
-    given: reader(values)
-    wanted: given(0, null)
-    follows: given(1, false)
-    if(!Runtime.isString(wanted) || !isBoolean(follows)) { return failed(InvalidIOArgument) }
-    if((wanted == "") || hasOctet(wanted, 0)) { return failed(InvalidIOArgument) }
-    if(follows && (Runtime.link_size(Runtime.concat([wanted, "\u{0}"])) >= 0)) {
-        wanted = Runtime.real_path(Runtime.concat([wanted, "\u{0}"]))
-        if(wanted === null) { return failed(IOError) }
-        wanted = textIn(wanted)
-        if(wanted === null) { return failed(IOError) }
-    }
-    start: nameStart(wanted)
-    name: after(wanted, start)
-    if((name == "") || (name == ".") || (name == "..")) { return located(wanted, Path.relative()) }
-    located(if(start == 0) { "." } else { before(wanted, start) }, Path.relative().child(name))
-}
-hostPaths: Runtime.attach({ locate: locate; resolve: missing }, locators {})
-
-// What `std:io/files` receives.
-filesystemBridge: {
-    // All its operations are for a Filesystem that can do them, and a value that is not one
-    // answers -1.
-    support: (value) => if(recordIn(value, filesystems) === null) { -1 } else { 2 }
-    isPath: (value) => recordIn(value, paths) !== null
-    isEntropy: missing
-    isWritableFilesystem: missing
-    isFileCapability: (value) => recordIn(value, files) !== null
-    supportsPublication: missing
-    metadata: missing
-    entries: missing
-    remove: missing
-    setPermissions: missing
-    setTimes: missing
-    createDirectory: missing
-    openNew: missing
-    openExisting: missing
-    pathProfile: missing
-    createPrivateDirectory: missing
-    openPrivateFile: missing
-    openWritableExisting: missing
-    fileProfile: missing
-    setStagedMode: missing
-    commit: missing
-    removeOwned: missing
-}
-Runtime.share(filesystemBridge)
 
 // ---- The process
 

@@ -104,7 +104,15 @@ numberText: (value) => {
     if(Runtime.isFloat(value)) { return floatText(value) }
     first: numberText(Runtime.first_part(value))
     second: numberText(Runtime.second_part(value))
-    if(Runtime.isFraction(value)) { first + "/" + second } else { "Complex(" + first + ", " + second + ")" }
+    if(Runtime.isFraction(value)) { return first + "/" + second }
+    sign: "+"
+    if(Runtime.octet(second, 0) == 45) {
+        sign = "-"
+        size: Runtime.octets(second)
+        second = Runtime.part(second, 1, size, size - 1)
+    }
+    if((second == "Infinity") || (second == "NaN")) { second = second + "*" }
+    first + sign + second + "i"
 }
 // What `std:text` receives.
 fractionKernel: {

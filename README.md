@@ -250,16 +250,19 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   nearest deadline. Each thread can have 65536 waits at once, and another one gives
   `IOCapacityExhausted`. `timing` can be given to an Actor when it is created.
 - `entropy`, with `bytes` and `close`. The system gives the octets before the Future is answered.
-  Only the file of the program has the names `clock`, `timing` and `entropy`, and only the programs
+  Only the file of the program has the names `clock`, `timing`, `entropy`, `filesystem` and
+  `hostPaths`, and only the programs
   that use them, or `context` there, have their code.
 - `process.args()`, `process.environment()` and `process.setExitCode(status)`.
-- `hostPaths.locate`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
+- `hostPaths`, with `locate` and `resolve`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
-- `open` of a Filesystem, and `read`, `write` and `close` of a File, and so
-  `readBytes`, `readText`, `writeBytes` and `writeText` of `std:io/host_files`,
-  `readAllBytes`, `readAllText`, `writeAllBytes` and `writeAllText` of `std:io/files`, and
-  `std:io/paths`. Each operation ends before its Future is answered, so other Tasks of
-  its thread do not run during it.
+- `filesystem`, which is the directory where the program starts, and the Filesystems of `hostPaths`, with
+  `open`, `entries`, `remove` and `replace`. A File has `close`, `position`, `seek`, `seekBy`,
+  `seekToEnd` and `size`, and `read`, `write` and `truncate` as it was opened. No File has `sync`. So
+  `std:io/files`, `std:io/host_files` and `std:io/paths` work, but `setTimes` and `publishBytes` always
+  give an `IOError`, as they do in Protos with its ordinary `filesystem`. Each operation ends before its
+  Future is answered, so other Tasks of its thread do not run during it. Only the programs that can have
+  a Filesystem have this code.
 - `TextReader`, with `readText`, `readLine` and its limit, and `TextWriter`, with `writeText`,
   `writeLine` and `flush`, over any object with `read` or `write`, in the four encodings, and
   `BufferedReader` and `BufferedWriter` of `std:io/buffered_reader` and `std:io/buffered_writer`.
@@ -288,8 +291,7 @@ receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `prin
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 a call of `import` read as a value, and `Network.listenTcp` and `Network.connectTcp`. So does a wait
-for a Task that can never end, `open` of a Path with several components, `hostPaths.resolve`, and the
-other operations of files, such as `entries`, `remove`, `replace`, `seek` or `size`, and a factory
+for a Task that can never end, and a factory
 derived from `TextReader` or the other readers and writers. The writes that wait have no limit,
 so they never give `IOCapacityExhausted`. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB
@@ -341,7 +343,7 @@ is under `protos/tests/conformance/library/markdown/official/upstream/unicode-17
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos`, `Futures.protos` and `Parallel.protos` measure what
-their names say, and so do `Library.protos`, `Parser.protos` and `Files.protos`, which need `LIBRARY`.
+their names say, and so do `Library.protos`, `Parser.protos`, `Files.protos` and `Filesystems.protos`, which need `LIBRARY`.
 `Carriers.protos` gives work to all the processors.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.

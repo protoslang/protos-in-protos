@@ -18,22 +18,11 @@
 
 // ---- Times
 
-// The signed Integer in 8 octets, from the last one.
-timePart: (buffer, start) => {
-    total: Runtime.octet(buffer, start + 7)
-    if(total > 127) { total = total - 256 }
-    index: start + 6
-    while(index >= start) {
-        total = 256 * total + Runtime.octet(buffer, index)
-        index = index - 1
-    }
-    total
-}
 // The nanoseconds of a clock of the system, or null when it fails.
 timeOf: (number) => {
     buffer: Runtime.blank(16)
     if(Runtime.read_clock(number, buffer) < 0) { return null }
-    1000000000 * timePart(buffer, 0) + timePart(buffer, 8)
+    1000000000 * signedIn(buffer, 0) + signedIn(buffer, 8)
 }
 // The numbers of the clocks in Linux.
 civilClock: 0

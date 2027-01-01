@@ -165,3 +165,45 @@ check("Latin-1", Files.readAllText(folder, name("wrong"), Encoding.Latin1).value
 fails("Latin-1 without the scalar", "EncodingError", () => Encoding.Latin1.encode("€"))
 texts: Future.all(...[HostFiles.readText(hostPaths, directory + "/all", Encoding.UTF8), (() => "task").future()])
 check("a file and a Task", texts.value()[0] + texts.value()[1], "all\ntask")
+
+// ---- hostPaths.resolve -----------------------------------------------------------------
+
+resolve: (text) => hostPaths.resolve(text).value()
+real: resolve(directory)
+check("the same text", resolve(real), real)
+check("the root", resolve("/"), "/")
+check("a file", resolve(directory + "/first.txt"), real + "/first.txt")
+check("a link", resolve(directory + "/link"), real + "/first.txt")
+check("a broken link", resolve(directory + "/broken"), real + "/none")
+check("a directory with /", resolve(directory + "//inner/"), real + "/inner")
+check("..", resolve(directory + "/inner/../inner/."), real + "/inner")
+check("what does not exist", resolve(directory + "/none/./a/"), real + "/none/a")
+check("below the root", resolve("/there is no such name/a"), "/there is no such name/a")
+fails("below a file", "IOError", () => resolve(directory + "/first.txt/a"))
+fails("a file with /", "IOError", () => resolve(directory + "/first.txt/"))
+fails(".. of what does not exist", "InvalidIOArgument", () => resolve(directory + "/none/../a"))
+for(wrong in [1, null, "", "a\u{0}b"]) { fails("resolve a wrong text", "InvalidIOArgument", () => resolve(wrong)) }
+fails("resolve of another object", "Error", () => { other: { resolve: hostPaths.resolve }; other.resolve("a") })
+
+// ---- Entries of every kind -------------------------------------------------------------
+
+kinds: %{}
+for(entry in folder.entries(Path.relative()).value()) { kinds[entry.name] = entry.kind }
+for(pair in [["first.txt", "regular"], ["inner", "directory"], ["link", "link"], ["broken", "link"], ["pipe", "other"]]) {
+    check("the kind of " + pair[0], kinds[pair[0]], pair[1])
+    found: Files.metadata(folder, name(pair[0])).value()
+    check("its metadata", found.kind, pair[1])
+    check("its permissions", found.permissions === null, (pair[1] == "link") || (pair[1] == "other"))
+    check("its size", found.size === null, pair[1] != "regular")
+}
+fails("the entries of a link", "IOError", () => folder.entries(name("link")).value())
+fails("something below a link", "IOError", () => folder.open(name("link").child("a")).value())
+fails("the metadata of something below a file", "IOError", () => Files.metadata(folder, name("first.txt").child("a")).value())
+fails("the permissions of a link", "IOError", () => Files.setPermissions(folder, name("link"), 0o600).value())
+fails("the permissions of a pipe", "IOError", () => Files.setPermissions(folder, name("pipe"), 0o600).value())
+fails("read a link", "IOError", () => Files.readBoundedBytes(folder, name("link"), 100).value())
+fails("a directory over a link", "IOError", () => Files.createDirectory(folder, name("link"), existOk: true).value())
+check("remove a link", folder.remove(name("link")).value() === folder, true)
+check("its target stays", readText("first.txt"), "first ñ\n")
+check("replace a link", folder.replace(name("copy.txt"), name("broken")).value() === folder, true)
+check("it is a file now", readText("broken"), "short")

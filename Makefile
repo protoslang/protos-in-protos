@@ -224,6 +224,7 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Vectors
 	@$(MAKE) -s test-native-same-Regexes
 	@$(MAKE) -s test-native-same-Logging
+	@$(MAKE) -s test-native-same-Filesystems
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos

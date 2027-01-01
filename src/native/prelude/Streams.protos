@@ -36,7 +36,7 @@ committed: { isRequested: false; isIsolated: false; wake: null }
 // ---- Standard streams
 
 // Whether each stream exists. A file that the program opens can get the number of a missing one.
-available: [Runtime.file_mode(0) >= 0, Runtime.file_mode(1) >= 0, Runtime.file_mode(2) >= 0]
+available: [stateOfFile(0).failure == 0, stateOfFile(1).failure == 0, stateOfFile(2).failure == 0]
 // The records of those that the program uses, or null.
 streams: [null, null, null]
 standardStreams: {}
@@ -207,8 +207,7 @@ standardStream: (descriptor) => {
             number: descriptor
             // What it waits for: something to read, or place to write.
             event: if(descriptor == 0) { 1 } else { 4 }
-            // The kind of a regular file is 8.
-            isFile: Runtime.file_mode(descriptor).div(4096) == 8
+            isFile: kindIn(stateOfFile(descriptor)) == 8
             operations: newQueue()
             object: null
         }

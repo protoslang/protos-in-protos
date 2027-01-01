@@ -1,0 +1,497 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `filesystem`, `hostPaths` and files. This is a part of the prelude, which `Errors.protos`
+//! describes, but only in the programs that can have a Filesystem.
+//!
+//! Every operation ends before its Future is answered, so a cancellation finds nothing to stop, and
+//! the operations of a File keep their order.
+
+// The Future of an operation that only says whether it failed.
+outcomeOf: (code, value) => if(code < 0) { failed(IOError) } else { resolved(value) }
+
+// ---- Files
+
+// An open File. `number` is that of the system, which has its position, or -1 when it is closed.
+files: {}
+Runtime.share(files)
+fileOf: (value) => {
+    record: recordIn(value, files)
+    Runtime.require(record !== null, "a File was expected")
+    record
+}
+readFile: (maximum) => {
+    record: fileOf(this)
+    if((Runtime.count() != 1) || !Runtime.isSmall(maximum) || (maximum < 1) || (maximum > 2147483647)) {
+        return failed(InvalidIOArgument)
+    }
+    if(record.number < 0) { return failed(IOLifecycleError) }
+    size: maximum
+    if(size > 65536) { size = 65536 }
+    buffer: Runtime.blank(size)
+    count: Runtime.read_file(record.number, buffer, size)
+    if(count < 0) { return failed(IOError) }
+    resolved(if(count == 0) { null } else { Runtime.wrap(buffer, count) })
+}
+writeFile: (source) => {
+    record: fileOf(this)
+    if((Runtime.count() != 1) || !Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
+    if(record.number < 0) { return failed(IOLifecycleError) }
+    size: Runtime.extent(source)
+    position: 0
+    while(position < size) {
+        count: Runtime.write_file(record.number, Runtime.buffer(source), position, size)
+        if(count < 0) { return failed(IOError) }
+        position = position + count
+    }
+    resolved(this)
+}
+closeFile: () => {
+    record: fileOf(this)
+    if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
+    number: record.number
+    record.number = -1
+    if((number >= 0) && (Runtime.close_file(number) < 0)) { return failed(IOError) }
+    resolved(this)
+}
+
+// Where `seek_file` counts from: the start, the position or the end.
+fromStart: 0
+fromPosition: 1
+fromEnd: 2
+// Answers the Future of the new position. When it fails, the position is the same as before.
+seekFrom: (record, origin) => (offset) => {
+    if(record.number < 0) {
+        failed(IOLifecycleError)
+    } else {
+        if(!Runtime.isSmall(offset)) {
+            failed(IOError)
+        } else {
+            position: Runtime.seek_file(record.number, offset, origin)
+            outcomeOf(position, position)
+        }
+    }
+}
+positionOfFile: () => {
+    record: fileOf(this)
+    if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
+    seekFrom(record, fromPosition)(0)
+}
+seekFile: (position) => {
+    record: fileOf(this)
+    isRight: (Runtime.count() == 1) && Runtime.isInteger(position) && (position >= 0)
+    if(!isRight) { return failed(InvalidIOArgument) }
+    seekFrom(record, fromStart)(position)
+}
+seekFileBy: (offset) => {
+    record: fileOf(this)
+    if((Runtime.count() != 1) || !Runtime.isInteger(offset)) { return failed(InvalidIOArgument) }
+    seekFrom(record, fromPosition)(offset)
+}
+seekFileToEnd: () => {
+    record: fileOf(this)
+    if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
+    seekFrom(record, fromEnd)(0)
+}
+sizeOfFile: () => {
+    record: fileOf(this)
+    if(Runtime.count() != 0) { return failed(InvalidIOArgument) }
+    if(record.number < 0) { return failed(IOLifecycleError) }
+    state: stateOfFile(record.number)
+    if(state.failure < 0) { failed(IOError) } else { resolved(sizeIn(state)) }
+}
+// It never makes a file larger.
+truncateFile: (size) => {
+    record: fileOf(this)
+    isRight: (Runtime.count() == 1) && Runtime.isInteger(size) && (size >= 0)
+    if(!isRight) { return failed(InvalidIOArgument) }
+    if(record.number < 0) { return failed(IOLifecycleError) }
+    state: stateOfFile(record.number)
+    if(state.failure < 0) { return failed(IOError) }
+    if(size >= sizeIn(state)) { return resolved(this) }
+    outcomeOf(Runtime.truncate_file(record.number, size), this)
+}
+newFile: (descriptor, access) => {
+    file: {
+        close: closeFile
+        position: positionOfFile
+        seek: seekFile
+        seekBy: seekFileBy
+        seekToEnd: seekFileToEnd
+        size: sizeOfFile
+    }
+    if(access.reads) { file.read: readFile }
+    if(access.writes) {
+        file.truncate: truncateFile
+        file.write: writeFile
+    }
+    Runtime.attach(file, files { number: descriptor })
+}
+
+// ---- Entries
+
+// What the system says about an entry, without following it if it is a link.
+currentDirectory: -100
+stateOfEntry: (text) => stateAt(currentDirectory, text)
+sizeIn: (state) => signedIn(state.octets, 48)
+// The first bits of a mode, which the entries of a directory also have.
+directoryKind: 4
+regularKind: 8
+linkKind: 10
+kindName: (kind) => {
+    if(kind == regularKind) { return "regular" }
+    if(kind == directoryKind) { return "directory" }
+    if(kind == linkKind) { "link" } else { "other" }
+}
+hasPermissions: (kind) => (kind == regularKind) || (kind == directoryKind)
+
+// The failures of the system that mean something here: an absent entry and an occupied name.
+absent: -2
+occupied: -17
+
+// An entry of a Filesystem: its text for the system, or null with a failure. Each directory before it
+// is found without following links. It is absent when one of them is, but not the first.
+placeOf: (record, names) => {
+    place: { failure: -1; text: null }
+    index: 0
+    size: names.size()
+    while(index < size) {
+        if(hasOctet(names[index], 47) || hasOctet(names[index], 0)) { return place }
+        index = index + 1
+    }
+    text: record.directory
+    index = 0
+    while(index < size) {
+        state: stateOfEntry(text)
+        if((state.failure < 0) || (kindIn(state) != directoryKind)) {
+            if((index > 0) && (state.failure == absent)) { place.failure = absent }
+            return place
+        }
+        text = Runtime.concat([text, "/", names[index]])
+        index = index + 1
+    }
+    place.failure = 0
+    place.text = text
+    place
+}
+// The same for what cannot be the directory of the Filesystem.
+entryOf: (record, names) => if(names.size() == 0) { ({ failure: -1; text: null }) } else { placeOf(record, names) }
+
+// The components of a Path, or null for any other value.
+componentsOf: (value) => {
+    record: recordIn(value, paths)
+    if(record === null) { null } else { record.components }
+}
+
+// The options for `open` of the system, in Linux with x86-64.
+writeOnly: 1
+readAndWrite: 2
+createMissing: 64
+onlyNew: 128
+emptyFirst: 512
+onlyDirectory: 65536
+// Never waits for the other end of a pipe, follows a link or gives the file to another program.
+safely: 2048 + 131072 + 524288
+// The permissions of what is new, which the process can restrict.
+ordinaryFile: 0o666
+privateFile: 0o600
+ordinaryDirectory: 0o777
+privateDirectory: 0o700
+
+// Opens a file as `how` says: `reads`, `writes`, `options` and `permissions`.
+openPlace: (place, how) => {
+    if(place.text === null) { return failed(IOError) }
+    options: how.options + safely
+    if(how.writes) { options = options + (if(how.reads) { readAndWrite } else { writeOnly }) }
+    number: Runtime.open_file(terminated(place.text), options, how.permissions)
+    if(number < 0) { return failed(IOError) }
+    state: stateOfFile(number)
+    if((state.failure < 0) || (kindIn(state) != regularKind)) {
+        Runtime.close_file(number)
+        return failed(IOError)
+    }
+    resolved(newFile(number, how))
+}
+
+// The entries of an open directory, or null. The system writes several in a buffer, and each one has
+// its size in the octet 16, its kind in the 18 and its name from the 19, up to an octet 0.
+entriesIn: (number, text) => {
+    listed: newQueue()
+    count: 0
+    buffer: Runtime.blank(32768)
+    size: Runtime.read_entries(number, buffer)
+    while(size > 0) {
+        start: 0
+        while(start < size) {
+            end: start + 19
+            while(Runtime.octet(buffer, end) != 0) { end = end + 1 }
+            entryName: textIn(Runtime.part(buffer, start + 19, end, 0))
+            if(entryName === null) { return null }
+            if((entryName != ".") && (entryName != "..")) {
+                code: Runtime.octet(buffer, start + 18)
+                // Some filesystems do not say it there.
+                if(code == 0) {
+                    state: stateOfEntry(Runtime.concat([text, "/", entryName]))
+                    if(state.failure < 0) { return null }
+                    code = kindIn(state)
+                }
+                enqueue(listed, Runtime.freeze({ name: entryName; kind: kindName(code) }))
+                count = count + 1
+            }
+            start = start + Runtime.octet(buffer, start + 16) + 256 * Runtime.octet(buffer, start + 17)
+        }
+        size = Runtime.read_entries(number, buffer)
+    }
+    if(size < 0) { return null }
+    found: Runtime.newArray(count)
+    while(count > 0) {
+        Runtime.append(found, dequeue(listed))
+        count = count - 1
+    }
+    found
+}
+listEntries: (record, names) => {
+    place: placeOf(record, names)
+    if(place.text === null) { return failed(IOError) }
+    number: Runtime.open_file(terminated(place.text), safely + onlyDirectory, 0)
+    if(number < 0) { return failed(IOError) }
+    found: entriesIn(number, place.text)
+    Runtime.close_file(number)
+    if(found === null) { failed(IOError) } else { resolved(found) }
+}
+// It can be a directory without entries.
+removePlace: (filesystem, names) => {
+    place: entryOf(recordIn(filesystem, filesystems), names)
+    if(place.text === null) { return failed(IOError) }
+    outcomeOf(Runtime.remove_entry(terminated(place.text)), filesystem)
+}
+
+// ---- A Filesystem
+
+// `directory` is the text of the directory that it gives access to.
+filesystems: {}
+Runtime.share(filesystems)
+filesystemOf: (value) => {
+    record: recordIn(value, filesystems)
+    Runtime.require(record !== null, "a Filesystem was expected")
+    record
+}
+isBoolean: (value) => (value === true) || (value === false)
+// Answers what finds the argument in a position, or `other` when it is absent.
+reader: (values) => (place, other) => {
+    isGiven: (place < Runtime.length(values)) && !Runtime.isLeft(Runtime.received(values, place))
+    if(isGiven) { Runtime.received(values, place) } else { other }
+}
+openFile: () => {
+    values: Runtime.named("path", "read", "write", "create", "createNew", "truncate")
+    record: filesystemOf(this)
+    given: reader(values)
+    names: componentsOf(given(0, null))
+    how: { reads: given(1, true); writes: given(2, false); options: 0; permissions: ordinaryFile }
+    creates: given(3, false)
+    createsNew: given(4, false)
+    truncates: given(5, false)
+    if((names === null) || !isBoolean(how.reads) || !isBoolean(how.writes) || !isBoolean(creates) ||
+        !isBoolean(createsNew) || !isBoolean(truncates)) { return failed(InvalidIOArgument) }
+    if((!how.reads && !how.writes) || (truncates && !how.writes) || (creates && createsNew)) {
+        return failed(InvalidIOArgument)
+    }
+    if(creates) { how.options = createMissing }
+    if(createsNew) { how.options = createMissing + onlyNew }
+    if(truncates) { how.options = how.options + emptyFirst }
+    openPlace(entryOf(record, names), how)
+}
+entriesOfPath: (path) => {
+    record: filesystemOf(this)
+    names: componentsOf(path)
+    if((Runtime.count() != 1) || (names === null)) { return failed(InvalidIOArgument) }
+    listEntries(record, names)
+}
+removePath: (path) => {
+    filesystemOf(this)
+    names: componentsOf(path)
+    if((Runtime.count() != 1) || (names === null)) { return failed(InvalidIOArgument) }
+    removePlace(this, names)
+}
+replacePath: (source, target) => {
+    record: filesystemOf(this)
+    sourceNames: componentsOf(source)
+    targetNames: componentsOf(target)
+    isRight: (Runtime.count() == 2) && (sourceNames !== null) && (targetNames !== null)
+    if(!isRight) { return failed(InvalidIOArgument) }
+    from: entryOf(record, sourceNames)
+    to: entryOf(record, targetNames)
+    if((from.text === null) || (to.text === null)) { return failed(IOError) }
+    outcomeOf(Runtime.rename_entry(terminated(from.text), terminated(to.text)), this)
+}
+newFilesystem: (text) => {
+    object: { entries: entriesOfPath; open: openFile; remove: removePath; replace: replacePath }
+    Runtime.attach(object, filesystems { directory: text })
+}
+// That of the directory where the process started, which never changes.
+filesystem: newFilesystem(".")
+
+// ---- Texts of the system
+
+// What a link says, or null for anything else.
+linkTarget: (text) => {
+    buffer: Runtime.blank(4096)
+    size: Runtime.read_link(terminated(text), buffer)
+    if(size < 0) { null } else { Runtime.part(buffer, 0, size, 0) }
+}
+located: (directory, found) => {
+    // `/.` accepts only a directory.
+    text: Runtime.real_path(Runtime.concat([directory, "/.\u{0}"]))
+    if(Runtime.isSmall(text)) { return failed(IOError) }
+    resolved(Runtime.freeze({ filesystem: newFilesystem(text); path: found }))
+}
+locators: {}
+locate: () => {
+    values: Runtime.named("text", "followLink")
+    Runtime.require(recordIn(this, locators) !== null, "a hostPaths was expected")
+    given: reader(values)
+    wanted: given(0, null)
+    follows: given(1, false)
+    if(!Runtime.isString(wanted) || !isBoolean(follows)) { return failed(InvalidIOArgument) }
+    if((wanted == "") || hasOctet(wanted, 0)) { return failed(InvalidIOArgument) }
+    if(follows && (linkTarget(wanted) !== null)) {
+        target: Runtime.real_path(terminated(wanted))
+        if(Runtime.isSmall(target)) { return failed(IOError) }
+        wanted = textIn(target)
+        if(wanted === null) { return failed(IOError) }
+    }
+    start: nameStart(wanted)
+    name: after(wanted, start)
+    if((name == "") || (name == ".") || (name == "..")) { return located(wanted, Path.relative()) }
+    located(if(start == 0) { "." } else { before(wanted, start) }, Path.relative().child(name))
+}
+
+// The text without links of what an absolute text names, or the prototype of an Error. What does
+// not exist is added, as it is written, to what does.
+realText: (text) => {
+    found: Runtime.real_path(terminated(text))
+    if(!Runtime.isSmall(found)) { return { error: null; text: found } }
+    end: Runtime.octets(text)
+    while((end > 0) && (Runtime.octet(text, end - 1) == 47)) { end = end - 1 }
+    if((found != absent) || (end == 0)) { return { error: IOError; text: null } }
+    written: Runtime.part(text, 0, end, 0)
+    start: nameStart(written)
+    name: Runtime.part(written, start, end, 0)
+    known: textIn(name)
+    if(known == "..") { return { error: InvalidIOArgument; text: null } }
+    parent: realText(Runtime.part(written, 0, start, 0))
+    if((parent.error !== null) || (known == ".")) { return parent }
+    // The root already ends with it.
+    separator: if(Runtime.octets(parent.text) == 1) { "" } else { "/" }
+    entry: Runtime.concat([parent.text, separator, name])
+    target: linkTarget(entry)
+    if(target === null) { return { error: null; text: entry } }
+    realText(if(Runtime.octet(target, 0) == 47) { target } else { Runtime.concat([parent.text, "/", target]) })
+}
+resolveText: () => {
+    values: Runtime.named("text")
+    Runtime.require(recordIn(this, locators) !== null, "a hostPaths was expected")
+    wanted: reader(values)(0, null)
+    if(!Runtime.isString(wanted)) { return failed(InvalidIOArgument) }
+    if((wanted == "") || hasOctet(wanted, 0)) { return failed(InvalidIOArgument) }
+    if(Runtime.octet(wanted, 0) != 47) {
+        directory: Runtime.real_path(".\u{0}")
+        if(Runtime.isSmall(directory)) { return failed(IOError) }
+        wanted = Runtime.concat([directory, "/", wanted])
+    }
+    found: realText(wanted)
+    if(found.error !== null) { return failed(found.error) }
+    answer: textIn(found.text)
+    if(answer === null) { failed(InvalidIOArgument) } else { resolved(answer) }
+}
+hostPaths: Runtime.attach({ locate: locate; resolve: resolveText }, locators {})
+
+// ---- What `std:io/files` receives, which has checked the arguments already
+
+// The kind, the size, the seconds and nanoseconds of its last change and of its last use, and the
+// permissions. What an entry does not have is `false`.
+observed: (state) => {
+    kind: kindIn(state)
+    [
+        kindName(kind),
+        if(kind == regularKind) { sizeIn(state) } else { false },
+        signedIn(state.octets, 88),
+        signedIn(state.octets, 96),
+        signedIn(state.octets, 72),
+        signedIn(state.octets, 80),
+        if(hasPermissions(kind)) { modeIn(state) % 512 } else { false }
+    ]
+}
+setEntryPermissions: (place, permissions) => {
+    if(place.text === null) { return -1 }
+    state: stateOfEntry(place.text)
+    if((state.failure < 0) || !hasPermissions(kindIn(state))) { return -1 }
+    number: Runtime.open_file(terminated(place.text), safely, 0)
+    // Its owner can have only the permission to write it.
+    if(number < 0) { number = Runtime.open_file(terminated(place.text), safely + writeOnly, 0) }
+    if(number < 0) { return -1 }
+    failure: Runtime.change_permissions(number, permissions)
+    Runtime.close_file(number)
+    failure
+}
+// The place of an entry from the first two arguments of an operation.
+givenEntry: (values) => entryOf(recordIn(values[0], filesystems), componentsOf(values[1]))
+filesystemBridge: {
+    // All its operations are for a Filesystem that can do them, and a value that is not one
+    // answers -1.
+    support: (value) => if(recordIn(value, filesystems) === null) { -1 } else { 2 }
+    isPath: (value) => recordIn(value, paths) !== null
+    isEntropy: (value) => (entropyKind !== null) && (recordIn(value, entropyKind) !== null)
+    isWritableFilesystem: (value) => recordIn(value, filesystems) !== null
+    isFileCapability: (value) => recordIn(value, files) !== null
+    // This needs a promise about the directory that no program can have here, so `publishBytes` fails
+    // before it uses the other operations for it, which are not here.
+    supportsPublication: (value) => false
+    metadata: (filesystem, path) => {
+        place: placeOf(recordIn(filesystem, filesystems), componentsOf(path))
+        if(place.failure == absent) { return resolved([]) }
+        if(place.text === null) { return failed(IOError) }
+        state: stateOfEntry(place.text)
+        if(state.failure == 0) { return resolved(observed(state)) }
+        isRoot: componentsOf(path).size() == 0
+        if((state.failure == absent) && !isRoot) { resolved([]) } else { failed(IOError) }
+    }
+    entries: (filesystem, path) => listEntries(recordIn(filesystem, filesystems), componentsOf(path))
+    remove: (filesystem, path) => removePlace(filesystem, componentsOf(path))
+    setPermissions: (...values) => {
+        place: placeOf(recordIn(values[0], filesystems), componentsOf(values[1]))
+        outcomeOf(setEntryPermissions(place, values[2]), values[0])
+    }
+    // The answer is whether the name was free.
+    createDirectory: (...values) => {
+        place: givenEntry(values)
+        if(place.text === null) { return failed(IOError) }
+        permissions: if(values[2]) { privateDirectory } else { ordinaryDirectory }
+        failure: Runtime.create_directory(terminated(place.text), permissions)
+        if(failure == occupied) { resolved(false) } else { outcomeOf(failure, true) }
+    }
+    openNew: (...values) => openPlace(givenEntry(values), {
+        reads: false
+        writes: true
+        options: createMissing + onlyNew
+        permissions: if(values[2]) { privateFile } else { ordinaryFile }
+    })
+    openExisting: (...values) => {
+        openPlace(givenEntry(values), { reads: true; writes: false; options: 0; permissions: 0 })
+    }
+    // A Filesystem of this kind never changes the times of its files.
+    setTimes: (...values) => failed(IOError)
+}
+Runtime.share(filesystemBridge)

@@ -92,6 +92,14 @@ tests: [
             "context.slotNames()", "f: (local) => local.atNanoseconds(1)"
         ]) { Assertions.require(has(%{ "program.protos": source })) }
     }),
+    Test("has the part of the prelude for files only in the programs that can have a Filesystem", () => {
+        has: (source) => Text.indexOf(compile(%{ "program.protos": source }), "call i64 @open_file(") !== null
+        for(source in ["position: 1; print(position)", "import.resolve(\"a\")"]) { Assertions.require(!has(source)) }
+        for(source in [
+            "filesystem.remove(Path.relative())", "hostPaths.resolve(\"a\")", "this.hasSlot(\"filesystem\")",
+            "f: (local) => local.entries(1)", "f: (file) => file.position()"
+        ]) { Assertions.require(has(source)) }
+    }),
     Test("has the other optional parts of the prelude only in the programs that need them", () => {
         has: (files) => Text.indexOf(compile(files), "a value of this family was expected") !== null
         Assertions.require(!has(%{ "program.protos": "print(1)" }))

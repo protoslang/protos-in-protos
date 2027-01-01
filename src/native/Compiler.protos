@@ -266,12 +266,13 @@ preludeFiles: [
 // Every domain has a place for each site of the prelude, so the other programs would pay for them.
 // A program that names `Actor` needs the first one, and `grantFiles` has others.
 optionalFiles: [
-    "Actors.protos", "Clocks.protos", "Entropy.protos", "SquareRoots.protos", "LinearAlgebra.protos",
-    "Network.protos", "Sealed.protos", "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos",
-    "Logging.protos"
+    "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "SquareRoots.protos",
+    "LinearAlgebra.protos", "Network.protos", "Sealed.protos", "Lifecycles.protos", "UnicodeTables.protos",
+    "Regexes.protos", "Logging.protos"
 ]
 // Those that a module of the Standard Library needs.
 moduleFiles: %{
+    "io/files/module.protos": "Filesystems.protos"
     "math/math/module.protos": "SquareRoots.protos"
     "math/linear_algebra/module.protos": "LinearAlgebra.protos"
     "network/ip_addresses/module.protos": "Network.protos"
@@ -339,15 +340,22 @@ facilities: %{
 
 // The variables that the program finds, but not the files that it imports.
 granted: %{
-    "process": "process"; "hostPaths": "hostPaths"; "clock": "clock"; "timing": "timing"; "entropy": "entropy"
-    "print": "printer"
+    "process": "process"; "filesystem": "filesystem"; "hostPaths": "hostPaths"; "clock": "clock"
+    "timing": "timing"; "entropy": "entropy"; "print": "printer"
 }
-// The optional files of the prelude that have some of them, and also those that have a message that a
-// file can send to what it receives with another name.
+// The optional files of the prelude that have some of them.
 grantFiles: %{
     "clock": "Clocks.protos"; "timing": "Clocks.protos"; "entropy": "Entropy.protos"
+    "filesystem": "Filesystems.protos"; "hostPaths": "Filesystems.protos"
+}
+// Those that have a message that a file can send to what it receives with another name.
+messageFiles: %{
     "epochNanoseconds": "Clocks.protos"; "monotonicNanoseconds": "Clocks.protos"
     "atNanoseconds": "Clocks.protos"; "observeUntil": "Clocks.protos"
+    "locate": "Filesystems.protos"; "resolve": "Filesystems.protos"; "open": "Filesystems.protos"
+    "entries": "Filesystems.protos"; "replace": "Filesystems.protos"; "position": "Filesystems.protos"
+    "seek": "Filesystems.protos"; "seekBy": "Filesystems.protos"; "seekToEnd": "Filesystems.protos"
+    "truncate": "Filesystems.protos"
 }
 
 // Finds the files that a node needs because it has one of those names, or gives it to a message that
@@ -361,7 +369,12 @@ findGrants: (node) => {
         written: literalIn(node, 0)
         if(written !== null) { names = [node.name, written] }
     }
-    for(name in names) { if(grantFiles.containsKey(name)) { needed[grantFiles[name]] = true } }
+    // `resolve` is also a message of `import`.
+    sends: ((node.kind == "Send") || (node.kind == "Member")) && !isLookup(node.receiver, "import")
+    for(name in names) {
+        if(grantFiles.containsKey(name)) { needed[grantFiles[name]] = true }
+        if(sends && messageFiles.containsKey(name)) { needed[messageFiles[name]] = true }
+    }
 }
 
 facilitiesOf: (module) => {
@@ -1905,7 +1918,7 @@ objectSlots: %{}
 for(name in [
     "==", "alias", "and", "call", "caseOf", "close", "construct", "createSlot", "ensure", "freeze", "future", "hasSlot",
     "hash", "ifFalse", "ifNotNull", "ifNull", "ifTrue", "ifTrueIfFalse", "init", "match", "not", "or", "parallel",
-    "parent", "removeSlot", "slotNames", "slotValue", "untilFalse", "untilTrue", "updateSlot", "whileFalse",
+    "parent", "removeSlot", "slotNames", "slotValue", "toString", "untilFalse", "untilTrue", "updateSlot", "whileFalse",
     "whileTrue", "without"
 ]) { objectSlots[name] = true }
 valueSlots: %{}
