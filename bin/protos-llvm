@@ -18,7 +18,8 @@
 # Compiles a Protos program to native code and runs it. `make distribution` puts this file
 # with the compiler and what it reads.
 
-usage='usage: protos-llvm file.protos [argument...]'
+usage='usage: protos-llvm file.protos [argument...]
+       protos-llvm run Entry [argument...]'
 
 # A failure before the program runs, with its message and its status.
 fail() {
@@ -30,8 +31,26 @@ fail() {
 case $1 in
 	--help) printf '%s\n' "$usage"; exit 0 ;;
 	-*) fail "unknown option: $1" 2 ;;
+	# The module `Entry` of the package in the current directory. Its `package.toml` is not read.
+	run)
+		shift
+		[ $# -gt 0 ] || fail "$usage" 2
+		case $1 in
+			-*) fail "unknown option: $1" 2 ;;
+		esac
+		case /$1/ in
+			*//* | */./* | */../* | *\\*) fail "invalid name: $1" 1 ;;
+		esac
+		[ -f package.toml ] || fail 'there is no package.toml in the current directory' 1
+		[ -f "$1/module.protos" ] && [ -r "$1/module.protos" ] || fail "cannot read $1/module.protos" 1
+		# What the compiler takes for a module of the package in the current directory.
+		input=self:$1
+		;;
+	*)
+		[ -f "$1" ] && [ -r "$1" ] || fail "cannot read $1" 1
+		input=$1
+		;;
 esac
-[ -f "$1" ] && [ -r "$1" ] || fail "cannot read $1" 1
 
 root=$(dirname -- "$(dirname -- "$(readlink -f -- "$0")")")
 # In the sources, the distribution is where `make distribution` leaves it.
@@ -51,7 +70,7 @@ trap 'exit 143' TERM
 work=$(mktemp -d) || fail 'cannot create a temporary directory' 1
 
 # The compiler says why it fails. The standard input and output are only for the program.
-"$root/libexec/protos-llvm" "$root/native" "$1" "$work/program.ll" "$root/protos/lib" < /dev/null >&2 || exit 1
+"$root/libexec/protos-llvm" "$root/native" "$input" "$work/program.ll" "$root/protos/lib" < /dev/null >&2 || exit 1
 {
 	# The programs that import `std:runtime` read the version of LLVM.
 	version=$(opt --version) &&
@@ -60,7 +79,8 @@ work=$(mktemp -d) || fail 'cannot create a temporary directory' 1
 	printf '@llvm_version = internal constant [%d x i8] c"%s\\00"\n' $((${#version} + 1)) "$version" >> "$work/program.ll" &&
 	opt -S -passes='default<O2>' "$work/program.ll" -o "$work/program.opt.ll" &&
 	llc -O2 -relocation-model=pic -filetype=obj "$work/program.opt.ll" -o "$work/program.o" &&
-	cc "$work/program.o" -lgc -lgmp -o "$work/program"
+	# Only a program that uses passwords calls Argon2id, and needs libargon2.
+	cc "$work/program.o" -lgc -lgmp $(grep -q '@argon2id_hash_raw(' "$work/program.opt.ll" && echo -largon2) -o "$work/program"
 } < /dev/null >&2 || fail "cannot build the executable of $1" 1
 shift
 

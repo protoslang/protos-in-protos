@@ -67,7 +67,7 @@ unsupported: (reason) => {
 // The modules: the prelude, the program, and the files that they import. Each one has:
 //
 //     number    its position here
-//     owner     "program", "package", "std", "modules" or "native"
+//     owner     "program", "package", "std", "modules", "native" or "private"
 //     path      its file inside the owner
 //     body      its code
 //     names     the names of its variables, with their positions
@@ -278,8 +278,8 @@ preludeFiles: [
 // A program that names `Actor` needs the first one, and `grantFiles` has others.
 optionalFiles: [
     "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "Executions.protos",
-    "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos", "Lifecycles.protos",
-    "UnicodeTables.protos", "Regexes.protos", "Logging.protos", "Texts.protos"
+    "Derivations.protos", "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos",
+    "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos", "Logging.protos", "Texts.protos"
 ]
 // The module that writes the text of any value.
 textsPath: "text/internal/value_text/module.protos"
@@ -287,6 +287,7 @@ textsPath: "text/internal/value_text/module.protos"
 moduleFiles: %{
     "io/files/module.protos": "Filesystems.protos"
     "io/commands/module.protos": "Executions.protos"
+    "crypto/password/module.protos": "Derivations.protos"
     "math/math/module.protos": "SquareRoots.protos"
     "math/linear_algebra/module.protos": "LinearAlgebra.protos"
     "network/ip_addresses/module.protos": "Network.protos"
@@ -311,8 +312,12 @@ treeOf: (source) => Canonicalizer.canonicalize(Parser.parse(source, maxScalars: 
 // ---- Modules -----------------------------------------------------------------
 
 // The variables that some modules of the Standard Library find, and remove, and those of
-// `resolverPath`, with those of the prelude that have their values.
+// `resolverPath`, with those of the prelude that have their values, or the files of
+// `facilityModules` whose objects they are.
 facilities: %{
+    "crypto/hmac_sha256/module.protos": %{ "_hmacSha256Facility": "prelude/Hmac.protos" }
+    "crypto/password/module.protos": %{ "_passwordArgon2Facility": "prelude/Passwords.protos" }
+    "prelude/Passwords.protos": %{ "_derivations": "derivations" }
     "prelude/Modules.protos": %{ "_newReference": "newReference" }
     "text/module.protos": %{
         "_textRangeFacility": "textRanges"
@@ -352,6 +357,10 @@ facilities: %{
     "runtime/module.protos": %{ "_runtimeMetadataFacility": "runtimeMetadata" }
     "logging/log_event/module.protos": %{ "_logEventFacility": "logEventFacility" }
 }
+
+// The facilities that are modules of `native`, which are only in the programs that have the
+// module that receives them.
+facilityModules: %{ "prelude/Hmac.protos": true; "prelude/Passwords.protos": true }
 
 // The variables that the program finds, but not the files that it imports.
 granted: %{
@@ -420,6 +429,9 @@ facilitiesOf: (module) => {
     if(isOfProgram(module) && !module.repeats) { grants } else { %{} }
 }
 
+// Whether a module is a file of the Standard Library.
+isOfLibrary: (module) => (module.owner == "std") || (module.owner == "private")
+
 // Whether a module is a file of the program, which can be a package.
 isOfProgram: (module) => (module.owner == "program") || (module.owner == "package")
 
@@ -455,6 +467,9 @@ addModule: (owningName, file, text) => {
         if(moduleFiles[file] == "Regexes.protos") { needed["UnicodeTables.protos"] = true }
     }
     modules = [...modules, new]
+    facilitiesOf(new).each((name, origin) => {
+        if(facilityModules.containsKey(origin)) { load("native", origin) }
+    })
     new
 }
 
@@ -465,7 +480,7 @@ isOwnSlot: (node) => (node.kind == "Create") && (node.receiver !== null) && (nod
 load: (owner, path) => {
     key: owner + ":" + path
     if(!loaded.containsKey(key)) {
-        text: readText(owner, path)
+        text: readText(if(owner == "private") { "std" } else { owner }, path)
         loaded[key] = if(text === null) { null } else { addModule(owner, path, text) }
         if((loaded[key] !== null) && (entry !== null) && loaded[key].isPublic) {
             loaded[key].names.each((name, position) => { slots[name] = true })
@@ -488,7 +503,19 @@ namesModule: (node) => {
 // The String that is written there, or null.
 specifierOf: (node) => if(namesModule(node)) { literalIn(node, 0) } else { null }
 
-placeOf: (specifier) => Specifiers.resolve(module.owner, module.path, specifier)
+// What a native module imports of the Standard Library is "private": another instance, which the
+// program can neither find nor change. So is what that imports. Only such a module can also name a
+// file of the library that is not a module, as `std:source/internal/Unicode.protos`.
+placeOf: (specifier) => {
+    place: Specifiers.resolve(module.owner, module.path, specifier)
+    isHidden: (module.owner == "native") || (module.owner == "private")
+    if(isHidden && (place !== null) && (place[0] == "std")) {
+        file: Specifiers.after(specifier, "std:")
+        parts: Specifiers.split(file, ".")
+        return ["private", if(parts[parts.size() - 1] == "protos") { file } else { place[1] }]
+    }
+    place
+}
 
 // The module that `specifier` names in the current one, or null.
 importedAs: (specifier) => {
@@ -511,9 +538,12 @@ noModule: (specifier) => failure("there is no module " + specifier)
 // in the program only when the program computes one.
 resolverPath: "prelude/Modules.protos"
 
+// Runs the module of a file of `native`, and answers its object.
+importNative: (path) => continueWith(result("call i64 @import(ptr " + recordOf(load("native", path)) + ")"))
+
 // Sends a message to that module, with the position of the current one and a word.
 askResolver: (name, word) => {
-    resolver: continueWith(result("call i64 @import(ptr " + recordOf(load("native", resolverPath)) + ")"))
+    resolver: importNative(resolverPath)
     compileSend(resolver, name, argumentsOf([integerWord(module.number), word]))
 }
 
@@ -645,7 +675,7 @@ children["Sequence"] = (node) => node.expressions
 childrenOf: (node) => {
     if(!children.containsKey(node.kind)) {
         // The function that has this node is rejected when it is compiled.
-        if(module.owner == "std") { return [] }
+        if(isOfLibrary(module)) { return [] }
         unsupported(node.kind)
     }
     inside: children[node.kind]
@@ -1278,7 +1308,7 @@ compileFunction: (global, closure, body) => {
     }
     functions.add(function)
     current = function
-    if(module.owner == "std") {
+    if(isOfLibrary(module)) {
         Unsupported.handle(() => compileCode(closure, body), (error) => { rejectWhenRun(function, error.what) })
     } else {
         compileCode(closure, body)
@@ -1556,11 +1586,15 @@ enterModule: () => {
         emit("store i64 " + current.receiver + ", ptr " + stateRegister())
     }
     facilitiesOf(module).each((name, origin) => {
-        // This one fails instead of having a value.
-        value: if(origin == "refuseInspection") {
-            callPrelude(origin, [])
+        value: if(facilityModules.containsKey(origin)) {
+            importNative(origin)
         } else {
-            result("load i64, ptr " + preludeCell(origin))
+            // This one fails instead of having a value.
+            if(origin == "refuseInspection") {
+                callPrelude(origin, [])
+            } else {
+                result("load i64, ptr " + preludeCell(origin))
+            }
         }
         createVariable(name, value)
     })
@@ -1802,7 +1836,7 @@ isStandardName: (node, name) => {
 // Whether `name`, which nothing here creates, exists in Protos but has no support: a standard
 // slot of `this`, or a variable that a module of the Standard Library receives and removes.
 lacksSupport: (name) => {
-    (missing(name).category == "0") || ((module.owner == "std") && module.removed.containsKey(name))
+    (missing(name).category == "0") || (isOfLibrary(module) && module.removed.containsKey(name))
 }
 
 // The places of `name`, which can also be a slot of `this` when none is certain. Reading a

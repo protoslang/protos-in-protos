@@ -38,11 +38,17 @@ REGRESSIONS := $(addprefix regression/,closure- inline- nonlocal- parallel- rece
 versioned = { cat $(1); opt --version | awk '/LLVM version/ { \
 	printf "@llvm_version = internal constant [%d x i8] c\"%s\\00\"\n", length($$3) + 1, $$3 }'; }
 
+# Links the object `$(1).o` to the executable $(1). Only a program that uses passwords, whose
+# optimized IR `$(1).opt.ll` calls Argon2id, needs libargon2.
+define link
+cc $(1).o -lgc -lgmp $$(grep -q '@argon2id_hash_raw(' $(1).opt.ll && echo -largon2) -o $(1)
+endef
+
 # Writes the data of the prelude that comes from the directory UNICODE, with files of its database.
 unicode:
 	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`.
 PROGRAM ?= benchmarks/native/Fibonacci.protos
@@ -53,7 +59,7 @@ native:
 	$(PROTOS) src/NativeMain.protos src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
 	$(call versioned,$(EXECUTABLE).ll) | opt -S -passes='default<O2>' - -o $(EXECUTABLE).opt.ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
-	cc $(EXECUTABLE).o -lgc -lgmp -o $(EXECUTABLE)
+	$(call link,$(EXECUTABLE))
 
 # A directory with the command `protos-llvm` and all its files, which can be moved. The license
 # of the Standard Library is that of the distribution, or of the sources, that has LIBRARY.
@@ -235,6 +241,9 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Vectors
 	@$(MAKE) -s test-native-same-Regexes
 	@$(MAKE) -s test-native-same-Logging
+	@$(MAKE) -s test-native-same-Hmac
+	@$(MAKE) -s test-native-same-Passwords
+	@$(MAKE) -s test-native-password-tasks
 	@$(MAKE) -s test-native-same-Filesystems
 	@$(MAKE) -s test-native-same-Commands
 	@$(MAKE) -s test-native-same-ValueTexts
@@ -252,6 +261,17 @@ test-native-library:
 	@diff -r --no-dereference target/native/files-direct target/native/files-compiled
 	@cmp target/native/files-direct.output target/native/files-compiled.output
 	@echo "passed: tests/native/Files.protos"
+
+# Derivations run in their own threads, so this only runs as native code, also with one processor.
+PASSWORD_TASKS = true\n18\ncapacity\ncancelled\ncapacity\n18\ncancelled\n3\ntrue\n
+
+test-native-password-tasks:
+	@$(MAKE) -s native PROGRAM=tests/native/PasswordTasks.protos
+	@target/native/PasswordTasks > target/native/PasswordTasks.printed
+	@printf '$(PASSWORD_TASKS)' | cmp - target/native/PasswordTasks.printed
+	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/PasswordTasks > target/native/PasswordTasks.single
+	@printf '$(PASSWORD_TASKS)' | cmp - target/native/PasswordTasks.single
+	@echo "passed: tests/native/PasswordTasks.protos"
 
 # The executable of the compiler must give the same LLVM IR as the compiler on Protos, for
 # the compiler itself and for a program that does not import the Standard Library.
@@ -348,7 +368,7 @@ test-conformance-native-file-%:
 	@cd $(SUITES)/$* && if { ../../NativeMain "$(abspath src/native)" Main.protos Main.ll ../library \
 		../library/conformance/$(firstword $(subst +, ,$*))/modules && \
 		$(call versioned,Main.ll) | opt -S -passes='default<O2>' - -o Main.opt.ll && \
-		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && cc Main.o -lgc -lgmp -o Main && \
+		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && $(call link,Main) && \
 		rm Main.ll Main.opt.ll Main.o && \
 		$(if $(filter process+%,$*),mv Main Process && cp $(abspath tests/conformance/Process.sh) Main &&) \
 		timeout 10 ./Main > names; } > log 2>&1; then \

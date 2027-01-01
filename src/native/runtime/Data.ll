@@ -312,6 +312,11 @@ declare i32 @sched_yield()
 declare i32 @sched_getaffinity(i32, i64, ptr)
 declare i32 @__sched_cpucount(i64, ptr)
 declare i32 @eventfd(i32, i32)
+; What only the derivations of passwords use, and the function of libargon2.
+declare ptr @malloc(i64)
+declare i32 @pthread_create(ptr, ptr, ptr, ptr)
+declare i32 @pthread_detach(i64)
+declare i32 @argon2id_hash_raw(i32, i32, i32, ptr, i64, ptr, i64, ptr, i64)
 declare ptr @llvm.stacksave.p0()
 declare i32 @getcontext(ptr) returns_twice
 declare void @makecontext(ptr, ptr, i32, ...)

@@ -120,7 +120,13 @@ Protos nor Java:
 
     protos-llvm examples/helloworld.protos
 
-It has no other form than `protos-llvm file.protos [argument...]`. All that comes after the file is
+`protos-llvm run Entry [argument...]` does the same with the module `Entry` of the package in the
+current directory, as `protos run Entry` does. That directory must have a `package.toml`, which
+is not read or validated, and no directory above it is searched. Its modules are imported with
+`self:`; `dep:` is not supported.
+
+It has no other forms than `protos-llvm file.protos [argument...]` and that of `run`, so a file
+with the name `run` has to be written as `./run`. All that comes after the file or the entry is
 for the program, which has the permissions of any executable: there are no options to limit
 them. It runs in the directory of the caller, with its standard streams, and its exit status is that of the
 program. When the program cannot be compiled, nothing of it runs, the reason is in the standard error
@@ -128,8 +134,9 @@ and the status is 1. A wrong use of the command gives 2.
 
 It needs Linux on x86-64 with `/proc`, and on the PATH `opt` and `llc`, of LLVM, and `cc`. It also
 needs `libgc` and `libgmp`, with their development files, as [below](#native-code), where the part
-of Protos that works is too. Some systems have the tools of LLVM in a directory such as
-`/usr/lib/llvm-20/bin`, which has to be on the PATH. Every run compiles the program again, in a new
+of Protos that works is too, and `libargon2` only for programs that use `std:crypto/password`.
+Some systems have the tools of LLVM in a directory such as `/usr/lib/llvm-20/bin`, which has to be on
+the PATH. Every run compiles the program again, in a new
 directory of `TMPDIR`, or of `/tmp`, where executables have to be allowed. It is removed before the
 program starts.
 
@@ -161,6 +168,7 @@ an Error when they run.
 
 It needs `opt` and `llc`, of LLVM, `cc`, the Boehm collector, `libgc`, which manages the
 memory of the program, and GMP, `libgmp`, for its large Integers and its Fractions, both with their development
+files. A program that imports `std:crypto/password` also needs `libargon2`, with its development
 files. The programs are for Linux on x86-64. The build keeps the original `.ll` for
 self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM's
 `default<O2>` pipeline before generating the object file. Only a part of Protos works:
@@ -230,7 +238,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   program runs, also for `import.resolve` and `Actor.spawn`, as [below](#computed-names). A module is an object: its variables
   can be read, called, assigned and inherited, and `this` is the module.
 - `import("self:Name")` of the modules of a package, in the compiler, which is given the directory
-  of the package; `protos-llvm` has no command for packages yet.
+  of the package; [`protos-llvm run`](#the-protos-llvm-command) gives it the current one.
 - `import` of the modules of the Standard Library, which are the files of the distribution. What
   they need of the system that is not in this list is missing. `std:regex/regex` supports
   Unicode 17 simple case-insensitive matching with the flag `i`; the scripts of Unicode are
@@ -238,6 +246,12 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
 - `std:logging`, including frozen log events, nested field snapshots, optional supplied
   timestamps, formatters and caller-supplied sinks. Recognition reads stored state without
   invoking behavior of the candidate. The event facility stays private to its module.
+- `std:crypto/hmac_sha256`, whose HMAC is written in Protos over `std:crypto/sha256`, and so
+  `std:auth/jwt`.
+- `std:crypto/password`, with Argon2id of the C library libargon2, which the machine that builds and
+  the one that runs a program that imports the module need. Other programs do not. Each derivation
+  runs in its own thread, at most 2 at once and 16 more wait; another one fails with the kind
+  `capacity`. The program ends when its Tasks do, also the one that waits for a derivation.
 - `future` of a Closure, and Futures, with `value`, `then`, `cancel` and `Future.all`. One Task
   of a domain runs at a time, until it waits, and the program ends when its Tasks do.
 - `parallel` of a Closure, with any arguments. Arrays, Maps, Bytes, Paths, Errors, Closures and other

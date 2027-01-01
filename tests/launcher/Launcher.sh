@@ -33,7 +33,7 @@ protos=$3
 
 cp -R "$1" "$work/an installation"
 ln -s "$work/an installation/bin/protos-llvm" "$work/protos-llvm"
-for tool in as cc dirname ld llc mktemp opt readlink rm; do
+for tool in as cc dirname grep ld llc mktemp opt readlink rm; do
 	ln -s "$(command -v "$tool")" "$work/tools/$tool"
 done
 cp "$sources/examples/helloworld.protos" "$work/some programs"
@@ -99,6 +99,61 @@ env -i PATH="$work/tools" TMPDIR="$work/temporary" "$work/an installation/bin/pr
 echo "Hello, World!" | cmp - "$work/printed"
 is_clean "the command protos"
 echo "passed: the command protos"
+
+# The modules of the package in the current directory. `protos` also needs its lock.
+mkdir -p "$work/a package/Args" "$work/a package/Main" "$work/a package/shapes/Square" "$work/a package/shapes/Shown" "$work/a package/Failing"
+cp "$sources/tests/native/package/package.toml" "$sources/tests/native/package/protos.lock" "$work/a package"
+cd "$work/a package"
+# A module of a package does not receive `print`.
+writer='writer: TextWriter(process.stdout(), process.stdoutEncoding())'
+cat > Args/module.protos <<END
+$writer
+process.args().each((argument) => { writer.writeLine("[" + argument + "]").value() })
+END
+echo 'this.area: (side) => side * side' > shapes/Square/module.protos
+# Only the entry receives `process`.
+cat > shapes/Shown/module.protos <<END
+$writer
+writer.writeLine("shown").value()
+END
+cat > Main/module.protos <<END
+$writer
+Square: import("self:shapes/Square")
+writer.writeLine(if(Square.area(3) == 9) { "nine" } else { "WRONG" }).value()
+END
+cat > Failing/module.protos <<END
+$writer
+writer.writeLine("before").value()
+fail()
+END
+
+same "the arguments of a package" run Args one "two  words" "" -- 'ñ €' --help
+same "a separator after the entry" run Args -- a b
+same "an option after the entry" run Args --x
+same "a nested module" run shapes/Shown
+same "an import of self:" run Main
+
+# The messages of an Error are not the same with both.
+status=0
+"$protos" run Failing < /dev/null > "$work/direct" 2> "$work/direct-error" || status=$?
+echo "status $status" >> "$work/direct"
+status=0
+(launch run Failing) < /dev/null > "$work/compiled" 2> "$work/compiled-error" || status=$?
+echo "status $status" >> "$work/compiled"
+cmp "$work/direct" "$work/compiled"
+grep -qF "Error: nothing handled an Error of the program" "$work/compiled-error" ||
+	{ cat "$work/compiled-error" >&2; wrong "an Error of a package has another message"; }
+is_clean "an Error of a package"
+echo "passed: an Error of a package"
+
+fails "run without an entry" 2 "usage: protos-llvm" run
+fails "an option of run" 2 "unknown option: --help" run --help
+fails "an empty name" 1 "invalid name: " run ""
+fails "a name outside the package" 1 "invalid name: ../Args" run ../Args
+fails "a name that ends with a slash" 1 "invalid name: Args/" run Args/
+fails "a missing module" 1 "cannot read None/module.protos" run None
+cd "$work/some programs"
+fails "a directory without package.toml" 1 "there is no package.toml" run Args
 
 fails "no arguments" 2 "usage: protos-llvm"
 fails "an unknown option" 2 "unknown option: --restricted" --restricted helloworld.protos

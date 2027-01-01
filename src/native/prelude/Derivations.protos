@@ -1,0 +1,149 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The derivations of Argon2id for `std:crypto/password`. This is a part of the prelude, which
+//! `Errors.protos` describes, but only in the programs that import that module.
+//!
+//! Only the first carrier starts and watches them, so what follows needs no lock. At most 2 run and
+//! 16 wait in the whole process. A running one is watched until it ends, whatever happens to its
+//! Future, because its place, its record and its file have to be released. Nothing waits for it
+//! when the program ends.
+
+runningDerivations: 0
+waitingDerivations: newQueue()
+
+wipeOctets: (octets) => {
+    buffer: Runtime.buffer(octets)
+    for(index, 0, Runtime.extent(octets)) { Runtime.write(buffer, index, 0) }
+}
+// Forgets the cancelled ones that wait, and answers how many are left.
+countWaiting: () => {
+    left: newQueue()
+    count: 0
+    record: dequeue(waitingDerivations)
+    while(record !== null) {
+        if(record.state.isPending) {
+            enqueue(left, record)
+            count = count + 1
+        } else {
+            wipeOctets(record.password)
+        }
+        record = dequeue(waitingDerivations)
+    }
+    waitingDerivations = left
+    count
+}
+// `event` 1 is what `poll` waits for to read the file in `number`.
+beginDerivation: (record) => {
+    file: Runtime.open_signal()
+    address: 0
+    if(file >= 0) {
+        password: record.password
+        address = Runtime.start_derivation(Runtime.buffer(password), Runtime.extent(password),
+            Runtime.buffer(record.salt), file)
+        if(address == 0) { Runtime.close_file(file) }
+    }
+    wipeOctets(record.password)
+    if(address == 0) { return resolve(record.state, "unavailable") }
+    runningDerivations = runningDerivations + 1
+    record.number = file
+    record.address = address
+    // Its state is not that of the Future of the program, which can be cancelled.
+    enqueue(record.operations, newOperation(newState(committed), (watch) => endDerivation(record, watch)))
+    watched = [...watched, record]
+    usesStreams = true
+}
+startWaiting: () => {
+    while((runningDerivations < 2) && (waitingDerivations.first !== null)) {
+        record: dequeue(waitingDerivations)
+        if(record.state.isPending) { beginDerivation(record) } else { wipeOctets(record.password) }
+    }
+}
+endDerivation: (record, watch) => {
+    Runtime.read_file(record.number, Runtime.blank(8), 8)
+    Runtime.close_file(record.number)
+    record.number = -1
+    unwatch(record)
+    buffer: Runtime.blank(32)
+    code: Runtime.finish_derivation(record.address, buffer)
+    resolve(watch, null)
+    runningDerivations = runningDerivations - 1
+    state: record.state
+    if(state.isPending) {
+        resolve(state, if(code == 0) { Runtime.wrap(buffer, 32) } else { "unavailable" })
+    } else {
+        for(index, 0, 32) { Runtime.write(buffer, index, 0) }
+    }
+    startWaiting()
+}
+admitDerivation: (state, password, salt) => {
+    if(!state.isPending) { return wipeOctets(password) }
+    record: {
+        state: state
+        password: password
+        salt: salt
+        number: -1
+        event: 1
+        address: 0
+        operations: newQueue()
+    }
+    count: countWaiting()
+    startWaiting()
+    if((runningDerivations < 2) && (waitingDerivations.first === null)) { return beginDerivation(record) }
+    if(count < 16) {
+        enqueue(waitingDerivations, record)
+    } else {
+        wipeOctets(password)
+        resolve(state, "capacity")
+    }
+}
+
+derivations: {}
+// A Future of the 32 octets of the tag, or of the String "capacity" or "unavailable". `password` and
+// `salt` are Bytes that the caller does not use any more to hold secrets: the password is wiped.
+derivations.derive: (password, salt) => {
+    future: askFirst((state) => admitDerivation(state, password, salt))
+    keepOperation(stateOf(future))
+    future
+}
+// A Future of what `transform` answers for the value of `source`. Cancelling it cancels `source`
+// at once, also before the Task that transforms has started.
+derivations.follow: (source, transform) => {
+    transformed: source.then(transform)
+    state: newState(null)
+    adopt(state, stateOf(transformed))
+    enqueue(state.waiters, () => {
+        if(state.isCancelled) {
+            source.cancel()
+            transformed.cancel()
+        }
+    })
+    newFuture(state)
+}
+// Whether a value is an Entropy that is not closed, and this is the Actor of the program. It sends
+// nothing to the value.
+derivations.isEntropy: (value) => {
+    if((entropyKind === null) || (Runtime.task().actor !== programActor)) { return false }
+    record: recordIn(value, entropyKind)
+    (record !== null) && !record.isClosed
+}
+// A Future that has already failed with this Error.
+derivations.failed: (error) => {
+    Runtime.require(delegates(error, Error), "an Error was expected")
+    state: newState(null)
+    reject(state, error)
+    newFuture(state)
+}
+Runtime.share(derivations)

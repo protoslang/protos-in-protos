@@ -137,6 +137,44 @@ tests: [
         Assertions.require(Text.indexOf(other, "the event and instant prototypes were expected") === null)
         Assertions.require(Text.indexOf(other, "the name _logEventFacility is not supported yet") !== null)
     }),
+    Test("provides HMAC only to its owning module", () => {
+        source: "this.f: ((facility) => facility)(_hmacSha256Facility); context.removeSlot(\"_hmacSha256Facility\")"
+        has: (text) => Text.indexOf(text, "c\"hmacSha256\"") !== null
+        lacks: "the name _hmacSha256Facility is not supported yet"
+        owning: compile(%{
+            "program.protos": "import(\"std:crypto/hmac_sha256\")"
+            "crypto/hmac_sha256/module.protos": source
+            "crypto/sha256/module.protos": "this.digest: (octets) => octets"
+        })
+        other: compile(%{
+            "program.protos": "import(\"std:other\")"
+            "other/module.protos": source
+        })
+        Assertions.require(has(owning))
+        Assertions.require(Text.indexOf(owning, lacks) === null)
+        Assertions.require(!has(other))
+        Assertions.require(Text.indexOf(other, lacks) !== null)
+        Assertions.require(!has(compile(%{ "program.protos": "print(1)" })))
+    }),
+    Test("provides the passwords only to their owning module", () => {
+        source: "this.f: ((facility) => facility)(_passwordArgon2Facility); " +
+            "context.removeSlot(\"_passwordArgon2Facility\")"
+        has: (text) => Text.indexOf(text, "call i64 @start_derivation(") !== null
+        lacks: "the name _passwordArgon2Facility is not supported yet"
+        owning: compile(%{
+            "program.protos": "import(\"std:crypto/password\")"
+            "crypto/password/module.protos": source
+        })
+        other: compile(%{
+            "program.protos": "import(\"std:other\")"
+            "other/module.protos": source
+        })
+        Assertions.require(has(owning))
+        Assertions.require(Text.indexOf(owning, lacks) === null)
+        Assertions.require(!has(other))
+        Assertions.require(Text.indexOf(other, lacks) !== null)
+        Assertions.require(!has(compile(%{ "program.protos": "print(1)" })))
+    }),
     Test("compiles the local print binding", () => {
         for(source in ["f: print; f(1)", "print = (value) => value; print(1)",
             "a: { print: 1; m: () => print }", "print(...[1])", "print(value: 1)",

@@ -318,6 +318,100 @@ answer:
   ret i64 %integer
 }
 
+; The same, but a failure answers a negative number.
+define internal i64 @open_signal() {
+  %file = call i32 @eventfd(i32 0, i32 526336)
+  %wide = sext i32 %file to i64
+  %integer = call i64 @outcome(i64 %wide)
+  ret i64 %integer
+}
+
+; The derivations of Argon2id, only in the programs that use passwords. Each one runs in a thread
+; that the collector does not know, with a record from `malloc`: the file of its signal, the
+; result of argon2, the size of the password, 16 octets of salt, 32 of hash, and the password.
+; The thread uses no memory of the collector, no thread-local variable of the runtime and no
+; function of the prelude. Writing to the eventfd and reading it in the other thread order the
+; memory: what the derivation wrote in the record is seen after the read, and the derivation
+; does not use the record after the write.
+define internal ptr @run_derivation(ptr %record) {
+  %one = alloca i64
+  %result_place = getelementptr i8, ptr %record, i64 8
+  %size_place = getelementptr i8, ptr %record, i64 16
+  %salt = getelementptr i8, ptr %record, i64 24
+  %hash = getelementptr i8, ptr %record, i64 40
+  %password = getelementptr i8, ptr %record, i64 72
+  %size = load i64, ptr %size_place
+  ; 3 passes over 65536 KiB in 4 lanes.
+  %code = call i32 @argon2id_hash_raw(i32 3, i32 65536, i32 4, ptr %password, i64 %size, ptr %salt, i64 16, ptr %hash, i64 32)
+  %wide = sext i32 %code to i64
+  store i64 %wide, ptr %result_place
+  ; Volatile, so that the optimizer keeps it.
+  call void @llvm.memset.p0.i64(ptr %password, i8 0, i64 %size, i1 true)
+  %file_wide = load i64, ptr %record
+  %file = trunc i64 %file_wide to i32
+  store i64 1, ptr %one
+  call i64 @write(i32 %file, ptr %one, i64 8)
+  ret ptr null
+}
+
+; Copies the password and the salt, and starts a derivation that writes to `signal` when it has
+; ended. Answers the address of its record, or 0 when it cannot start.
+define internal i64 @start_derivation(i64 %password, i64 %size, i64 %salt, i64 %signal) {
+start:
+  %thread_place = alloca i64
+  %octets = call i64 @number_of(i64 %size)
+  %total = add i64 %octets, 72
+  %record = call ptr @malloc(i64 %total)
+  %absent = icmp eq ptr %record, null
+  br i1 %absent, label %failed, label %copy
+copy:
+  %file = call i64 @number_of(i64 %signal)
+  store i64 %file, ptr %record
+  %size_place = getelementptr i8, ptr %record, i64 16
+  store i64 %octets, ptr %size_place
+  %salt_text = call ptr @text_of(i64 %salt)
+  %salt_place = getelementptr i8, ptr %record, i64 24
+  call void @llvm.memcpy.p0.p0.i64(ptr %salt_place, ptr %salt_text, i64 16, i1 false)
+  %password_text = call ptr @text_of(i64 %password)
+  %password_place = getelementptr i8, ptr %record, i64 72
+  call void @llvm.memcpy.p0.p0.i64(ptr %password_place, ptr %password_text, i64 %octets, i1 false)
+  %refused = call i32 @pthread_create(ptr %thread_place, ptr null, ptr @run_derivation, ptr %record)
+  %started = icmp eq i32 %refused, 0
+  br i1 %started, label %detach, label %release
+detach:
+  %thread = load i64, ptr %thread_place
+  call i32 @pthread_detach(i64 %thread)
+  %address = ptrtoint ptr %record to i64
+  %integer = call i64 @integer_of(i64 %address)
+  ret i64 %integer
+release:
+  call void @llvm.memset.p0.i64(ptr %record, i8 0, i64 %total, i1 true)
+  call void @free(ptr %record)
+  br label %failed
+failed:
+  %none = call i64 @integer_of(i64 0)
+  ret i64 %none
+}
+
+; Copies the hash of a derivation that has ended to a buffer, releases its record, and answers
+; the result of argon2, which is 0 when it is right.
+define internal i64 @finish_derivation(i64 %address, i64 %buffer) {
+  %number = call i64 @number_of(i64 %address)
+  %record = inttoptr i64 %number to ptr
+  %hash = getelementptr i8, ptr %record, i64 40
+  %target = call ptr @text_of(i64 %buffer)
+  call void @llvm.memcpy.p0.p0.i64(ptr %target, ptr %hash, i64 32, i1 false)
+  %result_place = getelementptr i8, ptr %record, i64 8
+  %result = load i64, ptr %result_place
+  %size_place = getelementptr i8, ptr %record, i64 16
+  %size = load i64, ptr %size_place
+  %total = add i64 %size, 72
+  call void @llvm.memset.p0.i64(ptr %record, i8 0, i64 %total, i1 true)
+  call void @free(ptr %record)
+  %integer = call i64 @integer_of(i64 %result)
+  ret i64 %integer
+}
+
 ; Shows the collector the stacks of the fibers that do not run now. Their registers are in
 ; the memory that it reads. It reads the others itself, up to the end that this says. All the
 ; other threads are stopped, and outside a change of fibers.
