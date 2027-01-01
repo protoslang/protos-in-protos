@@ -17,7 +17,7 @@
 //! programs that name it.
 
 // The kind of its record, which says whether it is closed.
-entropies: {}
+entropies: { family: "entropy" }
 Runtime.share(entropies)
 entropyKind = entropies
 entropyOf: (value) => {

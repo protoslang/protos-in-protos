@@ -24,7 +24,7 @@ hasOctet: (text, wanted) => {
 
 // A Path has its components, and a String that is the same only in equal Paths, which `==`
 // compares: the octet 255, which no String has, is before each component.
-paths: {}
+paths: { family: "path" }
 mark: Runtime.blank(1)
 Runtime.write(mark, 0, 255)
 newPath: (names, text) => {
@@ -143,7 +143,7 @@ after: (text, start) => textIn(Runtime.part(text, start, Runtime.octets(text), 0
 
 // ---- The process
 
-processes: {}
+processes: { family: "process" }
 requireProcess: (value) => {
     Runtime.require(recordIn(value, processes) !== null, "a Process was expected")
 }
@@ -163,7 +163,7 @@ Process.args: () => {
 }
 // `values` is a Map from each name to a buffer with its value. `isValid` is whether all the
 // names are Strings.
-environments: {}
+environments: { family: "environment" }
 Runtime.share(environments)
 environmentOf: (object, name) => {
     record: recordIn(object, environments)

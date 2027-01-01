@@ -20,7 +20,7 @@
 //! need no lock. The others send it their operations, as those of the standard streams.
 
 // The kinds of the records of the grant, of the children and of their ends.
-executions: {}
+executions: { family: "execution" }
 childProcesses: {}
 exitStatuses: {}
 Runtime.share(executions)

@@ -1,0 +1,70 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! What `std:text/internal/value_text` needs to write the text of any value. Only the programs that can ask for the text of a value have this part of the prelude,
+//! which `Errors.protos` describes.
+
+// The family of a value. The record of those of the system has its name, unless the program only
+// sees an object in them.
+familyOf: (value) => {
+    if(Runtime.isNumber(value)) { return "number" }
+    if(Runtime.isString(value)) { return "string" }
+    if(value === null) { return "null" }
+    if((value === true) || (value === false)) { return "boolean" }
+    if(Runtime.isArray(value)) { return "array" }
+    if(Runtime.isMap(value)) { return "map" }
+    if(Runtime.isIdentityMap(value)) { return "identity-map" }
+    if(Runtime.isBytes(value)) { return "bytes" }
+    if(Runtime.isClosure(value)) { return "closure" }
+    if(isEncoding(value)) { return "encoding" }
+    record: Runtime.attached(value)
+    if((record !== null) && (holds(record, "family") || holds(Runtime.parent(record), "family"))) {
+        record.family
+    } else {
+        "object"
+    }
+}
+// What a collection has, in a new Array.
+contentsOf: (value) => {
+    if(Runtime.isArray(value)) { return [...value] }
+    if(Runtime.isMap(value) || Runtime.isIdentityMap(value)) { return Runtime.pairs(value) }
+    if(Runtime.isBytes(value)) {
+        octets: Runtime.buffer(value)
+        size: Runtime.extent(value)
+        found: Runtime.newArray(size)
+        for(index, 0, size) { Runtime.append(found, Runtime.octet(octets, index)) }
+        return found
+    }
+    record: recordIn(value, denseMatrices)
+    if(record !== null) { return [record.rows, record.columns, ...record.elements] }
+    [...vectorOf(value).elements]
+}
+// Whether the slot `toString` that a value finds is that of `Object`.
+hasStandardText: (value) => {
+    number: findName("toString")
+    owner: value
+    while((owner !== null) && !Runtime.holds(owner, number)) { owner = Runtime.parent(owner) }
+    owner === Object
+}
+valueTextKernel: {
+    family: familyOf
+    contents: contentsOf
+    parent: (value) => Runtime.parent(value)
+    hasStandardText: hasStandardText
+}
+Runtime.share(valueTextKernel)
+
+// The compiler puts that module after the one of the program.
+standardText = (value) => Runtime.import_module(2).textOf(value)

@@ -18,7 +18,7 @@
 // What a Future has inside. `waiters` are Closures that run when it is not pending any more.
 // `task` is the Task that it waits for, and `adopted` the state that it will copy. `value`
 // is in an Array, because a Closure that is read from a slot gets another `this`.
-states: {}
+states: { family: "future" }
 Runtime.share(states)
 newState: (work) => (states {
     isPending: true

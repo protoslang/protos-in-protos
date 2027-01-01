@@ -247,7 +247,6 @@
 @null_text = private constant [5 x i8] c"null\00"
 @true_text = private constant [5 x i8] c"true\00"
 @false_text = private constant [6 x i8] c"false\00"
-@print_message = private constant { %Failure, [40 x i8] } { %Failure { i64 0 }, [40 x i8] c"print of an object is not supported yet\00" }
 @fixed_message = private constant { %Failure, [33 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [33 x i8] c"this value cannot have new slots\00" }
 @frozen_message = private constant { %Failure, [30 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [30 x i8] c"a frozen object cannot change\00" }
 @array_message = private constant { %Failure, [22 x i8] } { %Failure { i64 ptrtoint (ptr @error to i64) }, [22 x i8] c"an Array was expected\00" }

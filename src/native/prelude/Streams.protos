@@ -22,7 +22,13 @@
 // The entry program receives this Closure as an ordinary local binding.
 printer: (value) => {
     Runtime.require(Runtime.count() == 1, "the number of arguments is wrong")
-    Runtime.print(value)
+    if(Runtime.constructs(value)) {
+        text: value.toString()
+        Runtime.require(Runtime.isString(text), "the text of a value has to be a String")
+        Runtime.print(text)
+    } else {
+        Runtime.print(value)
+    }
 }
 Runtime.share(printer)
 
@@ -262,6 +268,7 @@ standardStream: (descriptor) => {
         object: {}
         if(descriptor == 0) { object.read: readStream } else { object.write: writeStream }
         stream = standardStreams {
+            family: "process-stream"
             number: descriptor
             // What it waits for: something to read, or place to write.
             event: if(descriptor == 0) { 1 } else { 4 }

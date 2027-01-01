@@ -124,7 +124,7 @@ test-native-errors: $(addprefix test-native-error-,$(shell seq $$(wc -l < $(ERRO
 test-native-error-%:
 	@mkdir -p target/native
 	@sed -n '$*p' $(ERRORS) | cut -d '|' -f 2- > target/native/Error$*.protos
-	@$(MAKE) -s native PROGRAM=target/native/Error$*.protos
+	@$(MAKE) -s native PROGRAM=target/native/Error$*.protos LIBRARY=
 	@! target/native/Error$* 2> target/native/Error$*.message
 	@echo "Error: $$(sed -n '$*p' $(ERRORS) | cut -d '|' -f 1)" | cmp - target/native/Error$*.message
 	@echo "passed: line $* of $(ERRORS)"
@@ -133,7 +133,7 @@ test-native-error-%:
 # create many objects, Strings and Arrays must finish with 16 MB for them. Every function
 # takes as many arguments as the longest call, so the prelude must not have one with three.
 test-native-limits:
-	@$(MAKE) -s native PROGRAM=tests/native/Overflow.protos
+	@$(MAKE) -s native PROGRAM=tests/native/Overflow.protos LIBRARY=
 	@grep -q '^@width = internal constant i64 2$$' target/native/Overflow.ll
 	@! target/native/Overflow > target/native/Overflow.printed 2> target/native/Overflow.message
 	@echo 4611686018427387904 | cmp - target/native/Overflow.printed
@@ -237,6 +237,7 @@ test-native-library:
 	@$(MAKE) -s test-native-same-Logging
 	@$(MAKE) -s test-native-same-Filesystems
 	@$(MAKE) -s test-native-same-Commands
+	@$(MAKE) -s test-native-same-ValueTexts
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos

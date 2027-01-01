@@ -916,6 +916,7 @@ define internal i64 @flush_printed() {
   ret i64 ptrtoint (ptr @null to i64)
 }
 
+; Prints a value that is not an object.
 define internal i64 @print(i64 %value) {
   %bit = and i64 %value, 1
   %integer = icmp ne i64 %bit, 0
@@ -950,10 +951,7 @@ not_number:
   br i1 %is_null, label %null, label %not_null
 not_null:
   %is_true = icmp eq i64 %value, ptrtoint (ptr @true to i64)
-  br i1 %is_true, label %true, label %not_true
-not_true:
-  %is_false = icmp eq i64 %value, ptrtoint (ptr @false to i64)
-  br i1 %is_false, label %false, label %other
+  br i1 %is_true, label %true, label %false
 null:
   call i32 @puts(ptr @null_text)
   br label %done
@@ -963,9 +961,6 @@ true:
 false:
   call i32 @puts(ptr @false_text)
   br label %done
-other:
-  call void @fail(ptr @print_message)
-  ret i64 0
 done:
   ret i64 ptrtoint (ptr @null to i64)
 }

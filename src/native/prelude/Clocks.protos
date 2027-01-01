@@ -180,8 +180,8 @@ removeEntry: (queue, entry) => {
 // ---- What the program receives
 
 // The kinds of their records.
-clocks: {}
-timings: {}
+clocks: { family: "clock" }
+timings: { family: "timing" }
 Runtime.share(clocks)
 Runtime.share(timings)
 renewedKind = timings

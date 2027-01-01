@@ -16,7 +16,7 @@ the number of arguments is wrong|a: {}; a(1)
 only a slot with a Closure can answer a message|a: { call: 1 }; a(1)
 super needs a method|a: { b: 1 }; f: () => super.b(); f()
 there is no slot b|f: () => this; a: { b: 1 }; f().b
-print of an object is not supported yet|print({})
+the standard toString is not supported yet without the Standard Library|print({})
 a Boolean was expected|if({}) { 1 }
 there is no slot +|{} + 1
 there is no slot *|{} * 1
@@ -60,7 +60,7 @@ this value cannot have new slots|"a".x: 1
 this value cannot have new slots|r: Range(0, 1); r.x: 1
 a frozen object cannot change|Array.size = 1
 a frozen object cannot change|r: Range(0, 1); r.start = 1
-print of an object is not supported yet|print([1])
+the standard toString is not supported yet without the Standard Library|print([1])
 nothing handled an Error of the program|Error.signal()
 nothing handled an Error of the program|f: () => { e: Error { reason: 1 }; e.signal() }; SlotNotFound.handle(f, (e) => 1)
 nothing handled an Error of the program|Error.handle(() => Error.signal(), (e) => e.signal())
@@ -72,8 +72,8 @@ a Closure was expected|5.ensure(() => 1)
 a Closure was expected|Error.handle(() => 1, null)
 an Error was expected|a: { signal: Error.signal }; a.signal()
 a Number was expected|4611686018427387904 + null
-print of an object is not supported yet|Error.handle(() => print({}), (e) => 1)
-print of an object is not supported yet|Error.handle(() => Error.signal(), (e) => print(e))
+the standard toString is not supported yet without the Standard Library|Error.handle(() => print({}), (e) => 1)
+the standard toString is not supported yet without the Standard Library|Error.handle(() => Error.signal(), (e) => print(e))
 there is no slot x|x: 1; (() => x).parallel().value()
 new slots of a module from outside are not supported yet|f: () => this; Error.handle(() => { f().x: 1 }, (e) => 1)
 the Map does not have this key|m: %{ "a": 1 }; m["b"]
@@ -95,7 +95,7 @@ the construction does not use the standard Map|Map: IdentityMap; %{}
 the construction does not use the standard Map|f: () => { Map: () => 7; %{} }; f()
 a hash has to be an Integer|m: %{}; m[{ hash: () => "1" }] = 2
 a closed Map cannot have new keys|m: %{}; m.close(); m[1] = 2
-print of an object is not supported yet|print(%{})
+the standard toString is not supported yet without the Standard Library|print(%{})
 this value cannot have new slots|Map.x: 1
 the divisor is zero|7.div(0)
 the divisor is zero|7 % 0

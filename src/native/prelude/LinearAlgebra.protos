@@ -21,8 +21,8 @@
 
 vector: {}
 matrix: {}
-denseVectors: {}
-denseMatrices: {}
+denseVectors: { family: "vector" }
+denseMatrices: { family: "matrix" }
 Runtime.share(denseVectors)
 Runtime.share(denseMatrices)
 Runtime.append(crossingKinds, denseVectors)

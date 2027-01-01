@@ -237,6 +237,8 @@ compileWith: (owner, path, read, files) => {
     first: entry.number
     // Its context can be asked for any name.
     if(entry.isExposed) { grantFiles.each((name, file) => { needed[file] = true }) }
+    // It is always the second one, where `Texts.protos` looks for it.
+    if(Arrays.any(files, (file) => file == "Texts.protos")) { load("std", textsPath) }
     // The survey of a module adds those that it imports.
     index: first
     while(index < modules.size()) {
@@ -244,6 +246,10 @@ compileWith: (owner, path, read, files) => {
         findLiteralReflections(module)
         survey(module.body)
         index = index + 1
+    }
+    // Without the library, the text of a value has no support.
+    if(needed.containsKey("Texts.protos")) {
+        if(readText("std", textsPath) === null) { needed.remove("Texts.protos") } else { needed["LinearAlgebra.protos"] = true }
     }
     // What `Executions.protos` uses.
     if(needed.containsKey("Executions.protos")) {
@@ -273,8 +279,10 @@ preludeFiles: [
 optionalFiles: [
     "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "Executions.protos",
     "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos", "Lifecycles.protos",
-    "UnicodeTables.protos", "Regexes.protos", "Logging.protos"
+    "UnicodeTables.protos", "Regexes.protos", "Logging.protos", "Texts.protos"
 ]
+// The module that writes the text of any value.
+textsPath: "text/internal/value_text/module.protos"
 // Those that a module of the Standard Library needs.
 moduleFiles: %{
     "io/files/module.protos": "Filesystems.protos"
@@ -319,6 +327,7 @@ facilities: %{
     "math/linear_algebra/module.protos": %{ "Vector": "vector"; "Matrix": "matrix" }
     "network/ip_addresses/module.protos": %{ "IpAddress": "ipAddress" }
     "network/ip_endpoints/module.protos": %{ "IpEndpoint": "ipEndpoint" }
+    "text/internal/value_text/module.protos": %{ "_valueTextKernel": "valueTextKernel" }
     "text/style/module.protos": %{ "_styleFacility": "styleFacility" }
     "text/styled_text/module.protos": %{ "_styledTextFacility": "styledTextFacility" }
     "text/ansi/module.protos": %{
@@ -384,6 +393,26 @@ findGrants: (node) => {
         if(grantFiles.containsKey(name)) { needed[grantFiles[name]] = true }
         if(sends && messageFiles.containsKey(name)) { needed[messageFiles[name]] = true }
     }
+}
+
+// Whether a node can ask a value for its text.
+textKinds: %{ "Lookup": true; "Member": true; "Send": true; "SuperSend": true }
+asksForText: (node) => {
+    if(textKinds.containsKey(node.kind) && (node.name == "toString")) { return true }
+    if((node.kind == "Send") && (literalIn(node, 0) == "toString")) { return true }
+    (module === entry) && isLookup(node, "print")
+}
+// Whether a node calls `print` with what it certainly writes without asking for its text.
+plainKinds: %{ "Literal": true; "LargeInteger": true; "Decimal": true; "Test": true; "Identical": true }
+printsPlain: (node) => {
+    (node.kind == "Call") && isLookup(node.target, "print") && (node.arguments.size() == 1) &&
+        (plainKinds.containsKey(node.arguments[0].kind) || joinsTexts(node.arguments[0]))
+}
+// Whether a node adds something to a String that is written, which gives another String or fails.
+joinsTexts: (node) => {
+    if((node.kind != "Send") || (node.name != "+")) { return false }
+    left: node.receiver
+    joinsTexts(left) || ((left.kind == "Literal") && String.recognizes(left.value))
 }
 
 facilitiesOf: (module) => {
@@ -706,7 +735,10 @@ survey: (node) => {
     if(specifier !== null) { importedAs(specifier) }
     if(namesModule(node) && (specifier === null)) { load("native", resolverPath) }
     if(isLookup(node, "Actor")) { needed["Actors.protos"] = true }
-    if(isOfProgram(module) || (module.owner == "modules")) { findGrants(node) }
+    if(isOfProgram(module) || (module.owner == "modules")) {
+        findGrants(node)
+        if(asksForText(node)) { needed["Texts.protos"] = true }
+    }
     if(isRemoval(node)) { module.removed[node.arguments[0].value] = true }
     if((node.kind == "Create") && (node.receiver !== null)) { addSlotName(node.name) }
     if((node.kind == "Create") && isControl(node.name)) { addSlotName(node.name) }
@@ -738,7 +770,7 @@ survey: (node) => {
     if(((node.kind == "Member") || (node.kind == "Lookup")) && (node.name == "slotValue")) { escapesNaming = true }
     if(((node.kind == "Send") || (node.kind == "Member")) && (node.name == "removeSlot") &&
         (node.receiver.kind != "Context")) { removesSlots = true }
-    for(child in childrenOf(node)) { survey(child) }
+    for(child in if(printsPlain(node)) { node.arguments } else { childrenOf(node) }) { survey(child) }
     if(node.kind == "Object") {
         namesIn(node.body).each((name, position) => {
             slots[name] = true

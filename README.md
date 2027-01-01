@@ -196,8 +196,11 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   name. The compiler can run written blocks in place for canonical Booleans and fresh
   predicate Closures; other receivers use ordinary dispatch when the selector can change.
 - `ifNull` and `ifNotNull` of any value.
-- `if`, `while`, `for`, `&&`, `||`, and `print` of any of these values except Arrays,
-  Maps and ranges. The entry program receives `print` as an ordinary local Closure,
+- `if`, `while`, `for`, `&&` and `||`.
+- `toString` and `print` of any value, also of the objects that replace `toString`. The text is that
+  of `std:text/internal/value_text`, so without the Standard Library only the values with their own
+  `toString` have it, and `print` also writes Strings, numbers, Booleans and `null`. Only a program that
+  names `toString`, or prints something that is not written there, has that module. The entry program receives `print` as an ordinary local Closure,
   which can be passed, captured, shadowed and reassigned.
 - Objects with any parent, and the creation, reading and assignment of their slots.
 - `==` and `hash` of any value. An object can have its own `==`, whose answer has to be a
@@ -295,7 +298,8 @@ The program can handle the failures of the language, such as a slot that does no
 An Error that nothing handles ends the program with a message, after its cleanups.
 
 What is missing also ends the program with a message when it runs, but no handler
-receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, `print` of an object, a new
+receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, the text of
+an object without the Standard Library, a new
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
 a call of `import` read as a value, and `Network.listenTcp` and `Network.connectTcp`. So does a wait

@@ -39,8 +39,8 @@ ended: 3
 // `carrier` and its `jobs`.
 //
 // No Actor has a Task, nor a stack, while it has nothing to do.
-actors: {}
-groups: {}
+actors: { family: "actor-ref" }
+groups: { family: "group-ref" }
 Runtime.share(actors)
 Runtime.share(groups)
 actorReferences: {}
@@ -113,6 +113,7 @@ concluded: 3
 deliveries: {}
 Runtime.share(deliveries)
 newDelivery: (receiver, selector) => (arguments) => (deliveries {
+    family: if(Runtime.parent(receiver) === groups) { "group-send-operation" } else { "send-operation" }
     target: receiver
     name: selector
     values: arguments
