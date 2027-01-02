@@ -50,7 +50,7 @@ endef
 unicode:
 	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test-native-foreign test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-library test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test-native-foreign test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-parts test-native-library test-native-library-parts test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`. LIBRARIES has
 # the native libraries that it can load, each one as `--allow-library name=file`.
@@ -58,9 +58,17 @@ LIBRARIES ?=
 PROGRAM ?= benchmarks/native/Fibonacci.protos
 EXECUTABLE = target/native/$(basename $(notdir $(PROGRAM)))
 
+# The compiler to native code, on Protos. The tests use its executable, which is much faster.
+NATIVE_COMPILER ?= $(PROTOS) src/NativeMain.protos
+COMPILED_COMPILER = target/native/NativeMain
+
+$(COMPILED_COMPILER): $(shell find src $(LIBRARY) -type f)
+	@test -d "$(LIBRARY)/source/parser" || { echo "LIBRARY has to be the directory protos/lib of a distribution of Protos"; exit 1; }
+	@$(MAKE) -s native PROGRAM=src/NativeMain.protos NATIVE_COMPILER="$(PROTOS) src/NativeMain.protos"
+
 native:
 	mkdir -p target/native
-	$(PROTOS) src/NativeMain.protos $(LIBRARIES) src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
+	$(NATIVE_COMPILER) $(LIBRARIES) src/native $(PROGRAM) $(EXECUTABLE).ll $(LIBRARY)
 	$(call versioned,$(EXECUTABLE).ll) | opt -S -passes='default<O2>' - -o $(EXECUTABLE).opt.ll
 	llc -O2 -relocation-model=pic -filetype=obj $(EXECUTABLE).opt.ll -o $(EXECUTABLE).o
 	$(call link,$(EXECUTABLE))
@@ -88,7 +96,10 @@ test:
 
 # The parts do not depend on each other, so `make -j4 test-native` runs them at once.
 # Each test prints a line when it passes, and the last line says that all of them did.
-test-native: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package
+test-native: $(COMPILED_COMPILER)
+	@$(MAKE) -s test-native-parts NATIVE_COMPILER=$(COMPILED_COMPILER)
+
+test-native-parts: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package
 	@echo "ALL NATIVE TESTS PASSED"
 
 test-native-rejected:
@@ -117,7 +128,7 @@ test-native-private-names: $(addprefix test-native-private-name-,Literal Compute
 
 test-native-private-name-%:
 	@mkdir -p target/native
-	@$(PROTOS) src/NativeMain.protos src/native tests/native/PrivateNames.protos target/native/private-$*.ll tests/native/names/$*
+	@$(NATIVE_COMPILER) src/native tests/native/PrivateNames.protos target/native/private-$*.ll tests/native/names/$*
 	@$(call versioned,target/native/private-$*.ll) | opt -S -passes='default<O2>' - -o target/native/private-$*.opt.ll
 	@llc -O2 -relocation-model=pic -filetype=obj target/native/private-$*.opt.ll -o target/native/private-$*.o
 	@cc target/native/private-$*.o -lgc -lgmp -o target/native/private-$*
@@ -174,7 +185,7 @@ test-native-limits:
 # must print what it prints directly in Protos. At the end, few of its stacks can be left.
 test-native-domains:
 	@mkdir -p target/native
-	@$(PROTOS) src/NativeMain.protos src/native tests/native/Domains.protos target/native/DomainsOnce.ll
+	@$(NATIVE_COMPILER) src/native tests/native/Domains.protos target/native/DomainsOnce.ll
 	@sed 's/^define i32 @main(/define internal i32 @first(/' target/native/DomainsOnce.ll | \
 		cat - tests/native/Domains.ll > target/native/Domains.ll
 	@$(call versioned,target/native/Domains.ll) | opt -S -passes='default<O2>' - -o target/native/Domains.opt.ll
@@ -189,7 +200,7 @@ test-native-domains:
 # there.
 test-native-package:
 	@mkdir -p target/native
-	@$(PROTOS) src/NativeMain.protos src/native tests/native/package/self:Main target/native/Package.ll
+	@$(NATIVE_COMPILER) src/native tests/native/package/self:Main target/native/Package.ll
 	@$(call versioned,target/native/Package.ll) | opt -S -passes='default<O2>' - -o target/native/Package.opt.ll
 	@llc -O2 -relocation-model=pic -filetype=obj target/native/Package.opt.ll -o target/native/Package.o
 	@cc target/native/Package.o -lgc -lgmp -o target/native/Package
@@ -237,20 +248,11 @@ test-native-children:
 
 # The same for programs that import the Standard Library, and what it has without support
 # must end the program with a message, only when it runs.
-test-native-library:
-	@$(MAKE) -s test-native-same-Library
-	@$(MAKE) -s test-native-same-Parser
-	@$(MAKE) -s test-native-same-Buffers
-	@$(MAKE) -s test-native-same-Roots
-	@$(MAKE) -s test-native-same-Vectors
-	@$(MAKE) -s test-native-same-Regexes
-	@$(MAKE) -s test-native-same-Logging
-	@$(MAKE) -s test-native-same-Hmac
-	@$(MAKE) -s test-native-same-Passwords
+test-native-library: $(COMPILED_COMPILER)
+	@$(MAKE) -s test-native-library-parts NATIVE_COMPILER=$(COMPILED_COMPILER)
+
+test-native-library-parts: $(addprefix test-native-same-,Library Parser Buffers Roots Vectors Regexes Logging Hmac Passwords Filesystems Commands ValueTexts Parallel)
 	@$(MAKE) -s test-native-password-tasks
-	@$(MAKE) -s test-native-same-Filesystems
-	@$(MAKE) -s test-native-same-Commands
-	@$(MAKE) -s test-native-same-ValueTexts
 	@$(MAKE) -s test-native-foreign
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
@@ -259,7 +261,6 @@ test-native-library:
 	@target/native/Literals > target/native/Literals.compiled
 	@cmp target/native/Literals.direct target/native/Literals.compiled
 	@echo "passed: tests/native/Literals.protos"
-	@$(MAKE) -s test-native-same-Parallel
 	@$(MAKE) -s native PROGRAM=tests/native/Files.protos
 	@$(MAKE) -s test-native-files-direct RUN_NATIVE_FILES="$(PROTOS) tests/native/Files.protos"
 	@$(MAKE) -s test-native-files-compiled RUN_NATIVE_FILES=target/native/Files
@@ -370,8 +371,7 @@ SUITE_FILES = $(shell cd "$(CONFORMANCE)" && { cut -f 1 manifest.tsv; \
 	grep '\.protos$$' | awk -v areas="$(AREAS)" '{ count = split(areas, starts, " "); \
 	for(i = 1; i <= count; i++) if(index($$0, starts[i]) == 1) { print; next } }')
 
-test-conformance-native:
-	@$(MAKE) -s native PROGRAM=src/NativeMain.protos
+test-conformance-native: $(COMPILED_COMPILER)
 	@mkdir -p $(SUITES)/library/suites
 	@ln -sfn "$(abspath $(LIBRARY))"/* $(SUITES)/library
 	@ln -sfn "$(abspath $(CONFORMANCE))" $(SUITES)/library/conformance

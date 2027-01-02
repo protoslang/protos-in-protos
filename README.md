@@ -378,7 +378,7 @@ program with the status 1 and the terminal restored, which ncurses does, where P
 [a program](tests/Library.protos) that imports the Standard Library.
 `make test-files LIBRARY=...` runs [another one](tests/Files.protos) that uses files,
 streams and Actors, also with the compiler run by itself.
-`make -j4 test-native` runs programs directly in Protos and as native code, and others that
+`make -j4 test-native LIBRARY=...` runs programs directly in Protos and as native code, and others that
 must end with an Error, use little memory, also with Tasks that wait, use the standard
 streams, run in two domains of the same process, or run in several threads, also with only one
 processor. `make test-native-package`, which it includes, does the same as the first with a
