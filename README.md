@@ -422,7 +422,8 @@ Standard Library.
 `make -j8 test-conformance-native`, with the same `LIBRARY`, `CONFORMANCE` and `AREAS`, runs
 them as native code, each one in its own process. It shows the tests with a result that is
 not the expected one, and counts apart those that end because something has no support.
-Without `AREAS`, it runs the whole suite: the 7854 tests of its 434 files pass. It needs about 1 GB in `target`.
+Without `AREAS`, it runs the whole suite: the 7854 tests of its 434 files pass.
+`AREAS="string/concat"` runs one file again.
 
 Issues are tracked in
 [protoslang/protos](https://github.com/protoslang/protos/issues).

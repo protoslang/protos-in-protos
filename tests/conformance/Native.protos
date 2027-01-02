@@ -13,20 +13,28 @@
 // Software distributed under the License is distributed on an "AS IS" basis,
 // WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
 // the specific language governing rights and limitations under the License.
-//! Runs a file of the conformance tests as native code. `make test-conformance-native`
-//! writes the name of its module in place of `SUITE`. Without arguments, it prints the names
-//! of the tests. With a number, it runs that one, because what has no support ends the
-//! program.
+//! Runs files of the conformance tests as native code. `make test-conformance-native` writes the
+//! line of `SUITE` once for each file, with the name of its module. With the number of a file, it
+//! prints the names of its tests. With also the number of a test, it runs that one, because what
+//! has no support ends the program. It does not load the other files.
 
 Text: import("std:text")
-Suite: import("std:suites/SUITE")
 
+suites: [
+    () => import("std:suites/SUITE")
+]
 arguments: process.args()
-number: 0
-for(test in Suite.tests) {
-    if(arguments.size() == 0) { print(test.name) }
-    if((arguments.size() == 1) && (arguments[0] == Text.decimal(number))) {
-        print(Error.handle(() => { test(); "passed" }, (error) => "an Error"))
+file: 0
+for(suite in suites) {
+    if(arguments[0] == Text.decimal(file)) {
+        number: 0
+        for(test in suite().tests) {
+            if(arguments.size() == 1) { print(test.name) }
+            if((arguments.size() == 2) && (arguments[1] == Text.decimal(number))) {
+                print(Error.handle(() => { test(); "passed" }, (error) => "an Error"))
+            }
+            number = number + 1
+        }
     }
-    number = number + 1
+    file = file + 1
 }

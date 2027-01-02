@@ -50,7 +50,7 @@ endef
 unicode:
 	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test-native-foreign test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-parts test-native-library test-native-library-parts test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-files benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test-native-foreign test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-parts test-native-library test-native-library-parts test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-groups benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`. LIBRARIES has
 # the native libraries that it can load, each one as `--allow-library name=file`.
@@ -363,8 +363,11 @@ test-conformance:
 # The same tests as native code, with the executable of the compiler. The compiler rejects a
 # program with something without support, but in the Standard Library that only ends the test
 # that runs it. So the tests are inside a library made of links, where each file has a module
-# that gives its tests. `make -j8` runs several files at once.
+# that gives its tests. Almost all the time goes to compiling, so a program has up to GROUP_SIZE
+# files of an area, but each test runs in its own process, which only loads the file of the test.
+# `make -j8` makes several programs at once.
 SUITES = target/native/conformance
+GROUP_SIZE = 12
 SUITE_FILES = $(shell cd "$(CONFORMANCE)" && { cut -f 1 manifest.tsv; \
 	cut -f 1 actor/manifest.tsv | sed 's|^|actor/|'; cut -f 1 group/manifest.tsv | sed 's|^|group/|'; \
 	cut -f 1 process/manifest.tsv | sed 's|^|process/|'; } | \
@@ -375,50 +378,63 @@ test-conformance-native: $(COMPILED_COMPILER)
 	@mkdir -p $(SUITES)/library/suites
 	@ln -sfn "$(abspath $(LIBRARY))"/* $(SUITES)/library
 	@ln -sfn "$(abspath $(CONFORMANCE))" $(SUITES)/library/conformance
-	@$(MAKE) -s test-conformance-native-files SUITE_NAMES="$(subst /,+,$(basename $(SUITE_FILES)))"
+	@printf '%s\n' $(subst /,+,$(basename $(SUITE_FILES))) | awk -F + '{ \
+		print ($$1 == "process" ? $$0 : $$1 "+" int(count[$$1]++ / $(GROUP_SIZE))) "\t" $$0 }' > $(SUITES)/groups.tsv
+	@$(MAKE) -s test-conformance-native-groups SUITE_GROUPS="$$(cut -f 1 $(SUITES)/groups.tsv | sort -u | tr '\n' ' ')"
 
-test-conformance-native-files: $(addprefix test-conformance-native-file-,$(SUITE_NAMES))
+test-conformance-native-groups: $(addprefix test-conformance-native-group-,$(SUITE_GROUPS))
 	@awk -F '\t' '{ count[$$1]++ } $$1 == "different" || $$1 == "not loaded" { print $$1 ": " $$2 ": " $$3 } \
 		END { printf "passed %d, without support %d, different %d, files that do not load %d\n", \
 		count["passed"], count["unsupported"], count["different"], count["not loaded"] }' \
-		$(patsubst %,$(SUITES)/%/results,$(SUITE_NAMES))
+		$(patsubst %,$(SUITES)/%/results,$(SUITE_GROUPS))
 
-# The program of a file. The tests of `process` run in an Actor, inside a function that gives
-# them their Processes.
+# The program of a group, which has the line of `Native.protos` with `SUITE` once for each file.
+# The tests of `process` run in an Actor, inside a function that gives them their Processes.
 define conformance_program
-	@mkdir -p $(SUITES)/$(1) $(SUITES)/library/suites/$(1)
-	@echo 'this.tests: import("../../conformance/$(subst +,/,$(1)).protos").tests' > $(SUITES)/library/suites/$(1)/module.protos
-	@sed 's|suites/SUITE|suites/$(1)|' tests/conformance/Native.protos > $(SUITES)/$(1)/Main.protos
+	@while IFS= read -r suite; do mkdir -p $(SUITES)/library/suites/$$suite && \
+		echo "this.tests: import(\"../../conformance/$$(echo $$suite | tr + /).protos\").tests" \
+			> $(SUITES)/library/suites/$$suite/module.protos; done < $(SUITES)/$(1)/suites
+	@awk 'NR == FNR { suites[++count] = $$0; next } \
+		/suites\/SUITE/ { for(i = 1; i <= count; i++) { line = $$0; sub(/SUITE/, suites[i], line); \
+			print line (i < count ? "," : "") } next } { print }' \
+		$(SUITES)/$(1)/suites tests/conformance/Native.protos > $(SUITES)/$(1)/Main.protos
 endef
 
 define process_program
-	@mkdir -p $(SUITES)/$(1)
 	@cp tests/conformance/Process.protos $(SUITES)/$(1)/Main.protos
 	@cp tests/conformance/ProcessRunner.protos $(SUITES)/$(1)/Runner.protos
 	@{ echo 'testsOf: (process, otherProcess, emptyProcess) => {'; 		cat "$(CONFORMANCE)/$(subst +,/,$(1)).protos"; printf 'tests\n}\n'; } > $(SUITES)/$(1)/Cases.protos
 endef
 
-# A file, with `+` in place of `/`. Each line of `results` has what happened, the test, and
-# the last line that it printed.
-test-conformance-native-file-%:
+# A group of files, with `+` in place of `/` in their names. Each line of `results` has what
+# happened, the test, and the last line that it printed. The program receives the number of the
+# file, except that of `process`, which has only one, and the number of the test.
+test-conformance-native-group-%:
+	@mkdir -p $(SUITES)/$*
+	@awk -F '\t' '$$1 == "$*" { print $$2 }' $(SUITES)/groups.tsv > $(SUITES)/$*/suites
 	$(if $(filter process+%,$*),$(call process_program,$*),$(call conformance_program,$*))
 	@cd $(SUITES)/$* && if { ../../NativeMain "$(abspath src/native)" Main.protos Main.ll ../library \
 		../library/conformance/$(firstword $(subst +, ,$*))/modules && \
 		$(call versioned,Main.ll) | opt -S -passes='default<O2>' - -o Main.opt.ll && \
 		llc -O2 -relocation-model=pic -filetype=obj Main.opt.ll -o Main.o && $(call link,Main) && \
 		rm Main.ll Main.opt.ll Main.o && \
-		$(if $(filter process+%,$*),mv Main Process && cp $(abspath tests/conformance/Process.sh) Main &&) \
-		timeout 10 ./Main > names; } > log 2>&1; then \
-		number=0; while IFS= read -r name; do \
-			printed=$$(timeout 10 ./Main $$number 2>&1 < /dev/null | tail -n 1); \
-			case "$$printed" in \
-				passed) result=passed ;; \
-				*"not supported yet") result=unsupported ;; \
-				*) result=different ;; \
-			esac; \
-			printf '%s\t%s\t%s\n' "$$result" "$*: $$name" "$$printed"; number=$$((number + 1)); \
-		done < names > results; \
-	else printf 'not loaded\t%s\t%s\n' '$*' "$$(tail -n 1 log)" > results; fi
+		$(if $(filter process+%,$*),mv Main Process && cp $(abspath tests/conformance/Process.sh) Main,true); } > log 2>&1; then \
+		file=0; while IFS= read -r suite; do \
+			selected=$(if $(filter process+%,$*),,$$file); file=$$((file + 1)); \
+			if ! timeout 10 ./Main $$selected > names 2> log < /dev/null; then \
+				printf 'not loaded\t%s\t%s\n' "$$suite" "$$(tail -n 1 log)"; continue; fi; \
+			number=0; while IFS= read -r name; do \
+				printed=$$(timeout 10 ./Main $$selected $$number 2>&1 < /dev/null | tail -n 1); \
+				case "$$printed" in \
+					passed) result=passed ;; \
+					*"not supported yet") result=unsupported ;; \
+					*) result=different ;; \
+				esac; \
+				printf '%s\t%s\t%s\n' "$$result" "$$suite: $$name" "$$printed"; number=$$((number + 1)); \
+			done < names; \
+		done < suites > results; \
+	else while IFS= read -r suite; do printf 'not loaded\t%s\t%s\n' "$$suite" "$$(tail -n 1 log)"; \
+		done < suites > results; fi
 
 benchmark:
 	$(PROTOS) run benchmarks
