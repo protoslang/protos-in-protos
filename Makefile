@@ -99,9 +99,10 @@ test:
 test-native: $(COMPILED_COMPILER)
 	@$(MAKE) -s test-native-parts NATIVE_COMPILER=$(COMPILED_COMPILER)
 
-test-native-parts: test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package
+test-native-parts: test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package
 	@echo "ALL NATIVE TESTS PASSED"
 
+# What the compiler rejects, which `make test` runs too, so `make test-native` does not.
 test-native-rejected:
 	@$(PROTOS) test --project . --fixtures src/native --file tests/native/Rejected.protos
 

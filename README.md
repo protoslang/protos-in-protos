@@ -383,7 +383,8 @@ must end with an Error, use little memory, also with Tasks that wait, use the st
 streams, run in two domains of the same process, or run in several threads, also with only one
 processor. `make test-native-package`, which it includes, does the same as the first with a
 [package](tests/native/package). When all pass, its last line is
-`ALL NATIVE TESTS PASSED`. `make test-native-library LIBRARY=...` does the same with the
+`ALL NATIVE TESTS PASSED`. What the compiler rejects is in `make test`, or alone in
+`make test-native-rejected`. `make test-native-library LIBRARY=...` does the same with the
 Standard Library, and with programs that use files, and `make test-native-foreign`, which it
 includes, with a [C library](tests/native/Foreign.c). `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
