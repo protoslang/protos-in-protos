@@ -1,5 +1,5 @@
 ---
-name: Explore
+name: EXPLORER
 description: Read-only exploration. Use for ordinary searches of code, documentation and logs, for locating equivalent implementations in other languages or repositories, and for gathering evidence with verifiable references.
 model: haiku
 tools: Read, Grep, Glob
