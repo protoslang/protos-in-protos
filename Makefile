@@ -137,10 +137,32 @@ test-native-private-name-%:
 	@cmp target/native/private-$*.direct target/native/private-$*.compiled
 	@echo "passed: private names $*"
 
-# Each line of the file has the message of an Error and the program that it must end.
+# Each line of the file has the message of an Error and the program that it must end. Compiling
+# takes almost all the time, so they are modules of one program, which only loads the one with
+# the number that it receives. Those that use a name that only the program has are in it, and
+# those that start by declaring one of these names again need their own program.
 ERRORS = tests/native/Errors.txt
+ERROR_FILES = target/native/errors
+PROGRAM_NAMES = process|print|hostPaths|filesystem|clock|entropy|timing|execution
+DECLARES_NAME = ^[(]?($(PROGRAM_NAMES))[:,]
+ALONE_ERRORS = $(shell cut -d '|' -f 2- $(ERRORS) | grep -nE '$(DECLARES_NAME)' | cut -d : -f 1)
+GROUPED_ERRORS = $(filter-out $(ALONE_ERRORS),$(shell seq $$(wc -l < $(ERRORS))))
 
-test-native-errors: $(addprefix test-native-error-,$(shell seq $$(wc -l < $(ERRORS))))
+test-native-errors: $(addprefix test-native-error-,$(ALONE_ERRORS))
+	@mkdir -p $(ERROR_FILES)
+	@awk -v files=$(ERROR_FILES) '{ bar = index($$0, "|"); program = substr($$0, bar + 1); \
+		name = files "/" NR; print "Error: " substr($$0, 1, bar - 1) > (name ".expected"); close(name ".expected"); \
+		print program > (name ".protos"); close(name ".protos"); \
+		print "if(process.args()[0] == \"" NR "\") {"; \
+		print (program ~ /$(PROGRAM_NAMES)/ ? program : "import(\"./" NR ".protos\")"); print "}" }' \
+		$(ERRORS) > $(ERROR_FILES)/Errors.protos
+	@$(MAKE) -s native PROGRAM=$(ERROR_FILES)/Errors.protos LIBRARY=
+	@failed=0; for number in $(GROUPED_ERRORS); do \
+		if ! target/native/Errors $$number 2> $(ERROR_FILES)/$$number.message && \
+			cmp $(ERROR_FILES)/$$number.expected $(ERROR_FILES)/$$number.message; \
+		then echo "passed: line $$number of $(ERRORS)"; \
+		else echo "FAILED: line $$number of $(ERRORS)"; failed=1; fi; \
+	done; exit $$failed
 
 test-native-error-%:
 	@mkdir -p target/native
