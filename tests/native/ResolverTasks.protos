@@ -1,0 +1,76 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `clock` and `timing`. It prints no time, because each run has others.
+//! How many lookups run and wait, also with names of other scripts, which are looked for in a domain
+//! that nobody has. Without an answer of the network, they can end in two ways.
+
+Resolvers: import("std:network/resolvers")
+
+outcome: (future) => Error.handle(() => { future.value(); "right" }, (error) => {
+    if(error.parent() === Cancelled) {
+        "cancelled"
+    } else {
+        if(error.parent() === IOLifecycleError) { "lifecycle" } else { error.kind }
+    }
+})
+started: (count) => {
+    futures: []
+    for(index, 0, count) { futures = [...futures, resolver.lookupAddresses("localhost")] }
+    futures
+}
+count: (futures, wanted) => {
+    total: 0
+    for(future in futures) { if(outcome(future) == wanted) { total = total + 1 } }
+    total
+}
+
+// 4 run and 64 wait, and the next two do not fit.
+first: started(70)
+print(count(first, "right"))
+print(count([first[68], first[69]], "limit"))
+
+// A cancelled one that waits frees its place.
+second: started(68)
+second[10].cancel()
+extra: resolver.lookupAddresses("localhost")
+full: resolver.lookupAddresses("localhost")
+print(outcome(second[10]))
+print(outcome(full))
+print(outcome(extra))
+print(count(second, "right"))
+
+// Another Task runs while one looks.
+turns: 0
+done: false
+looking: resolver.lookupAddresses("localhost").then((found) => { done = true })
+while(!done) {
+    (() => null).future().value()
+    turns = turns + 1
+}
+print(turns > 0)
+
+// Valid labels: German, Greek with its final letter, Hebrew, Arabic, Hindi with a joiner, Chinese, and
+// Japanese with its dot.
+isUnanswered: (kind) => (kind == "noAddress") || (kind == "unavailable")
+for(label in ["xn--mnchen-3ya", "xn--hxajbheg2az3al", "xn--4dbrk0ce", "xn--mgbh0fb", "xn--11b6iy14e", "xn--fiqs8s",
+    "xn--eckwd4c7cu47r2wf"]) {
+    print(isUnanswered(outcome(resolver.lookupAddresses(label + ".invalid"))))
+}
+
+// Closing ends those that run and those that wait.
+last: started(10)
+resolver.close().value()
+print(count(last, "lifecycle"))

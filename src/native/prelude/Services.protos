@@ -1,0 +1,59 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The standard streams of the process, and the readers and writers of text and Bytes. This is a
+//! What the modules of HTTP receive. This is a part of the prelude, which `Errors.protos` describes,
+//! but only in the programs that import one of them.
+
+// Whether a value finds a Closure for a name, also in `Object`.
+provides: (value, name) => {
+    number: findName(name)
+    owner: value
+    while((owner !== null) && !Runtime.holds(owner, number)) { owner = Runtime.parent(owner) }
+    (owner !== null) && Runtime.isClosure(Runtime.stored(owner, number))
+}
+httpFacility: {
+    failed: terminalFutures.failed
+    resolved: terminalFutures.resolved
+    provides: (value, name) => {
+        requireCount(Runtime.count() == 2)
+        Runtime.require(Runtime.isString(name), "a String was expected")
+        provides(value, name)
+    }
+    closable: (value) => {
+        requireCount(Runtime.count() == 1)
+        answers(value, "close")
+    }
+    ordinaryObject: objectRecognition.ordinaryObject
+    isBytes: (value) => {
+        requireCount(Runtime.count() == 1)
+        Runtime.isBytes(value)
+    }
+    // A Task of the current one, whose body runs also when it is cancelled before it starts.
+    startService: (body) => {
+        requireCount(Runtime.count() == 1)
+        Runtime.require(Runtime.isClosure(body), "a Closure was expected")
+        task: newTask(body, Runtime.task())
+        task.isService = true
+        launch(task)
+    }
+    // Leaves the Task when its cancellation was requested.
+    enterService: () => {
+        requireCount(Runtime.count() == 0)
+        observe()
+        null
+    }
+}
+Runtime.share(httpFacility)

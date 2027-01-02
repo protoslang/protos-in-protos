@@ -1,0 +1,314 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `clock` and `timing`. It prints no time, because each run has others.
+//! TCP with itself: parts of reads and writes, the end of each direction, closing, `abort`,
+//! cancellations, failures, many connections, and Actors that accept.
+
+Accepting: import("./modules/Accepting.protos")
+IpAddress: import("std:network/ip_addresses").IpAddress
+IpEndpoint: import("std:network/ip_endpoints").IpEndpoint
+
+loopback: IpAddress(4, 2130706433)
+// The name of how a Future ends, or its value.
+kinds: [IOLifecycleError, InvalidIOArgument, IOCapacityExhausted, IOError, Cancelled, Error]
+names: ["lifecycle", "argument", "capacity", "io", "cancelled", "error"]
+outcomeOf: (action) => Error.handle(action, (error) => {
+    found: "WRONG"
+    for(index, 0, kinds.size()) { if(error.parent() === kinds[index]) { found = names[index] } }
+    found
+})
+outcome: (future) => outcomeOf(() => future.value())
+octets: (size, value) => {
+    bytes: Encoding.UTF8.encode("")
+    for(index, 0, size) { bytes.add(if(value < 0) { index.mod(251) } else { value }) }
+    bytes
+}
+text: (bytes) => Encoding.UTF8.decode(bytes)
+
+listener: network.listenTcp(ipVersion: 4, address: loopback, port: null).value()
+port: listener.localPort()
+connect: () => network.connectTcp(IpEndpoint(loopback, port))
+pair: () => {
+    accepted: listener.accept()
+    client: connect().value()
+    ({ client: client; server: accepted.value() })
+}
+
+// Endpoints.
+both: pair()
+print(both.client.remoteEndpoint() == IpEndpoint(loopback, port))
+print(both.client.localEndpoint() == both.server.remoteEndpoint())
+print(both.server.localEndpoint() == both.client.remoteEndpoint())
+
+// A read takes what there is, up to its limit, and waits for something. Reads and writes keep
+// their order.
+early: both.server.read(4)
+late: both.server.read(100)
+print(both.client.write(Encoding.UTF8.encode("one two")).value() === both.client)
+print(text(early.value()) + "|" + text(late.value()))
+print(both.client.write(Encoding.UTF8.encode("")).value() === both.client)
+
+// The writer waits until the reader takes what does not fit, and nothing is lost.
+size: 900000
+writing: both.client.write(octets(size, -1))
+received: 0
+isRight: true
+while(received < size) {
+    piece: both.server.read(50000).value()
+    for(index, 0, piece.size(), 997) {
+        if(piece[index] != (received + index).mod(251)) { isRight = false }
+    }
+    received = received + piece.size()
+}
+print(writing.value() === both.client)
+print(isRight && (received == size))
+
+// One direction ends, and the other one goes on.
+ending: both.client.shutdownWrite()
+print(ending.value() === both.client)
+print(both.client.shutdownWrite() !== ending)
+print(outcome(both.client.write(octets(1, 7))))
+print(both.server.read(1).value())
+both.server.write(octets(3, 65)).value()
+print(text(both.client.read(10).value()))
+waiting: both.client.read(1)
+print(both.client.shutdownRead().value() === both.client)
+print(waiting.value())
+print(both.client.read(1).value())
+print(both.client.read(0).value())
+
+// Closing.
+print(both.client.close().value() === both.client)
+print(both.client.close().value() === both.client)
+print(outcome(both.client.read(0)))
+print(outcome(both.client.write(1)))
+print(outcome(both.client.shutdownRead()))
+print(outcome(both.client.shutdownWrite()))
+print(both.client.localEndpoint() == both.server.remoteEndpoint())
+unread: both.server.read(1)
+both.server.close().value()
+print((outcome(unread) == "lifecycle") || (outcome(unread) === null))
+
+// Wrong arguments and receivers.
+both = pair()
+for(wrong in [0, -1, "1", null, 1.5]) { print(outcome(both.client.read(wrong))) }
+for(wrong in ["text", null, [1]]) { print(outcome(both.client.write(wrong))) }
+print(outcomeOf(() => both.client.read()))
+print(outcomeOf(() => both.client.close(1)))
+print(outcomeOf(() => (both.client {}).read(1)))
+print(outcomeOf(() => both.client.parent().abort()))
+print(outcome(network.listenTcp(ipVersion: 5, address: null, port: null)))
+print(outcome(network.listenTcp(ipVersion: 6, address: loopback, port: null)))
+print(outcome(network.listenTcp(ipVersion: 4, address: loopback, port: 0)))
+print(outcome(network.listenTcp(ipVersion: 4, address: loopback)))
+print(outcome(network.listenTcp(4, null)))
+print(outcomeOf(() => network.listenTcp(ipVersion: 4, address: null, other: null)))
+print(outcomeOf(() => (network {}).listenTcp(4, null, null)))
+print(outcomeOf(() => (network {}).connectTcp(IpEndpoint(loopback, port))))
+print(outcome(network.connectTcp("localhost")))
+print(outcome(network.connectTcp()))
+
+// The writes that wait have a limit.
+print(outcome(both.client.write(octets(1048577, 1))))
+
+// Writes until one has to wait for the reader, and answers its Future. It can have
+// written a part already, or nothing. `filled` is how many octets all the writes have.
+pause: () => timing.atNanoseconds(timing.monotonicNanoseconds() + 50000000).value()
+isPending: (future) => {
+    waits: true
+    (() => {
+        outcome(future)
+        waits = false
+    }).future()
+    pause()
+    waits
+}
+filled: 0
+fill: () => {
+    write: () => {
+        filled = filled + 1000000
+        both.client.write(octets(1000000, 2))
+    }
+    last: write()
+    while(!isPending(last)) { last = write() }
+    last
+}
+// `abort` does not wait for the reader. A write with effects fails, and so does the end that waits for
+// it. One without them is as if it had not begun.
+hasFailed: (future) => {
+    kind: outcome(future)
+    (kind == "io") || (kind == "lifecycle")
+}
+stuck: fill()
+print(outcome(both.client.write(octets(100000, 3))))
+end: both.client.shutdownWrite()
+read: both.client.read(1)
+first: both.client.abort()
+second: both.client.abort()
+print(first !== second)
+print((first.value() === both.client) && (second.value() === both.client))
+print(both.client.close().value() === both.client)
+print(hasFailed(stuck))
+print(outcome(end))
+print(outcome(read))
+print(outcome(both.client.read(1)))
+print(outcome(both.client.write(octets(1, 1))))
+both.server.close().value()
+
+// A connection closes after the write that has effects, and `abort` does not let it wait.
+both = pair()
+stuck = fill()
+closing: both.client.close()
+pause()
+both.client.abort().value()
+print(closing.value() === both.client)
+print(hasFailed(stuck))
+both.server.close().value()
+both = pair()
+filled = 0
+stuck = fill()
+closing = both.client.close()
+received = 0
+piece: both.server.read(65536).value()
+while(piece !== null) {
+    received = received + piece.size()
+    piece = both.server.read(65536).value()
+}
+// Without effects, the last write is not there.
+kind: outcome(stuck)
+print(if(kind === both.client) { received == filled } else { (kind == "lifecycle") && (received == (filled - 1000000)) })
+print(closing.value() === both.client)
+both.server.close().value()
+
+// Cancellations: a read takes nothing, and a connection that nothing receives closes.
+both = pair()
+cancelled: both.server.read(5)
+cancelled.cancel()
+print(outcome(cancelled))
+both.client.write(Encoding.UTF8.encode("kept")).value()
+print(text(both.server.read(5).value()))
+pending: listener.accept()
+pending.cancel()
+print(outcome(pending))
+dropped: connect()
+dropped.cancel()
+print(outcome(dropped))
+both.client.close().value()
+both.server.close().value()
+
+// Another port, where nothing listens.
+closed: network.listenTcp(4, loopback, null).value()
+closedPort: closed.localPort()
+print(outcomeOf(() => { network.listenTcp(4, loopback, closedPort).value(); "WRONG" }))
+unaccepted: closed.accept()
+print(closed.close().value() === closed)
+print(closed.close().value() === closed)
+print(outcome(unaccepted))
+print(outcome(closed.accept()))
+print(outcomeOf(() => closed.acceptCapability()))
+print(closed.localPort() == closedPort)
+print(outcomeOf(() => { network.connectTcp(IpEndpoint(loopback, closedPort)).value(); "WRONG" }))
+
+// IPv6.
+newer: network.listenTcp(ipVersion: 6, address: IpAddress(6, 1), port: null).value()
+arriving: newer.accept()
+sixth: network.connectTcp(IpEndpoint(IpAddress(6, 1), newer.localPort())).value()
+print(arriving.value().localEndpoint().address == IpAddress(6, 1))
+sixth.close().value()
+newer.close().value()
+
+// The listener of the lines above can still have the connection that was cancelled.
+listener.close().value()
+listener = network.listenTcp(4, loopback, null).value()
+port = listener.localPort()
+
+// Many connections at once.
+count: 200
+servers: []
+clients: []
+for(index, 0, count) { servers = [...servers, (() => listener.accept().value()).future()] }
+for(index, 0, count) { clients = [...clients, connect()] }
+for(index, 0, count) { clients[index] = clients[index].value() }
+echoes: []
+for(server in servers) {
+    echoes = [...echoes, (() => {
+        connection: server.value()
+        piece: connection.read(100).value()
+        connection.write(piece).value()
+        connection.close().value()
+    }).future()]
+}
+answers: []
+for(index, 0, count) {
+    client: clients[index]
+    client.write(octets(1, index)).value()
+    answers = [...answers, client.read(1)]
+}
+total: 0
+for(index, 0, count) { if(answers[index].value()[0] == index) { total = total + 1 } }
+print(total)
+for(client in clients) { client.close().value() }
+
+// Actors accept too, each one in its own place, with nothing else of the network.
+print(Accepting.hasGrants())
+acceptor: listener.acceptCapability()
+workers: []
+for(index, 0, 4) { workers = [...workers, Actor.spawn("./modules/Accepting.protos", "server", acceptor)] }
+print(workers[0].request("grants").value())
+served: []
+for(worker in workers) { served = [...served, worker.request("serve", 5)] }
+exchange: (index) => {
+    connection: connect().value()
+    right: true
+    for(turn, 0, 3) {
+        connection.write(octets(10, index)).value()
+        left: 10
+        while(left > 0) {
+            piece: connection.read(left).value()
+            if(piece[0] != (index + 1)) { right = false }
+            left = left - piece.size()
+        }
+    }
+    connection.shutdownWrite().value()
+    print(connection.read(1).value() === null && right)
+}
+exchanges: []
+for(index, 0, 20) { exchanges = [...exchanges, (() => exchange(index)).future()] }
+for(one in exchanges) { one.value() }
+for(one in served) { print(one.value()) }
+
+// What an Actor that ends waits for does not take the next connection, and closing the listener ends
+// what the others wait for.
+print(workers[0].request("waitForOne").value())
+ended: workers[0].termination()
+workers[0].stop()
+ended.value()
+last: workers[1].request("serve", 1)
+exchange(1)
+print(last.value())
+unended: workers[2].request("outcomeOfAccept")
+pause()
+listener.close().value()
+print(unended.value())
+print(workers[3].request("outcomeOfAccept").value())
+
+// Nothing else of the network crosses.
+both = null
+for(live in [network, resolver, listener, clients[0]]) {
+    print(Error.handle(() => { workers[1].send("waitForOne", live); "WRONG" }, (error) => error.parent() === NonTransferableValue))
+}
+print(Error.handle(() => { workers[1].send("waitForOne", acceptor); "WRONG" }, (error) => error.parent() === NonTransferableValue))
+print(Error.handle(() => { ((given) => given).parallel(acceptor).value(); "WRONG" }, (error) => error.parent() === NonParallelValue))

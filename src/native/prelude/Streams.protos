@@ -49,7 +49,7 @@ streams: [null, null, null]
 standardStreams: {}
 Runtime.share(standardStreams)
 // The other records with a number, an event and operations that the first carrier waits for. Only
-// `Executions.protos` has them.
+// some optional files have them.
 watched: []
 unwatch: (record) => {
     count: 0
@@ -151,18 +151,17 @@ streamOf: (value) => {
     stream
 }
 beginOperation: (stream, work) => {
-    future: askFirst((state) => {
+    begin: (state) => {
         if(stream.isClosed) {
             reject(state, IOLifecycleError {})
         } else {
             enqueue(stream.operations, newOperation(state, work))
             operate(stream)
         }
-    })
-    if(stream.isOfChild) { keepOperation(stateOf(future)) }
-    future
+    }
+    if(stream.isOfChild) { askAndKeep(begin) } else { askFirst(begin) }
 }
-// An Actor that stops cancels what it asked of a child and has no effects.
+// An Actor that stops cancels what it asked of a child or a connection and has no effects.
 keepOperation: (state) => {
     if((keepRequest !== null) && state.isPending) {
         if(state.task === null) {
@@ -174,6 +173,11 @@ keepOperation: (state) => {
         }
         keepRequest(state)
     }
+}
+askAndKeep: (perform) => {
+    future: askFirst(perform)
+    keepOperation(stateOf(future))
+    future
 }
 // Runs `perform` in the first carrier, with the state of the Future that this answers.
 askFirst: (perform) => {
@@ -211,35 +215,36 @@ sendToFirst: (perform) => {
     sendJob(programPlace, () => perform(remote))
     newFuture(state)
 }
-// An end of the pipe of a child does not take another number of arguments.
-requireOne: (stream, count) => {
-    Runtime.require(!stream.isOfChild || (count == 1), "the number of arguments is wrong")
+// The state ends as `source` does, now or when it ends.
+copyWhenEnded: (state, source) => {
+    if(source.isPending) {
+        enqueue(source.waiters, () => copyOutcome(state, source))
+    } else {
+        copyOutcome(state, source)
+    }
 }
-readStream: (maximum) => {
-    stream: streamOf(this)
-    requireOne(stream, Runtime.count())
-    if((Runtime.count() != 1) || !Runtime.isInteger(maximum) || (maximum < 1)) { return failed(InvalidIOArgument) }
+
+// Whether the system asks to try later: `EAGAIN` and `EINTR`.
+isDelayed: (code) => (code == -11) || (code == -4)
+// What reads some octets from a stream, and what writes them all.
+readStep: (stream, maximum) => {
     size: if(maximum > 65536) { 65536 } else { maximum }
-    beginOperation(stream, (state) => {
+    (state) => {
         buffer: Runtime.blank(size)
         count: Runtime.read_file(stream.number, buffer, size)
         if(count < 0) {
-            reject(state, IOError {})
+            if(!isDelayed(count)) { reject(state, IOError {}) }
         } else {
             resolve(state, if(count == 0) { null } else { Runtime.wrap(buffer, count) })
         }
-    })
+    }
 }
 // A pipe that can receive something receives 4096 octets without waiting, and a file any number.
-writeStream: (source) => {
-    stream: streamOf(this)
-    requireOne(stream, Runtime.count())
-    if((Runtime.count() != 1) || !Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
-    written: this
-    size: Runtime.extent(source)
-    octets: Runtime.part(Runtime.buffer(source), 0, size, 0)
+// `written` is what the Future has at the end.
+writeStep: (stream, octets) => (written) => {
+    size: Runtime.octets(octets)
     position: 0
-    beginOperation(stream, (state) => {
+    (state) => {
         end: size
         if(!stream.isFile && (end > (position + 4096))) { end = position + 4096 }
         count: 0
@@ -249,7 +254,7 @@ writeStream: (source) => {
             count = Runtime.write_file(stream.number, octets, position, end)
         }
         if(count < 0) {
-            reject(state, IOError {})
+            if(!isDelayed(count)) { reject(state, IOError {}) }
         } else {
             position = position + count
             if(position == size) {
@@ -258,7 +263,26 @@ writeStream: (source) => {
                 if(position > 0) { state.task = committed }
             }
         }
-    })
+    }
+}
+// A copy of the octets of a Bytes, which the program can change later.
+copiedOctets: (source) => Runtime.part(Runtime.buffer(source), 0, Runtime.extent(source), 0)
+// An end of the pipe of a child does not take another number of arguments.
+requireOne: (stream, count) => {
+    Runtime.require(!stream.isOfChild || (count == 1), "the number of arguments is wrong")
+}
+readStream: (maximum) => {
+    stream: streamOf(this)
+    requireOne(stream, Runtime.count())
+    if((Runtime.count() != 1) || !Runtime.isInteger(maximum) || (maximum < 1)) { return failed(InvalidIOArgument) }
+    beginOperation(stream, readStep(stream, maximum))
+}
+writeStream: (source) => {
+    stream: streamOf(this)
+    requireOne(stream, Runtime.count())
+    if((Runtime.count() != 1) || !Runtime.isBytes(source)) { return failed(InvalidIOArgument) }
+    step: writeStep(stream, copiedOctets(source))
+    beginOperation(stream, step(this))
 }
 standardStream: (descriptor) => {
     Runtime.require(Runtime.element(available, descriptor), "the process does not have this stream")
@@ -381,6 +405,7 @@ newWrapper: (prototype, kind) => (...given) => {
     record.object = Runtime.attach(prototype {}, record)
     record.object
 }
+requireCount: (isRight) => { Runtime.require(isRight, "the number of arguments is wrong") }
 requireArgument: (isRight) => { if(!isRight) { signal(InvalidIOArgument {}) } }
 requireFactory: (isPrototype, isRight) => {
     Runtime.support(isPrototype, "a factory derived from a reader or writer is not supported yet")

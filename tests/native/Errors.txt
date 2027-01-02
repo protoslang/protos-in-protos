@@ -219,7 +219,7 @@ the slot already exists|f: (a: (b: 1), b) => a; f()
 a frozen object cannot change|Range = 7
 import as a value is not supported yet|a: import; a("x")
 import as a value is not supported yet|a: import; a.resolve("x")
-this operation of files is not supported yet|Network.listenTcp()
+a Network was expected|Network.listenTcp()
 the slot already exists|clock: 1
 the slot already exists|entropy: 1
 an Entropy was expected|(entropy {}).bytes(1)

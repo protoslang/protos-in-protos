@@ -17,45 +17,6 @@
 //! `std:regex/regex` receives, with the data of `UnicodeTables.protos`. It is only in the programs
 //! that import that module.
 
-// Reads the words of a line, which spaces separate. Each one is a hexadecimal number, with what
-// `prefix` octets say before it.
-newWords: (line, prefix) => ({ text: line; position: 0; size: prefix; number: 0 })
-// Goes to the next word and reads its number. Answers whether there is one.
-nextWord: (words) => {
-    end: Runtime.octets(words.text)
-    if(words.position >= end) { ^false }
-    position: words.position + words.size
-    number: 0
-    octet: 0
-    while((position < end) && (octet != 32)) {
-        octet = Runtime.octet(words.text, position)
-        if(octet != 32) { number = number * 16 + (if(octet < 65) { octet - 48 } else { octet - 55 }) }
-        position = position + 1
-    }
-    words.number = number
-    words.position = position
-    true
-}
-
-// An Array with place for the ranges of some lines, where each end takes one octet or more.
-newRanges: (lines) => {
-    size: 0
-    for(line in lines) { size = size + Runtime.octets(line) }
-    Runtime.newArray(size)
-}
-// Adds a range to some others that go before it, and joins it with the last one when they touch.
-addRange: (found, range) => {
-    size: Runtime.length(found)
-    first: Runtime.element(range, 0)
-    last: Runtime.element(range, 1)
-    if((size > 0) && (Runtime.element(found, size - 1) >= first - 1)) {
-        if(last > found[size - 1]) { found[size - 1] = last }
-    } else {
-        Runtime.append(found, first)
-        Runtime.append(found, last)
-    }
-}
-
 // The scalars whose category `accepts` wants, by the octets of its two letters. The surrogates,
 // which are the category Cs, are not scalars.
 categoryRanges: (accepts) => {
@@ -76,34 +37,6 @@ categoryRanges: (accepts) => {
     }
     if(isWanted) { addRange(found, [start, 1114111]) }
     Runtime.freeze([...found])
-}
-listedRanges: (lines) => {
-    found: newRanges(lines)
-    for(line in lines) {
-        words: newWords(line, 0)
-        while(nextWord(words)) {
-            first: words.number
-            nextWord(words)
-            addRange(found, [first, words.number])
-        }
-    }
-    Runtime.freeze([...found])
-}
-
-// Membership in ascending, disjoint inclusive scalar ranges.
-containsScalar: (ranges, scalar) => {
-    first: 0
-    end: Runtime.length(ranges).div(2)
-    while(first < end) {
-        middle: (first + end).div(2)
-        if(scalar < ranges[middle * 2]) {
-            end = middle
-        } else {
-            if(scalar <= ranges[middle * 2 + 1]) { ^true }
-            first = middle + 1
-        }
-    }
-    false
 }
 
 // Merge the original ranges with the scalars whose simple-folding class intersects them.

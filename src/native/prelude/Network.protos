@@ -93,3 +93,24 @@ ipEndpoint.hash: () => {
     this.address.hash() * 31 + this.port
 }
 Runtime.share(ipEndpoint)
+
+// ---- Addresses of the system
+
+zeroed: (size) => {
+    buffer: Runtime.blank(size)
+    for(index, 0, size) { Runtime.write(buffer, index, 0) }
+    buffer
+}
+// What an address of the system says.
+addressPlace: (buffer) => {
+    isOld: Runtime.octet(buffer, 0) == 2
+    total: 0
+    for(index, if(isOld) { 4 } else { 8 }, if(isOld) { 8 } else { 24 }) {
+        total = 256 * total + Runtime.octet(buffer, index)
+    }
+    ({
+        version: if(isOld) { 4 } else { 6 }
+        bits: total
+        port: 256 * Runtime.octet(buffer, 2) + Runtime.octet(buffer, 3)
+    })
+}

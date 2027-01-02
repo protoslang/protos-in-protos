@@ -1,0 +1,536 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The standard streams of the process, and the readers and writers of text and Bytes. This is a
+//! `network`, its TCP connections and its listeners. This is a part of the prelude, which
+//! `Errors.protos` describes, but only in the programs that can have it.
+//!
+//! Only the first carrier uses the sockets, so their records need no lock. The others send it their
+//! operations. Each object belongs to the domain that asked for it.
+
+// The kinds of the records.
+networks: { family: "network" }
+connections: { family: "tcp-connection" }
+listeners: { family: "tcp-listener" }
+acceptors: {}
+Runtime.share(networks)
+Runtime.share(connections)
+Runtime.share(listeners)
+Runtime.share(acceptors)
+Runtime.append(renewedKinds, acceptors)
+
+// ---- The system
+
+// The numbers of its calls.
+createSocket: 41
+connectSocket: 42
+shutSocket: 48
+bindSocket: 49
+listenSocket: 50
+nameSocket: 51
+setOption: 54
+getOption: 55
+acceptSocket: 288
+// `SOCK_CLOEXEC` and `SOCK_NONBLOCK`.
+socketFlags: 526336
+
+// A small number in 4 octets, as the system writes it.
+numberBuffer: (number) => {
+    buffer: zeroed(4)
+    Runtime.write(buffer, 0, number)
+    buffer
+}
+// An address and a port for the system. The port and the address go from their first octet.
+socketAddress: (version, bits) => (port) => {
+    isOld: version == 4
+    buffer: zeroed(if(isOld) { 16 } else { 28 })
+    Runtime.write(buffer, 0, if(isOld) { 2 } else { 10 })
+    Runtime.write(buffer, 2, port.div(256))
+    Runtime.write(buffer, 3, port % 256)
+    first: if(isOld) { 4 } else { 8 }
+    index: if(isOld) { 7 } else { 23 }
+    while(index >= first) {
+        Runtime.write(buffer, index, bits % 256)
+        bits = bits.div(256)
+        index = index - 1
+    }
+    buffer
+}
+localPlace: (number) => {
+    buffer: zeroed(28)
+    Runtime.system_call(nameSocket, number, buffer, numberBuffer(28), 0, 0)
+    addressPlace(buffer)
+}
+endpointOf: (place) => ipEndpoint.construct(ipAddress.construct(place.version, place.bits), place.port)
+newSocket: (version) => Runtime.system_call(createSocket, if(version == 4) { 2 } else { 10 }, socketFlags + 1, 0, 0, 0)
+// Turns on an option of a level, and answers whether it could.
+turnOn: (number, level) => (option) => {
+    Runtime.system_call(setOption, number, level, option, numberBuffer(1), 4) >= 0
+}
+
+// ---- Acquisition
+
+// Begins an operation that gives this domain a new connection or listener. `perform` runs in the first
+// carrier and ends its state with a record, whose object is created here. When nothing receives that
+// object any more, because the Future was cancelled or its Actor ended, the socket is closed.
+acquire: (perform) => {
+    place: Runtime.task().place
+    state: newState(null)
+    remote: newState(null)
+    cancelRemote: () => {
+        if(remote.isPending) {
+            abandon(remote)
+        } else {
+            if(remote.value !== null) { discardSocket(valueOf(remote)) }
+        }
+    }
+    state.task = {
+        isRequested: false
+        isIsolated: false
+        wake: () => {
+            if(state.isPending) {
+                abandon(state)
+                runAt(programPlace, cancelRemote)
+            }
+        }
+    }
+    receive: () => {
+        if(state.isPending) {
+            if(remote.error === null) {
+                resolve(state, objectFor(valueOf(remote)))
+            } else {
+                prototype: Runtime.parent(remote.error)
+                reject(state, prototype {})
+            }
+        }
+    }
+    enqueue(remote.waiters, () => { if(!remote.isCancelled) { runAt(place, receive) } })
+    runAt(programPlace, () => perform(remote))
+    keepOperation(state)
+    newFuture(state)
+}
+// The object of a new record, in this domain.
+objectFor: (record) => {
+    record.object = if(Runtime.parent(record) === connections) {
+        Runtime.attach(connectionProtocol {}, record)
+    } else {
+        Runtime.attach(listenerProtocol {}, record)
+    }
+    record.object
+}
+discardSocket: (record) => {
+    if(Runtime.parent(record) === connections) { closeConnection(record) } else { closeListener(record) }
+}
+
+// ---- Connections
+
+// One direction of a connection, which `Streams.protos` reads or writes. Its writes take any size.
+newDirection: (descriptor, interest) => ({
+    number: descriptor
+    event: interest
+    isFile: true
+    operations: newQueue()
+})
+// The record of an open socket:
+//
+//     input, output   its directions
+//     here, there     its two ends
+//     kept            how many octets have the writes that have not ended
+//     hasFailed       whether a write failed
+//     ending          the state of the end of the output, or null
+//     isDeaf          whether the input ended here
+//     closed          the state of its close, or null
+//     isAborted       whether `abort` closed it
+newConnection: (number, remotePlace) => {
+    usesStreams = true
+    connection: connections {
+        input: newDirection(number, 1)
+        output: newDirection(number, 4)
+        here: localPlace(number)
+        there: remotePlace
+        kept: 0
+        hasFailed: false
+        ending: null
+        isDeaf: false
+        closed: null
+        isAborted: false
+        object: null
+    }
+    watched = [...watched, connection.input, connection.output]
+    connection
+}
+connectionOf: (value) => {
+    connection: recordIn(value, connections)
+    Runtime.require(connection !== null, "a TcpConnection was expected")
+    connection
+}
+// Ends one direction of a socket, or answers false. One that has lost the other side, which is
+// `ENOTCONN`, has ended both.
+endDirection: (number, direction) => {
+    code: Runtime.system_call(shutSocket, number, direction, 0, 0, 0)
+    (code >= 0) || (code == -107)
+}
+// Does what waits for the writes that have not ended: the end of the output, and the close.
+settleOutput: (connection) => {
+    if(isBusy(connection.output)) { return null }
+    ending: connection.ending
+    if((ending !== null) && ending.isPending) {
+        if(connection.isAborted || connection.hasFailed || !endDirection(connection.output.number, 1)) {
+            reject(ending, IOError {})
+        } else {
+            resolve(ending, connection.object)
+        }
+    }
+    if((connection.closed !== null) && connection.closed.isPending) { releaseConnection(connection) }
+}
+releaseConnection: (connection) => {
+    number: connection.input.number
+    connection.input.number = -1
+    connection.output.number = -1
+    unwatch(connection.input)
+    unwatch(connection.output)
+    if(Runtime.close_file(number) < 0) {
+        reject(connection.closed, IOError {})
+    } else {
+        resolve(connection.closed, connection.object)
+    }
+}
+// Ends the operations of a direction that have no effects. A write that has some continues, unless the
+// connection is aborted.
+dropPending: (connection, direction) => {
+    waiting: direction.operations
+    direction.operations = newQueue()
+    operation: dequeue(waiting)
+    while(operation !== null) {
+        state: operation.state
+        if(state.isPending) {
+            if(state.task !== committed) {
+                reject(state, IOLifecycleError {})
+            } else {
+                if(connection.isAborted) { reject(state, IOError {}) } else { enqueue(direction.operations, operation) }
+            }
+        }
+        operation = dequeue(waiting)
+    }
+}
+// Closes a connection, and answers the state that ends when it has.
+closeConnection: (connection) => {
+    if((connection.closed === null) || connection.closed.isPending) {
+        dropPending(connection, connection.input)
+        dropPending(connection, connection.output)
+        if(connection.closed === null) { connection.closed = newState(committed) }
+        if(connection.closed.isPending) { settleOutput(connection) }
+    }
+    connection.closed
+}
+failBy: (state, prototype) => reject(state, prototype {})
+
+// Begins an operation unless the connection or the listener is closed.
+whileOpen: (record, perform) => (state) => {
+    if(record.closed === null) { perform(state) } else { failBy(state, IOLifecycleError) }
+}
+
+connectionProtocol: {}
+beginRead: (connection, maximum) => whileOpen(connection, (state) => {
+    if(connection.isDeaf) {
+        resolve(state, null)
+    } else {
+        if(Runtime.isInteger(maximum) && (maximum >= 1)) {
+            input: connection.input
+            enqueue(input.operations, newOperation(state, readStep(input, maximum)))
+            operate(input)
+        } else {
+            failBy(state, InvalidIOArgument)
+        }
+    }
+})
+connectionProtocol.read: (maximum) => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 1)
+    askAndKeep(beginRead(connection, maximum))
+}
+// How many octets the writes of a connection that have not ended can have.
+keptLimit: 1048576
+// Why a write of some octets cannot begin, or null. The size of what is not a Bytes is -1.
+refusalOf: (connection, size) => {
+    if((connection.closed !== null) || (connection.ending !== null)) { return IOLifecycleError }
+    if(size < 0) { return InvalidIOArgument }
+    if((connection.kept + size) > keptLimit) { IOCapacityExhausted } else { null }
+}
+endWrite: (connection, write) => {
+    connection.kept = connection.kept - write.size
+    error: write.state.error
+    if((error !== null) && (Runtime.parent(error) === IOError)) { connection.hasFailed = true }
+    settleOutput(connection)
+}
+connectionProtocol.write: (source) => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 1)
+    written: this
+    // Copying more than the limit has no use.
+    size: if(Runtime.isBytes(source)) { Runtime.extent(source) } else { -1 }
+    octets: if((size >= 0) && (size <= keptLimit)) { copiedOctets(source) } else { null }
+    askAndKeep((state) => {
+        refusal: refusalOf(connection, size)
+        if(refusal !== null) {
+            failBy(state, refusal)
+        } else {
+            if(size == 0) {
+                resolve(state, written)
+            } else {
+                connection.kept = connection.kept + size
+                enqueue(state.waiters, () => endWrite(connection, { state: state; size: size }))
+                step: writeStep(connection.output, octets)
+                enqueue(connection.output.operations, newOperation(state, step(written)))
+                operate(connection.output)
+            }
+        }
+    })
+}
+connectionProtocol.shutdownRead: () => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 0)
+    askFirst(whileOpen(connection, (state) => {
+        input: connection.input
+        if(!connection.isDeaf) {
+            connection.isDeaf = true
+            operation: dequeue(input.operations)
+            while(operation !== null) {
+                if(operation.state.isPending) { resolve(operation.state, null) }
+                operation = dequeue(input.operations)
+            }
+            endDirection(input.number, 0)
+        }
+        resolve(state, connection.object)
+    }))
+}
+connectionProtocol.shutdownWrite: () => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 0)
+    askFirst(whileOpen(connection, (state) => {
+        state.task = committed
+        if(connection.ending === null) {
+            connection.ending = newState(committed)
+            settleOutput(connection)
+        }
+        copyWhenEnded(state, connection.ending)
+    }))
+}
+connectionProtocol.close: () => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 0)
+    askFirst((state) => {
+        state.task = committed
+        copyWhenEnded(state, if(connection.closed === null) { closeConnection(connection) } else { connection.closed })
+    })
+}
+connectionProtocol.abort: () => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 0)
+    askFirst((state) => {
+        state.task = committed
+        connection.isAborted = true
+        copyWhenEnded(state, closeConnection(connection))
+    })
+}
+connectionProtocol.localEndpoint: () => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 0)
+    endpointOf(connection.here)
+}
+connectionProtocol.remoteEndpoint: () => {
+    connection: connectionOf(this)
+    requireCount(Runtime.count() == 0)
+    endpointOf(connection.there)
+}
+Runtime.share(connectionProtocol)
+
+// ---- Listeners
+
+// A listener is watched as a stream whose operations accept.
+closeListener: (listener) => {
+    if(listener.closed === null) {
+        listener.closed = newState(committed)
+        number: listener.number
+        listener.number = -1
+        unwatch(listener)
+        operation: dequeue(listener.operations)
+        while(operation !== null) {
+            if(operation.state.isPending) { failBy(operation.state, IOLifecycleError) }
+            operation = dequeue(listener.operations)
+        }
+        if(Runtime.close_file(number) < 0) {
+            reject(listener.closed, IOError {})
+        } else {
+            resolve(listener.closed, listener.object)
+        }
+    }
+    listener.closed
+}
+// Whether another connection can come later: also when one ended before this, which is `ECONNABORTED`
+// or `EPROTO`.
+canAcceptLater: (code) => isDelayed(code) || (code == -103) || (code == -71)
+acceptNext: (listener) => (state) => {
+    buffer: zeroed(28)
+    number: Runtime.system_call(acceptSocket, listener.number, buffer, numberBuffer(28), socketFlags, 0)
+    if(number >= 0) {
+        resolve(state, newConnection(number, addressPlace(buffer)))
+    } else {
+        if(!canAcceptLater(number)) { failBy(state, IOError) }
+    }
+}
+acceptFrom: (listener) => acquire(whileOpen(listener, (state) => {
+    enqueue(listener.operations, newOperation(state, acceptNext(listener)))
+    operate(listener)
+}))
+listenerOf: (value) => {
+    listener: recordIn(value, listeners)
+    Runtime.require(listener !== null, "a TcpListener was expected")
+    listener
+}
+
+listenerProtocol: {}
+listenerProtocol.accept: () => {
+    listener: listenerOf(this)
+    requireCount(Runtime.count() == 0)
+    acceptFrom(listener)
+}
+listenerProtocol.acceptCapability: () => {
+    listener: listenerOf(this)
+    requireCount(Runtime.count() == 0)
+    if(listener.closed !== null) { signal(IOLifecycleError {}) }
+    Runtime.attach(acceptorProtocol {}, acceptors { source: listener })
+}
+listenerProtocol.localPort: () => {
+    listener: listenerOf(this)
+    requireCount(Runtime.count() == 0)
+    listener.port
+}
+listenerProtocol.close: () => {
+    listener: listenerOf(this)
+    requireCount(Runtime.count() == 0)
+    askFirst((state) => {
+        state.task = committed
+        copyWhenEnded(state, closeListener(listener))
+    })
+}
+// It can cross to a new Actor, which gets another one for the same listener.
+acceptorProtocol: {}
+acceptorProtocol.accept: () => {
+    acceptor: recordIn(this, acceptors)
+    Runtime.require(acceptor !== null, "a TcpAcceptor was expected")
+    requireCount(Runtime.count() == 0)
+    acceptFrom(acceptor.source)
+}
+Runtime.share(listenerProtocol)
+Runtime.share(acceptorProtocol)
+
+// ---- The network
+
+requireNetwork: (value) => { Runtime.require(recordIn(value, networks) !== null, "a Network was expected") }
+
+// Listens in the address of a place, or answers false. The queue has 1024 connections that
+// nothing has accepted.
+listenAt: (number, place) => {
+    address: socketAddress(place.version, place.bits)
+    socket: turnOn(number, 1)
+    newer: turnOn(number, 41)
+    size: if(place.version == 4) { 16 } else { 28 }
+    // `SO_REUSEADDR`, and `IPV6_V6ONLY`, because an IPv6 listener has only those addresses.
+    socket(2) && ((place.version == 4) || newer(26)) &&
+        (Runtime.system_call(bindSocket, number, address(place.port), size, 0, 0) >= 0) &&
+        (Runtime.system_call(listenSocket, number, 1024, 0, 0, 0) >= 0)
+}
+openListener: (state, place) => {
+    descriptor: newSocket(place.version)
+    if(descriptor < 0) { return failBy(state, IOError) }
+    if(!listenAt(descriptor, place)) {
+        Runtime.close_file(descriptor)
+        return failBy(state, IOError)
+    }
+    usesStreams = true
+    here: localPlace(descriptor)
+    listener: listeners {
+        number: descriptor
+        event: 1
+        operations: newQueue()
+        port: here.port
+        closed: null
+        object: null
+    }
+    watched = [...watched, listener]
+    resolve(state, listener)
+}
+Network.listenTcp: () => {
+    values: Runtime.named("ipVersion", "address", "port")
+    requireNetwork(this)
+    isGiven: (Runtime.length(values) >= 3) && !Runtime.isLeft(Runtime.received(values, 0)) &&
+        !Runtime.isLeft(Runtime.received(values, 1)) && !Runtime.isLeft(Runtime.received(values, 2))
+    if(!isGiven) { return failed(InvalidIOArgument) }
+    version: Runtime.element(values, 0)
+    address: Runtime.element(values, 1)
+    port: Runtime.element(values, 2)
+    isRight: Runtime.isInteger(version) && ((version == 4) || (version == 6)) &&
+        ((address === null) || (isIpAddress(address) && (address.version == version))) &&
+        ((port === null) || isPort(port))
+    if(!isRight) { return failed(InvalidIOArgument) }
+    place: {
+        version: version
+        bits: if(address === null) { 0 } else { address.bits }
+        port: if(port === null) { 0 } else { port }
+    }
+    acquire((state) => openListener(state, place))
+}
+
+// What waits for the answer of the other side, or null when the system has not got it yet.
+beginConnection: (state, place) => {
+    descriptor: newSocket(place.version)
+    if(descriptor < 0) { return failBy(state, IOError) }
+    address: socketAddress(place.version, place.bits)
+    size: if(place.version == 4) { 16 } else { 28 }
+    code: Runtime.system_call(connectSocket, descriptor, address(place.port), size, 0, 0)
+    if(code >= 0) { return resolve(state, newConnection(descriptor, place)) }
+    // `EINPROGRESS`.
+    if(code != -115) {
+        Runtime.close_file(descriptor)
+        return failBy(state, IOError)
+    }
+    usesStreams = true
+    attempt: { number: descriptor; event: 4; operations: newQueue() }
+    // When nothing waits for it any more, its socket is closed.
+    enqueue(state.waiters, () => {
+        unwatch(attempt)
+        if(state.value === null) { Runtime.close_file(descriptor) }
+    })
+    enqueue(attempt.operations, newOperation(state, (ignored) => {
+        outcome: numberBuffer(0)
+        answer: Runtime.system_call(getOption, descriptor, 1, 4, outcome, numberBuffer(4))
+        if((answer < 0) || (numberAt(outcome, 0) != 0)) {
+            failBy(state, IOError)
+        } else {
+            resolve(state, newConnection(descriptor, place))
+        }
+    }))
+    watched = [...watched, attempt]
+}
+Network.connectTcp: (endpoint) => {
+    requireNetwork(this)
+    if((Runtime.count() != 1) || !isIpEndpoint(endpoint)) { return failed(InvalidIOArgument) }
+    address: endpoint.address
+    place: { version: address.version; bits: address.bits; port: endpoint.port }
+    acquire((state) => beginConnection(state, place))
+}
+Runtime.share(Network)
+network: Runtime.attach(Network {}, networks {})

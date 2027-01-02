@@ -244,6 +244,8 @@ compileWith: (owner, path, read, files) => {
     if(entry.isExposed) { grantFiles.each((name, file) => { needed[file] = true }) }
     // It is always the second one, where `Texts.protos` looks for it.
     if(Arrays.any(files, (file) => file == "Texts.protos")) { load("std", textsPath) }
+    // And this one is the next, where `Resolvers.protos` looks for it.
+    if(Arrays.any(files, (file) => file == "Resolvers.protos")) { load("native", "prelude/Hostnames.protos") }
     // The survey of a module adds those that it imports.
     index: first
     while(index < modules.size()) {
@@ -262,11 +264,9 @@ compileWith: (owner, path, read, files) => {
         needed["ForeignMemory.protos"] = true
         needed["Libraries.protos"] = true
     }
-    // What `Executions.protos` uses.
-    if(needed.containsKey("Executions.protos")) {
-        needed["Clocks.protos"] = true
-        needed["Filesystems.protos"] = true
-    }
+    usedFiles.each((file, used) => {
+        if(needed.containsKey(file)) { for(name in used) { needed[name] = true } }
+    })
     if((needed.size() > 0) && (files.size() == preludeFiles.size())) { return null }
     // A computed name can be that of `parallel`.
     projects = projects || escapesNaming
@@ -280,7 +280,7 @@ runtimeFiles: [
     "Numbers.ll", "System.ll"
 ]
 // The others, which are only in the programs with the file of the prelude of the same name.
-foreignFiles: ["ForeignMemory.ll", "Libraries.ll"]
+foreignFiles: ["ForeignMemory.ll", "Libraries.ll", "Sockets.ll", "Resolvers.ll"]
 preludeFiles: [
     "Errors.protos", "Matching.protos", "Objects.protos", "Numbers.protos", "NumberTexts.protos",
     "Collections.protos", "Carriers.protos", "Futures.protos", "Parallel.protos", "Unicode.protos",
@@ -291,10 +291,19 @@ preludeFiles: [
 // A program that names `Actor` needs the first one, and `grantFiles` has others.
 optionalFiles: [
     "Actors.protos", "Clocks.protos", "Entropy.protos", "Filesystems.protos", "Executions.protos",
-    "Derivations.protos", "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sealed.protos",
-    "Lifecycles.protos", "UnicodeTables.protos", "Regexes.protos", "Logging.protos", "Texts.protos",
+    "Derivations.protos", "SquareRoots.protos", "LinearAlgebra.protos", "Network.protos", "Sockets.protos",
+    "Sealed.protos", "Lifecycles.protos", "Services.protos", "UnicodeTables.protos", "ScalarRanges.protos",
+    "Regexes.protos", "LabelTables.protos", "Resolvers.protos", "Logging.protos", "Texts.protos",
     "LibraryNames.protos", "ForeignMemory.protos", "Libraries.protos"
 ]
+// Those that some of them use.
+usedFiles: %{
+    "Executions.protos": ["Clocks.protos", "Filesystems.protos"]
+    "Sockets.protos": ["Network.protos"]
+    "Services.protos": ["Sealed.protos", "Lifecycles.protos"]
+    "Resolvers.protos": ["Network.protos", "UnicodeTables.protos", "ScalarRanges.protos", "LabelTables.protos"]
+    "Regexes.protos": ["UnicodeTables.protos", "ScalarRanges.protos"]
+}
 // The module that writes the text of any value.
 textsPath: "text/internal/value_text/module.protos"
 // Those that a module of the Standard Library needs.
@@ -306,6 +315,13 @@ moduleFiles: %{
     "math/linear_algebra/module.protos": "LinearAlgebra.protos"
     "network/ip_addresses/module.protos": "Network.protos"
     "network/ip_endpoints/module.protos": "Network.protos"
+    "network/resolvers/module.protos": "Resolvers.protos"
+    "http/server/module.protos": "Services.protos"
+    "http/host/module.protos": "Services.protos"
+    "http/internal/host_worker/module.protos": "Services.protos"
+    "http/client/module.protos": "Services.protos"
+    "http/router/module.protos": "Services.protos"
+    "http/url_client/module.protos": "Services.protos"
     "text/style/module.protos": "Sealed.protos"
     "text/styled_text/module.protos": "Sealed.protos"
     "text/ansi/module.protos": "Sealed.protos"
@@ -333,6 +349,7 @@ facilities: %{
     "crypto/password/module.protos": %{ "_passwordArgon2Facility": "prelude/Passwords.protos" }
     "prelude/Passwords.protos": %{ "_derivations": "derivations" }
     "prelude/Modules.protos": %{ "_newReference": "newReference" }
+    "prelude/Hostnames.protos": %{ "_labelFacts": "labelFacts" }
     "text/module.protos": %{
         "_textRangeFacility": "textRanges"
         "_textFractionKernel": "fractionKernel"
@@ -346,6 +363,13 @@ facilities: %{
     "math/linear_algebra/module.protos": %{ "Vector": "vector"; "Matrix": "matrix" }
     "network/ip_addresses/module.protos": %{ "IpAddress": "ipAddress" }
     "network/ip_endpoints/module.protos": %{ "IpEndpoint": "ipEndpoint" }
+    "network/resolvers/module.protos": %{ "Resolver": "resolverProtocol"; "ResolutionError": "resolutionError" }
+    "http/server/module.protos": %{ "_httpAsyncFacility": "httpFacility" }
+    "http/host/module.protos": %{ "_httpAsyncFacility": "httpFacility" }
+    "http/internal/host_worker/module.protos": %{ "_httpAsyncFacility": "httpFacility" }
+    "http/client/module.protos": %{ "_httpAsyncFacility": "httpFacility" }
+    "http/router/module.protos": %{ "_httpAsyncFacility": "httpFacility" }
+    "http/url_client/module.protos": %{ "_httpAsyncFacility": "httpFacility" }
     "text/internal/value_text/module.protos": %{ "_valueTextKernel": "valueTextKernel" }
     "text/style/module.protos": %{ "_styleFacility": "styleFacility" }
     "text/styled_text/module.protos": %{ "_styledTextFacility": "styledTextFacility" }
@@ -379,13 +403,15 @@ facilityModules: %{ "prelude/Hmac.protos": true; "prelude/Passwords.protos": tru
 // The variables that the program finds, but not the files that it imports.
 granted: %{
     "process": "process"; "filesystem": "filesystem"; "hostPaths": "hostPaths"; "clock": "clock"
-    "timing": "timing"; "entropy": "entropy"; "execution": "execution"; "print": "printer"
+    "timing": "timing"; "entropy": "entropy"; "execution": "execution"; "network": "network"
+    "resolver": "resolver"; "print": "printer"
 }
 // The optional files of the prelude that have some of them.
 grantFiles: %{
     "clock": "Clocks.protos"; "timing": "Clocks.protos"; "entropy": "Entropy.protos"
     "filesystem": "Filesystems.protos"; "hostPaths": "Filesystems.protos"
-    "execution": "Executions.protos"
+    "execution": "Executions.protos"; "network": "Sockets.protos"
+    "resolver": "Resolvers.protos"
 }
 // Those that have a message that a file can send to what it receives with another name.
 messageFiles: %{
@@ -397,6 +423,10 @@ messageFiles: %{
     "truncate": "Filesystems.protos"
     // Not `start`, which many objects have: what gives the grant to a file names `execution`.
     "startGroup": "Executions.protos"
+    "listenTcp": "Sockets.protos"; "connectTcp": "Sockets.protos"; "acceptCapability": "Sockets.protos"
+    "localPort": "Sockets.protos"; "localEndpoint": "Sockets.protos"; "remoteEndpoint": "Sockets.protos"
+    "shutdownRead": "Sockets.protos"; "shutdownWrite": "Sockets.protos"
+    "lookupAddresses": "Resolvers.protos"
 }
 
 // Finds the files that a node needs because it has one of those names, or gives it to a message that
@@ -439,7 +469,7 @@ joinsTexts: (node) => {
 }
 
 facilitiesOf: (module) => {
-    if((module.owner == "std") || (module.owner == "native")) { return facilities.atIfAbsent(module.path, () => %{}) }
+    if(isOfLibrary(module) || (module.owner == "native")) { return facilities.atIfAbsent(module.path, () => %{}) }
     if(isOfProgram(module) && !module.repeats) { grants } else { %{} }
 }
 
@@ -478,7 +508,6 @@ addModule: (owningName, file, text) => {
     })
     if((owningName == "std") && moduleFiles.containsKey(file)) {
         needed[moduleFiles[file]] = true
-        if(moduleFiles[file] == "Regexes.protos") { needed["UnicodeTables.protos"] = true }
         if(file == "ffi/module.protos") { needed["ForeignMemory.protos"] = true }
     }
     modules = [...modules, new]
@@ -788,6 +817,7 @@ survey: (node) => {
         needed["LibraryNames.protos"] = true
     }
     if(isLookup(node, "Actor")) { needed["Actors.protos"] = true }
+    if(isLookup(node, "Network")) { needed["Sockets.protos"] = true }
     if(isOfProgram(module) || (module.owner == "modules")) {
         findGrants(node)
         if(asksForText(node)) { needed["Texts.protos"] = true }

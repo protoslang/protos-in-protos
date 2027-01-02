@@ -48,9 +48,9 @@ endef
 
 # Writes the data of the prelude that comes from the directory UNICODE, with files of its database.
 unicode:
-	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude/UnicodeTables.protos $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
+	$(PROTOS) tools/UnicodeTables.protos "$(UNICODE)" src/native/prelude $(if $(CASE_FOLDING),"$(CASE_FOLDING)")
 
-.PHONY: unicode native distribution test-native-foreign test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-parts test-native-library test-native-library-parts test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-groups benchmark benchmark-native benchmark-parser benchmark-self
+.PHONY: unicode native distribution test-native-foreign test-native-network test-native-password-tasks test test-native-launcher test-native test-native-rejected test-native-same test-native-private-names test-native-errors test-native-limits test-native-streams test-native-children test-native-domains test-native-one-processor test-native-package test-native-parts test-native-library test-native-library-parts test-native-self test-library test-files test-parser test-conformance test-conformance-native test-conformance-native-groups benchmark benchmark-native benchmark-parser benchmark-self
 
 # Compiles PROGRAM, a Protos file, to the executable of the same name in `target`. LIBRARIES has
 # the native libraries that it can load, each one as `--allow-library name=file`.
@@ -144,7 +144,7 @@ test-native-private-name-%:
 # those that start by declaring one of these names again need their own program.
 ERRORS = tests/native/Errors.txt
 ERROR_FILES = target/native/errors
-PROGRAM_NAMES = process|print|hostPaths|filesystem|clock|entropy|timing|execution
+PROGRAM_NAMES = process|print|hostPaths|filesystem|clock|entropy|timing|execution|network|resolver
 DECLARES_NAME = ^[(]?($(PROGRAM_NAMES))[:,]
 ALONE_ERRORS = $(shell cut -d '|' -f 2- $(ERRORS) | grep -nE '$(DECLARES_NAME)' | cut -d : -f 1)
 GROUPED_ERRORS = $(filter-out $(ALONE_ERRORS),$(shell seq $$(wc -l < $(ERRORS))))
@@ -274,9 +274,10 @@ test-native-children:
 test-native-library: $(COMPILED_COMPILER)
 	@$(MAKE) -s test-native-library-parts NATIVE_COMPILER=$(COMPILED_COMPILER)
 
-test-native-library-parts: $(addprefix test-native-same-,Library Parser Buffers Roots Vectors Regexes Logging Hmac Passwords Filesystems Commands ValueTexts Parallel)
+test-native-library-parts: $(addprefix test-native-same-,Library Parser Buffers Roots Vectors Regexes Logging Hmac Passwords Filesystems Commands ValueTexts Parallel Sockets Resolvers Exchanges)
 	@$(MAKE) -s test-native-password-tasks
 	@$(MAKE) -s test-native-foreign
+	@$(MAKE) -s test-native-network
 	@mkdir -p target/native/literals
 	@cp tests/native/Literals.protos src/frontend/Canonicalizer.protos target/native/literals
 	@$(MAKE) -s native PROGRAM=target/native/literals/Literals.protos
@@ -333,6 +334,30 @@ test-native-password-tasks:
 	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/PasswordTasks > target/native/PasswordTasks.single
 	@printf '$(PASSWORD_TASKS)' | cmp - target/native/PasswordTasks.single
 	@echo "passed: tests/native/PasswordTasks.protos"
+
+# The network of the machine itself with one processor, lookups, which run in their own threads, and an
+# HTTP host, whose Workers import a module that Protos cannot find without a special library.
+RESOLVER_TASKS = 68\n2\ncancelled\nlimit\nright\n67\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n10\n
+HOSTING = true\nHello, /world\n40\ntrue\ntrue\ntrue\n
+HOSTING_LIBRARY = target/native/hosting
+
+test-native-network:
+	@$(MAKE) -s test-native-one-processor-Sockets test-native-one-processor-Exchanges
+	@$(MAKE) -s native PROGRAM=tests/native/ResolverTasks.protos
+	@target/native/ResolverTasks > target/native/ResolverTasks.printed
+	@printf '$(RESOLVER_TASKS)' | cmp - target/native/ResolverTasks.printed
+	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/ResolverTasks > target/native/ResolverTasks.single
+	@printf '$(RESOLVER_TASKS)' | cmp - target/native/ResolverTasks.single
+	@echo "passed: tests/native/ResolverTasks.protos"
+	@mkdir -p $(HOSTING_LIBRARY)/greeter
+	@ln -sfn "$(abspath $(LIBRARY))"/* $(HOSTING_LIBRARY)
+	@cp tests/native/modules/Greeter.protos $(HOSTING_LIBRARY)/greeter/module.protos
+	@$(MAKE) -s native PROGRAM=tests/native/Hosting.protos LIBRARY=$(HOSTING_LIBRARY)
+	@target/native/Hosting > target/native/Hosting.printed
+	@printf '$(HOSTING)' | cmp - target/native/Hosting.printed
+	@taskset -c $$(taskset -cp $$$$ | sed 's/.*: //; s/[-,].*//') target/native/Hosting > target/native/Hosting.single
+	@printf '$(HOSTING)' | cmp - target/native/Hosting.single
+	@echo "passed: tests/native/Hosting.protos"
 
 # The executable of the compiler must give the same LLVM IR as the compiler on Protos, for
 # the compiler itself and for a program that does not import the Standard Library.

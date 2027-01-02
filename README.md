@@ -9,7 +9,7 @@ implementation.
 
 > **Status:** it runs real programs, with imports of their own files and of some
 > modules of the Standard Library, with Actors, and with files and standard streams.
-> Network is missing, and only native code has clocks, entropy and external processes. The
+> Only native code has the network, clocks, entropy and external processes. TLS is missing. The
 > experimental command
 > [`protos-llvm`](#the-protos-llvm-command) runs a program as native code. To use Protos, go to
 > [protoslang/protos](https://github.com/protoslang/protos).
@@ -274,7 +274,7 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   `IOCapacityExhausted`. `timing` can be given to an Actor when it is created.
 - `entropy`, with `bytes` and `close`. The system gives the octets before the Future is answered.
   Only the file of the program has the names `clock`, `timing`, `entropy`, `execution`,
-  `filesystem` and `hostPaths`, and only the programs
+  `filesystem`, `hostPaths`, `network` and `resolver`, and only the programs
   that use them, or `context` there, have their code.
 - `execution`, with `start` and `startGroup`, and their children, with `stdin`, `stdout`, `stderr`,
   `wait`, `terminate` and `endGroup`, so `std:io/commands` works. A name without `/` is searched in
@@ -284,6 +284,20 @@ self-compilation comparisons and writes the optimized IR to `.opt.ll` with LLVM'
   program of a new child has started. When the program ends, it asks the children that still run
   to end, forces the end of their groups, and does not wait for them. The grant can be given to an
   Actor, but not a child nor its ends.
+- `network`, with `listenTcp` and `connectTcp`, over IPv4 and IPv6, listeners, with `accept`,
+  `acceptCapability`, `localPort` and `close`, and connections, with `read`, `write`, `shutdownRead`,
+  `shutdownWrite`, `localEndpoint`, `remoteEndpoint`, `close` and `abort`. While one of them waits, other Tasks run.
+  The thread of the program does all the operations, also those of other Actors. An IPv6 listener
+  takes only IPv6 connections. The writes of a connection that have not ended can have 1 MiB, and
+  another one gives `IOCapacityExhausted`. What `acceptCapability` answers can be given to an Actor when it is
+  created. The program does not wait, when it ends, for what its connections still have to send.
+- `resolver`, with `lookupAddresses` and `close`, which asks the C library, and so the files and
+  servers that the machine uses. Each lookup runs in its own thread, at most 4 at once and 64 more
+  wait; another one fails with the kind `limit`. A name that does not exist gives `noAddress`, and a
+  server that does not answer `unavailable`.
+- `std:http/server`, `std:http/client`, `std:http/router` and `std:http/host`, whose Workers are
+  Actors. A handler module of the host is one of those that are [written in the program](#computed-names).
+  `std:http/url_client` needs TLS, which is missing, also for the URLs that do not use it.
 - `process.args()`, `process.environment()` and `process.setExitCode(status)`.
 - `hostPaths`, with `locate` and `resolve`, and Paths, with `Path.relative()`, `child`, `==` and `hash`, also as keys
   of Maps.
@@ -322,10 +336,10 @@ receives it and no cleanup runs: `shiftLeft` by more than 2147483647 bits, the t
 an object without the Standard Library, a new
 slot of a module created from outside or, inside a block or a function, with
 `this.name: value`, `parent` of a module, and `close` and the messages that change its slots,
-a call of `import` read as a value, and `Network.listenTcp` and `Network.connectTcp`. So does a wait
+and a call of `import` read as a value. So does a wait
 for a Task that can never end, and a factory
-derived from `TextReader` or the other readers and writers. The writes that wait have no limit,
-so they never give `IOCapacityExhausted`. A recursion
+derived from `TextReader` or the other readers and writers. The writes of files and
+standard streams that wait have no limit, so they never give `IOCapacityExhausted`. A recursion
 that is too deep ends the process without an Error. The stack of each Task has 8 MB
 of addresses, and uses memory only as it grows. It exists since the Task starts to run, and up to
 16 stacks of Tasks that ended are kept in each thread for others.
@@ -385,17 +399,19 @@ processor. `make test-native-package`, which it includes, does the same as the f
 [package](tests/native/package). When all pass, its last line is
 `ALL NATIVE TESTS PASSED`. What the compiler rejects is in `make test`, or alone in
 `make test-native-rejected`. `make test-native-library LIBRARY=...` does the same with the
-Standard Library, and with programs that use files, and `make test-native-foreign`, which it
-includes, with a [C library](tests/native/Foreign.c). `make test-native-self LIBRARY=...` compiles
+Standard Library, and with programs that use files and the network of the machine itself, and
+`make test-native-foreign`, which it includes, with a [C library](tests/native/Foreign.c). `make test-native-self LIBRARY=...` compiles
 the compiler on Protos and again with the executable that results, compares the LLVM IR of both,
 and does the same with a small program. `make test-native-launcher LIBRARY=...` builds the
 distribution of `protos-llvm` and [tests it](tests/launcher/Launcher.sh) without Protos on the PATH.
-`make -j8 unicode UNICODE=directory` writes the [tables](src/native/prelude/UnicodeTables.protos)
-of `std:regex/regex` again. The directory must contain Unicode 17.0.0
-`DerivedGeneralCategory.txt`, `DerivedCoreProperties.txt`, `PropList.txt` and `CaseFolding.txt`.
-`CASE_FOLDING=/path/to/CaseFolding.txt` supplies the last file separately. In a copy of
-`protoslang/protos`, the first three are under `src/test/resources/unicode/17.0.0`; the fourth
-is under `protos/tests/conformance/library/markdown/official/upstream/unicode-17.0.0`.
+`make -j8 unicode UNICODE=directory` writes the tables of
+[`std:regex/regex`](src/native/prelude/UnicodeTables.protos) and of the
+[names of `resolver`](src/native/prelude/LabelTables.protos) again. The directory must contain these files of
+Unicode 17.0.0, which are in `https://www.unicode.org/Public/17.0.0/ucd` and in its directory `extracted`:
+`DerivedGeneralCategory.txt`, `DerivedCoreProperties.txt`, `PropList.txt`, `CaseFolding.txt`,
+`DerivedNormalizationProps.txt`, `DerivedBidiClass.txt`, `DerivedJoiningType.txt`,
+`HangulSyllableType.txt` and `Scripts.txt`.
+`CASE_FOLDING=/path/to/CaseFolding.txt` supplies `CaseFolding.txt` separately.
 `make benchmark-native` measures `fib` as
 native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Objects.protos`,
 `Strings.protos`, `Arrays.protos`, `Maps.protos`, `Matching.protos`, `Ranges.protos`, `Returns.protos`,

@@ -89,7 +89,8 @@ adopt: (state, source) => {
 // continue while it waits for something that a cancellation interrupts. `isLeaving` says
 // that a cancellation has interrupted it already. `fiber` is null until it runs, in `domain`.
 // `isIsolated` says that it is the first Task of its domain, which `parallel` created, and its
-// owner is of another one. `actor` is the Actor where it runs, and `place` that of its domain.
+// owner is of another one. `isService` says that its body runs also when it is cancelled before it
+// starts. `actor` is the Actor where it runs, and `place` that of its domain.
 newTask: (work, starter) => ({
     body: [work]
     owner: starter
@@ -103,6 +104,7 @@ newTask: (work, starter) => ({
     wake: null
     isRequested: false
     isLeaving: false
+    isService: false
     emptied: newQueue()
 })
 // The Actor of the program, which never serves messages. `isHeld` tells whether a Task cannot run
@@ -136,11 +138,15 @@ makeReady: (task) => { enqueue(Runtime.carrier().ready, task) }
 // Whether the program has used a standard stream, whose operations `attend` continues.
 usesStreams: false
 // The first Task that is ready in this carrier, or null. Only another Task, a job, a standard
-// stream or a deadline can make one continue, so the thread waits for them when no Task is ready.
+// stream or a deadline can make one continue, so the thread waits for them when no Task is ready. While
+// some are, it looks at the streams only once in a while, because asking about many takes long.
 nextReady: () => {
     carrier: Runtime.carrier()
     ready: carrier.ready
-    if(usesStreams && (ready.first !== null) && (carrier === mainCarrier)) { attend(0, null) }
+    carrier.turns = carrier.turns + 1
+    if(usesStreams && (ready.first !== null) && (carrier === mainCarrier) && ((carrier.turns % 61) == 0)) {
+        attend(0, null)
+    }
     if(hasJobs) { runJobs(carrier) }
     if((carrier.timers !== null) && (ready.first !== null)) { expire(carrier) }
     while((ready.first === null) && rest(carrier)) { null }
@@ -259,7 +265,7 @@ leaveOwner: (task) => {
 }
 execute: (task) => {
     Runtime.setHandler(null)
-    isCancelled: task.isRequested
+    isCancelled: task.isRequested && !task.isService
     error: null
     value: null
     if(!isCancelled) {

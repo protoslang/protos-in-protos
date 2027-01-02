@@ -800,7 +800,7 @@ define internal i64 @read_file(i64 %file, i64 %buffer, i64 %size) {
   %text = call ptr @text_of(i64 %buffer)
   %limit = call i64 @number_of(i64 %size)
   %count = call i64 @read(i32 %descriptor, ptr %text, i64 %limit)
-  %integer = call i64 @integer_of(i64 %count)
+  %integer = call i64 @outcome(i64 %count)
   ret i64 %integer
 }
 
@@ -814,7 +814,7 @@ define internal i64 @write_file(i64 %file, i64 %buffer, i64 %first, i64 %last) {
   %place = getelementptr i8, ptr %text, i64 %start
   %size = sub i64 %end, %start
   %count = call i64 @write(i32 %descriptor, ptr %place, i64 %size)
-  %integer = call i64 @integer_of(i64 %count)
+  %integer = call i64 @outcome(i64 %count)
   ret i64 %integer
 }
 

@@ -213,7 +213,6 @@ runJobs: (carrier) => {
         jobs = carrier.inbox
         carrier.inbox = newQueue()
     }
-    carrier.turns = carrier.turns + 1
     job: null
     if(((carrier.ready.first === null) && (jobs === null)) || ((carrier.turns % 61) == 0)) {
         job = takeUnplaced(carrier)

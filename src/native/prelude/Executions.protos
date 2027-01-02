@@ -29,16 +29,6 @@ Runtime.share(exitStatuses)
 delegatedKind = executions
 Runtime.append(crossingKinds, exitStatuses)
 
-// A number of 4 octets in a buffer of the system.
-numberAt: (buffer, start) => {
-    total: 0
-    index: start + 3
-    while(index >= start) {
-        total = 256 * total + Runtime.octet(buffer, index)
-        index = index - 1
-    }
-    total
-}
 // Closes those that are open.
 closeNumbers: (numbers) => {
     for(number in numbers) { if(number >= 0) { Runtime.close_file(number) } }
@@ -364,13 +354,6 @@ startEnd: (record) => {
     if((sent < 0) && (sent != -3)) { failEnd(record, master) } else { verifyEnd(record, 20) }
     master
 }
-copyWhenEnded: (state, source) => {
-    if(source.isPending) {
-        enqueue(source.waiters, () => copyOutcome(state, source))
-    } else {
-        copyOutcome(state, source)
-    }
-}
 
 // ---- Ends of pipes
 
@@ -465,15 +448,13 @@ childProtocol.stderr: () => {
 childProtocol.wait: () => {
     record: childOf(this)
     Runtime.require(Runtime.count() == 0, "the number of arguments is wrong")
-    future: askFirst((state) => {
+    askAndKeep((state) => {
         if(look(record)) {
             answerWait(state, record.status)
         } else {
             enqueue(record.operations, newOperation(state, (ignored) => look(record)))
         }
     })
-    keepOperation(stateOf(future))
-    future
 }
 childProtocol.terminate: () => {
     record: childOf(this)

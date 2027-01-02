@@ -19,12 +19,12 @@
 // A graph that is being copied. `copies` has the copy of each object, and `found` those whose
 // contents are not copied yet, with their copies. No code of the program runs meanwhile. The rules
 // say whether Closures cross, the kinds of the records of the objects that cross as themselves, and
-// whether those with a record of `renewedKind` cross.
+// whether those with a record of `renewedKinds` cross.
 newGraph: (chosen) => ({ copies: IdentityMap(); found: newQueue(); isRefused: false; rules: chosen })
 parallelRules: { closures: true; renews: false; kept: [] }
 // What receives one of these objects gets a new one with the same record, without the slots that the
-// program gave it. It is null when no optional file has such a kind.
-renewedKind: null
+// program gave it. Optional files add their kinds.
+renewedKinds: Runtime.newArray(2)
 // The objects with a record of this kind go to another Actor as themselves, but not to `parallel`,
 // whose Closures cross. It is null when no optional file has such a kind.
 delegatedKind: null
@@ -54,7 +54,7 @@ canCross: (object) => {
 // objects of the prelude.
 copyOf: (graph, value) => {
     if(!Runtime.constructs(value) || (value === fail)) { return value }
-    isRenewed: graph.rules.renews && (renewedKind !== null) && (recordIn(value, renewedKind) !== null)
+    isRenewed: graph.rules.renews && isRenewable(value)
     if(!isRenewed && (!canCross(value) || (!graph.rules.closures && Runtime.isClosure(value)))) {
         if(isKept(graph.rules, value)) { return value }
         graph.isRefused = true
@@ -68,6 +68,10 @@ copyOf: (graph, value) => {
     Runtime.put(graph.copies, value, copy, 2)
     if(!isRenewed) { enqueue(graph.found, [value, copy]) }
     copy
+}
+isRenewable: (value) => {
+    record: Runtime.attached(value)
+    (record !== null) && isAmong(renewedKinds, Runtime.parent(record))
 }
 renew: (value) => {
     parent: Runtime.parent(value)

@@ -1,0 +1,203 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! The standard streams of the process, and the readers and writers of text and Bytes. This is a
+//! `resolver`, which finds the addresses of a name. This is a part of the prelude, which
+//! `Errors.protos` describes, but only in the programs that can have it.
+//!
+//! It never goes to another domain, so only the first carrier uses what follows. Each lookup runs in
+//! its own thread, at most 4 at once and 64 more wait. One that runs is watched until it ends, whatever
+//! happens to its Future, because its record and its file have to be released. Nothing waits for it
+//! when the program ends.
+
+resolvers: { family: "resolver" }
+Runtime.share(resolvers)
+resolutionError: Error {}
+Runtime.share(resolutionError)
+
+// ---- What the names need of Unicode
+
+// The two letters before the last number of some lines that is not after the scalar. Without the
+// second one, which is `_`, only the first.
+codeAt: (lines, scalar) => {
+    code: null
+    for(line in lines) {
+        words: newWords(line, 2)
+        position: 0
+        while((words !== null) && nextWord(words)) {
+            if(words.number > scalar) {
+                words = null
+            } else {
+                size: if(Runtime.octet(line, position + 1) == 95) { 1 } else { 2 }
+                code = textIn(Runtime.part(line, position, position + size, 0))
+                position = words.position
+            }
+        }
+    }
+    code
+}
+isListed: (lines, scalar) => containsScalar(listedRanges(lines), scalar)
+scriptNames: %{ "Gr": "Greek"; "He": "Hebrew"; "Hi": "Hiragana"; "Ka": "Katakana"; "Ha": "Han" }
+labelFacts: {
+    factsOf: (scalar, combining) => {
+        direction: codeAt(directionStarts, scalar)
+        ({
+            generalCategory: codeAt(categoryStarts, scalar)
+            hangulSyllableType: codeAt(syllableStarts, scalar)
+            joiningType: codeAt(joiningStarts, scalar)
+            bidiClass: if(direction == "NS") { "NSM" } else { direction }
+            script: scriptNames.atIfAbsent(codeAt(scriptStarts, scalar), () => null)
+            combiningClass: combining
+            noncharacter: isListed(noncharacterRanges, scalar)
+            defaultIgnorable: isListed(ignorableRanges, scalar)
+            whiteSpace: isListed(spaceRanges, scalar)
+            joinControl: isListed(joinRanges, scalar)
+            stable: !isListed(unstableRanges, scalar)
+        })
+    }
+}
+Runtime.share(labelFacts)
+
+// ---- Lookups
+
+runningLookups: 0
+waitingLookups: newQueue()
+
+newResolutionError: (reason) => {
+    error: resolutionError {}
+    error.kind: reason
+    error
+}
+// How many wait, without the cancelled ones.
+countLookups: () => {
+    left: newQueue()
+    count: 0
+    lookup: dequeue(waitingLookups)
+    while(lookup !== null) {
+        if(lookup.state.isPending) {
+            enqueue(left, lookup)
+            count = count + 1
+        }
+        lookup = dequeue(waitingLookups)
+    }
+    waitingLookups = left
+    count
+}
+beginLookup: (lookup) => {
+    file: Runtime.open_signal()
+    address: if(file < 0) { 0 } else { Runtime.start_lookup(terminated(lookup.name), file) }
+    if(address == 0) {
+        if(file >= 0) { Runtime.close_file(file) }
+        return reject(lookup.state, newResolutionError("limit"))
+    }
+    runningLookups = runningLookups + 1
+    usesStreams = true
+    // Its state is not that of the Future of the program, which can be cancelled.
+    record: { number: file; event: 1; operations: newQueue() }
+    enqueue(record.operations, newOperation(newState(committed), (watch) => {
+        Runtime.close_file(file)
+        unwatch(record)
+        resolve(watch, null)
+        runningLookups = runningLookups - 1
+        answer: answerOf(address)
+        Runtime.release_lookup(address)
+        endLookup(lookup.state, answer)
+        next: dequeue(waitingLookups)
+        while((next !== null) && !next.state.isPending) { next = dequeue(waitingLookups) }
+        if(next !== null) { beginLookup(next) }
+    }))
+    watched = [...watched, record]
+}
+endLookup: (state, answer) => {
+    if(state.isPending) {
+        if(Runtime.isArray(answer)) { resolve(state, answer) } else { reject(state, newResolutionError(answer)) }
+    }
+}
+// A number of 8 octets in memory. An address of the system fits in 63 bits.
+wordAt: (address) => {
+    buffer: Runtime.blank(8)
+    Runtime.copy_octets(buffer, address, 8)
+    signedIn(buffer, 0)
+}
+// The addresses that the system found, in a frozen Array without repeated ones, or the kind of a failure.
+answerOf: (record) => {
+    code: wordAt(record + 8)
+    if(code != 0) {
+        // `EAI_NONAME`, `EAI_NODATA` and `EAI_ADDRFAMILY`, and `EAI_MEMORY`.
+        if((code == -2) || (code == -5) || (code == -9)) { return "noAddress" }
+        return if(code == -10) { "limit" } else { "unavailable" }
+    }
+    found: []
+    entry: wordAt(record + 16)
+    while((entry != 0) && (Runtime.length(found) <= 64)) {
+        size: wordAt(entry + 16) % 4294967296
+        buffer: zeroed(28)
+        if((size == 16) || (size == 28)) {
+            Runtime.copy_octets(buffer, wordAt(entry + 24), size)
+            place: addressPlace(buffer)
+            address: ipAddress.construct(place.version, place.bits)
+            isKnown: false
+            for(known in found) { if(known == address) { isKnown = true } }
+            if(!isKnown) { found = [...found, address] }
+        }
+        entry = wordAt(entry + 40)
+    }
+    count: Runtime.length(found)
+    if(count == 0) { return "noAddress" }
+    if(count > 64) { "limit" } else { Runtime.freeze(found) }
+}
+
+// ---- What the program receives
+
+// The module with the rules of the names is after that of the program, and that of the texts, if the
+// program has it.
+hostnames: () => Runtime.import_module(if(standardText === null) { 2 } else { 3 })
+resolverProtocol: {}
+resolverProtocol.lookupAddresses: (given) => {
+    if((Runtime.count() != 1) || !Runtime.isString(given)) { return failed(InvalidIOArgument) }
+    rules: hostnames()
+    wanted: rules.absoluteName(given)
+    record: recordIn(this, resolvers)
+    if((wanted === null) || (record === null)) { return failed(InvalidIOArgument) }
+    if(record.isClosed) { return failed(IOLifecycleError) }
+    state: newState(null)
+    lookup: { name: wanted; state: state }
+    requests: record.requests
+    requests[state] = true
+    enqueue(state.waiters, () => requests.remove(state))
+    if(runningLookups < 4) {
+        beginLookup(lookup)
+    } else {
+        if(countLookups() < 64) {
+            enqueue(waitingLookups, lookup)
+        } else {
+            reject(state, newResolutionError("limit"))
+        }
+    }
+    newFuture(state)
+}
+resolverProtocol.close: () => {
+    record: recordIn(this, resolvers)
+    if((Runtime.count() != 0) || (record === null)) { return failed(InvalidIOArgument) }
+    if(!record.isClosed) {
+        record.isClosed = true
+        pending: []
+        record.requests.each((state, known) => { pending = [...pending, state] })
+        for(state in pending) { reject(state, IOLifecycleError {}) }
+    }
+    resolved(this)
+}
+Runtime.share(resolverProtocol)
+resolver: Runtime.attach(resolverProtocol {}, resolvers { requests: IdentityMap(); isClosed: false })

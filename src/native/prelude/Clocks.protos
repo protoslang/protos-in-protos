@@ -184,7 +184,7 @@ clocks: { family: "clock" }
 timings: { family: "timing" }
 Runtime.share(clocks)
 Runtime.share(timings)
-renewedKind = timings
+Runtime.append(renewedKinds, timings)
 
 clockProtocol: {}
 clockProtocol.epochNanoseconds: () => {

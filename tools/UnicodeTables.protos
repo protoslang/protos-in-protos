@@ -18,8 +18,10 @@
 //!
 //!     protos tools/UnicodeTables.protos directory result [caseFolding]
 //!
-//! `directory` has DerivedGeneralCategory.txt, DerivedCoreProperties.txt, PropList.txt and
-//! CaseFolding.txt. The optional last argument gives another path for CaseFolding.txt.
+//! `directory` has DerivedGeneralCategory.txt, DerivedCoreProperties.txt, PropList.txt,
+//! CaseFolding.txt, DerivedNormalizationProps.txt, DerivedBidiClass.txt, DerivedJoiningType.txt,
+//! HangulSyllableType.txt and Scripts.txt. `result` is the directory of the prelude. The optional last
+//! argument gives another path for CaseFolding.txt.
 
 Arrays: import("std:collections/array")
 Text: import("std:text")
@@ -158,8 +160,54 @@ for(scalar in Arrays.sort(scalars)) {
     foldWords = [...foldWords, word]
 }
 
+// Where each value of a property starts, for the properties of the labels of a name. `codes` has the two
+// letters of each value, and `rest` those of the scalars without one of them, or null when no valid
+// label has those scalars, and then the previous value goes on.
+startsOf: (ranges, codes, rest) => {
+    begins: %{}
+    firsts: []
+    codes.each((value, code) => {
+        for(range in ranges[value]) {
+            begins[range[0]] = [range[1], code, range[2]]
+            firsts = [...firsts, range[0]]
+        }
+    })
+    words: []
+    before: null
+    add: (code, digits) => {
+        if(code != before) { words = [...words, code + short(digits)] }
+        before = code
+    }
+    if(rest !== null) { add(rest, "0") }
+    for(first in Arrays.sort(firsts)) {
+        range: begins[first]
+        add(range[1], range[2])
+        next: range[0] + 1
+        if((rest !== null) && !begins.containsKey(next)) { add(rest, digitsAfter(range[0])) }
+    }
+    words
+}
+// The hexadecimal digits of the next number.
+digitsAfter: (number) => {
+    digits: ""
+    left: number + 1
+    while(left > 0) {
+        digits = "0123456789ABCDEF"[left.mod(16)] + digits
+        left = left.div(16)
+    }
+    digits
+}
+normalization: rangesIn("DerivedNormalizationProps.txt")
+bidiCodes: %{
+    "L": "L_"; "R": "R_"; "AL": "AL"; "AN": "AN"; "EN": "EN"; "ES": "ES"; "ET": "ET"; "CS": "CS"; "ON": "ON"
+    "BN": "BN"; "NSM": "NS"
+}
+joiningCodes: %{ "L": "L_"; "R": "R_"; "D": "D_"; "T": "T_" }
+hangulCodes: %{ "L": "L_"; "V": "V_"; "T": "T_" }
+scriptCodes: %{ "Greek": "Gr"; "Hebrew": "He"; "Hiragana": "Hi"; "Katakana": "Ka"; "Han": "Ha" }
+
 notice: Text.split(HostFiles.readText(hostPaths, "tools/UnicodeTables.protos", Encoding.UTF8).value(), "\n//!")[0]
-HostFiles.writeText(hostPaths, arguments[1], Text.join([
+HostFiles.writeText(hostPaths, arguments[1] + "/UnicodeTables.protos", Text.join([
     notice,
     "//! This file is part of the prelude, which `Errors.protos` describes. `make unicode` writes it",
     "//! from Unicode " + version + ", so do not change it here.\n",
@@ -175,4 +223,18 @@ HostFiles.writeText(hostPaths, arguments[1], Text.join([
     table("noncharacterRanges", limitsOf(listed["Noncharacter_Code_Point"])),
     "// Simple case-folding equivalence classes, by ascending scalar.",
     table("caseOrbits", foldWords)
+], "\n"), Encoding.UTF8).value()
+HostFiles.writeText(hostPaths, arguments[1] + "/LabelTables.protos", Text.join([
+    notice,
+    "//! What the rules of the labels of an internationalized name use. This file is part of the",
+    "//! prelude, which `Errors.protos` describes. `make unicode` writes it from Unicode " + version + ", so do",
+    "//! not change it here.\n",
+    "// Where each value starts, with two letters, up to the next one. Those of the direction are not",
+    "// right for the scalars that no valid label has.",
+    table("directionStarts", startsOf(rangesIn("DerivedBidiClass.txt"), bidiCodes, null)),
+    table("joiningStarts", startsOf(rangesIn("DerivedJoiningType.txt"), joiningCodes, "U_")),
+    table("syllableStarts", startsOf(rangesIn("HangulSyllableType.txt"), hangulCodes, "__")),
+    table("scriptStarts", startsOf(rangesIn("Scripts.txt"), scriptCodes, "__")),
+    "// The scalars that change when their case is folded and they are normalized.",
+    table("unstableRanges", limitsOf(normalization["Changes_When_NFKC_Casefolded"]))
 ], "\n"), Encoding.UTF8).value()

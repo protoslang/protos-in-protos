@@ -114,9 +114,7 @@ derivations: {}
 // A Future of the 32 octets of the tag, or of the String "capacity" or "unavailable". `password` and
 // `salt` are Bytes that the caller does not use any more to hold secrets: the password is wiped.
 derivations.derive: (password, salt) => {
-    future: askFirst((state) => admitDerivation(state, password, salt))
-    keepOperation(stateOf(future))
-    future
+    askAndKeep((state) => admitDerivation(state, password, salt))
 }
 // A Future of what `transform` answers for the value of `source`. Cancelling it cancels `source`
 // at once, also before the Task that transforms has started.

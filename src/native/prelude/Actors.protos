@@ -84,7 +84,7 @@ statesIn: (map) => {
 // How many messages an Actor accepts before it begins them.
 mailboxSize: 256
 
-// What crosses between Actors. A resolved reference and the objects of `renewedKind` cross only when
+// What crosses between Actors. A resolved reference and the objects of `renewedKinds` cross only when
 // one is created.
 messageRules: { closures: false; renews: false; kept: [actors, groups, processes] }
 creationRules: { closures: false; renews: true; kept: [actors, groups, processes, references] }

@@ -1,0 +1,83 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! `clock` and `timing`. It prints no time, because each run has others.
+//! Exchanges of HTTP over TCP, with a router, a session that is cancelled before it starts, and one
+//! whose client leaves.
+
+Server: import("std:http/server").Server
+Client: import("std:http/client").Client
+Router: import("std:http/router").Router
+IpAddress: import("std:network/ip_addresses").IpAddress
+IpEndpoint: import("std:network/ip_endpoints").IpEndpoint
+
+loopback: IpAddress(4, 2130706433)
+listener: network.listenTcp(ipVersion: 4, address: loopback, port: null).value()
+port: listener.localPort()
+answer: (code, text) => ({
+    status: code
+    headers: []
+    body: Encoding.UTF8.encode(text)
+})
+readText: (response) => {
+    received: Encoding.Latin1.encode("")
+    piece: response.body.read(7).value()
+    while(piece !== null) {
+        received.addRange(piece, 0, piece.size())
+        piece = response.body.read(7).value()
+    }
+    [response.status, Encoding.UTF8.decode(received)]
+}
+connect: () => network.connectTcp(IpEndpoint(loopback, port)).value()
+exchange: (method, target) => {
+    accepted: listener.accept()
+    connection: connect()
+    service: Server.serveOne.owning(accepted.value(), handler, null)
+    request: {
+        method: method
+        target: Encoding.Latin1.encode(target)
+        headers: [["Host", Encoding.Latin1.encode("localhost")]]
+        body: if(method == "POST") { Encoding.UTF8.encode(target) } else { null }
+    }
+    found: Client.exchangeOne.owning(connection, request, readText, null).value()
+    service.value()
+    found
+}
+
+handler: (request) => answer(200, request.method + " " + Encoding.Latin1.decode(request.target))
+for(target in ["/", "/long/enough/for/several/reads", "/?query=1"]) { print(exchange("GET", target)) }
+print(exchange("POST", "/form"))
+
+outcome: (future) => Error.handle(() => { future.value(); "ended" }, (error) => {
+    if(error.parent() === Cancelled) { "cancelled" } else { "failed" }
+})
+
+// The cleanup of a session closes the connection also when it is cancelled before it starts.
+accepted: listener.accept()
+connection: connect()
+service: Server.serveOne.owning(accepted.value(), handler, null)
+service.cancel()
+print(outcome(service))
+print(connection.read(1).value())
+connection.close().value()
+
+// A client that leaves before its request ends.
+accepted = listener.accept()
+connection = connect()
+service = Server.serveOne.owning(accepted.value(), handler, null)
+connection.write(Encoding.Latin1.encode("GET / HT")).value()
+connection.close().value()
+print(outcome(service) != "cancelled")
+listener.close().value()
