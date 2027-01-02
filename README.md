@@ -401,6 +401,9 @@ native code, and `PROGRAM=benchmarks/native/Sends.protos` chooses sends. `Object
 `Errors.protos`, `Cleanups.protos`, `Construction.protos`, `Arguments.protos`, `Modules.protos`, `Futures.protos` and `Parallel.protos` measure what
 their names say, and so do `Library.protos`, `Parser.protos`, `Files.protos` and `Filesystems.protos`, which need `LIBRARY`.
 `Carriers.protos` gives work to all the processors.
+`WindowResize.protos` resizes a modern `std:ui` editor window 200 times, drawing each
+frame at 200 x 50 through a minimal checksum screen, without a terminal or FFI. It needs
+`LIBRARY` and prints the checksum for comparison with a direct Protos run.
 `make benchmark` measures the programs of
 [benchmarks](benchmarks) directly in Protos and with this compiler.
 `make benchmark-parser LIBRARY=...` does it with the parser of the Standard

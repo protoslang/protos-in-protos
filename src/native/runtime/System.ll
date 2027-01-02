@@ -1086,6 +1086,8 @@ define i32 @main(i32 %count, ptr %values) {
   ; Without a minimum, a program with few objects would collect after a few KB, and with several
   ; threads each collection stops all of them.
   call void @GC_set_min_bytes_allocd(i64 4194304)
+  ; Each collection reads the objects in use, so the more there are, the longer it waits.
+  call void @GC_set_free_space_divisor(i64 1)
   call void @__gmp_set_memory_functions(ptr @allocate, ptr @reallocate, ptr @release)
   ; Writing to a pipe that nothing reads fails, instead of ending the process with SIGPIPE.
   call i32 @sigaction(i32 13, ptr @ignored, ptr null)

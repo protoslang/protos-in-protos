@@ -2652,9 +2652,24 @@ runNamed: (target, given) => {
 isSpread: (node) => node.kind == "Spread"
 isNamed: (node) => node.kind == "Named"
 
+// A sole spread has its final size before the new Array needs memory.
+copyArray: (source) => {
+    length: continueWith(result("call i64 @length(i64 " + source + ")"))
+    size: result("ashr i64 " + length + ", 1")
+    array: result("call i64 @new_array(i64 " + size + ")")
+    from: result("load ptr, ptr " + field("%Array", pointer(source), 1))
+    target: pointer(array)
+    elements: result("load ptr, ptr " + field("%Array", target, 1))
+    bytes: result("shl i64 " + size + ", 3")
+    emit("call void @llvm.memcpy.p0.p0.i64(ptr " + elements + ", ptr " + from + ", i64 " + bytes + ", i1 false)")
+    emit("store i64 " + size + ", ptr " + field("%Array", target, 2))
+    array
+}
+
 // Each element is in the Array before the next argument runs, so what a spread adds does
 // not change later. The values of named arguments are the last ones.
 compileArray: (nodes) => {
+    if((nodes.size() == 1) && isSpread(nodes[0])) { return copyArray(compileNode(nodes[0].expression)) }
     rest: 0
     named: []
     for(node in nodes) { if(!isSpread(node)) { rest = rest + 1 } }

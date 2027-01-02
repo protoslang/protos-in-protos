@@ -1,0 +1,96 @@
+// THE LICENSED WORK IS PROVIDED UNDER THE TERMS OF THE ADAPTIVE PUBLIC LICENSE
+// ("LICENSE") AS FIRST COMPLETED BY: Guillermo Adrián Molina. ANY USE, PUBLIC
+// DISPLAY, PUBLIC PERFORMANCE, REPRODUCTION OR DISTRIBUTION OF, OR PREPARATION
+// OF DERIVATIVE WORKS BASED ON, THE LICENSED WORK CONSTITUTES RECIPIENT'S
+// ACCEPTANCE OF THIS LICENSE AND ITS TERMS, WHETHER OR NOT SUCH RECIPIENT
+// READS THE TERMS OF THE LICENSE. "LICENSED WORK" AND "RECIPIENT" ARE DEFINED
+// IN THE LICENSE. A COPY OF THE LICENSE IS LOCATED IN THE TEXT FILE ENTITLED
+// "LICENSE.TXT" ACCOMPANYING THE CONTENTS OF THIS FILE. IF A COPY OF THE
+// LICENSE DOES NOT ACCOMPANY THIS FILE, A COPY OF THE LICENSE MAY ALSO BE
+// OBTAINED AT THE FOLLOWING WEB SITE:
+// https://github.com/protoslang/protos-in-protos
+//
+// Software distributed under the License is distributed on an "AS IS" basis,
+// WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+// the specific language governing rights and limitations under the License.
+//! Resizes an editor window 200 times and paints every frame at 200 x 50.
+//! Based on DesktopInteractionTest's one-cell keyboard and pointer resize.
+
+UI: import("std:ui")
+Models: import("std:ui/editor")
+Terminal: import("std:ui/terminal")
+Window: UI.Window
+Label: UI.Label
+MenuBar: UI.MenuBar
+Menu: UI.Menu
+MenuItem: UI.MenuItem
+Editor: Models.Editor
+EditorView: Models.EditorView
+
+// All supplied text and modern appearance glyphs occupy one cell per scalar.
+// No cell image or drawing log: the checksum includes measurements and puts.
+total: 0
+dimensions: { rows: 50; columns: 200 }.freeze()
+screen: {
+    size: () => dimensions
+    textWidth: (text, allowUnsupported: false) => {
+        width: text.size()
+        total = total + width
+        width
+    }
+    put: (row, column, text, foreground: "default", background: "default",
+            reverse: false) => {
+        total = total + row + column + text.size()
+        null
+    }
+    clear: () => { total = total + 1; null }
+    present: () => { total = total + 1; null }
+}
+require: (value, operation) => {
+    if(!value) { print(operation); Error().signal() }
+    null
+}
+mouse: (action, row, column) => {
+    { kind: "mouse"; action: action; row: row; column: column
+      button: "left"; shift: false; alt: false; ctrl: false }.freeze()
+}
+bar: MenuBar(Array(Menu("File", Array(MenuItem("Quit", () => null)))))
+desktop: Terminal.desktopOn(screen, menuBar: bar, appearance: "modern",
+    extendedColors: true)
+desktop.setMode("windows")
+desktop.add(Window("Behind", Label("Background document")))
+editor: Editor("// Independent document\nvalue: 42\n\tText for resizing\n" +
+    "A long line: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n" +
+    "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n")
+desktop.add(Window("Document", EditorView(editor)))
+draw: () => {
+    screen.clear()
+    require(desktop.draw(0, 0, 50, 200), "draw")
+    screen.present()
+    null
+}
+key: (name) => {
+    require(desktop.handle({ kind: "key"; key: name }.freeze()), name)
+    draw()
+}
+draw()
+// The front cascade rectangle starts at (2, 1) and ends at (49, 199).
+// Leave one cell to grow in each direction, as in the conformance test.
+require(desktop.beginResize(), "beginResize")
+draw()
+key("left")
+key("up")
+key("enter")
+// EditorView owns the resize grip at its scrollbar intersection, one cell
+// inside the window frame. The outer frame corner does not capture a drag.
+require(desktop.handle(mouse("press", 47, 197)), "press")
+draw()
+index: 0
+while(index < 200) {
+    delta: index % 2
+    require(desktop.handle(mouse("drag", 48 - delta, 198 - delta)), "drag")
+    draw()
+    index = index + 1
+}
+require(desktop.handle(mouse("release", 47, 197)), "release")
+print(total)
